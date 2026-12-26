@@ -42,7 +42,7 @@ pub(crate) const KINDS: [Kind; 15] = [
     Kind { key: "ai_unreachable", grace: 15 * MIN, notify: true, blocks: false, owner: false, restart: None, call: Some(6 * HOUR),
         title: "Un modello AI non risponde", text: "Bea lo riprova da sola. Se dura, controlla credito e chiave del fornitore." },
     Kind { key: "ai_budget", grace: MIN, notify: true, blocks: true, owner: true, restart: None, call: None,
-        title: "Il budget AI è finito", text: "Bea non risponde finché non lo alzi o non aggiorni i prezzi, in Impostazioni." },
+        title: "Il budget AI è finito", text: "Bea non risponde finché non lo alzi, in Impostazioni." },
     Kind { key: "disk_low", grace: 5 * MIN, notify: true, blocks: false, owner: true, restart: None, call: None,
         title: "Spazio quasi finito", text: "Restano meno di 128 MB per l'archivio. Aumenta il disco del server prima che si riempia." },
     Kind { key: "calendar_unreachable", grace: 6 * HOUR, notify: true, blocks: false, owner: true, restart: None, call: None,

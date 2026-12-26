@@ -40,9 +40,8 @@ function fixture(hash=""){
       case "brain":data={engine:"classic"};break;
       case "person":data={jid:a.jid,name:"Fixture",group:a.jid.endsWith("@g.us"),level:"osserva",levels:a.jid.endsWith("@g.us")?["osserva","propone"]:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-fixture",memories:[],work:[]};break;
       case "person_level":data={jid:a.jid,name:"Fixture",group:false,level:a.level,levels:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-next",memories:[],work:[]};break;
-      case "v18_cost_status":data={configured:false,revision:0};break;
+      case "v18_cost_status":data={configured:false,revision:0,total:0,spent:0,remaining:null};break;
       case "v18_memory_schedule":data={scheduled:false,window:{start:"01:00",end:"06:00"}};break;
-      case "v18_price_status":data={revision:0,prices:{},source:"default"};break;
       case "memory_review_groups":data={groups:[]};break;
       case "memory_review_list":data={records:[]};break;
       case "security_fixture_late":return {status:200,ok:true,json:()=>new Promise(resolve=>{late=resolve})};

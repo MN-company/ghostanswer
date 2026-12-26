@@ -474,7 +474,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
                 let sent=super::provider_http::send(current_model,&body,remaining.min(Duration::from_secs(12))).await;
                 let cost=sent.as_ref().ok().and_then(|r|r.1);let result:Result<Value>=sent.map(|r|r.0);
                 super::provider_budget::record(&s.store,current_model,"autopilot",result.as_ref().ok(),request_started.elapsed().as_millis() as u64);
-                super::cost_ledger::reconcile(&s.store,cost_attempt.as_deref(),cost)?;result};
+                super::cost_ledger::settle(&s.store,&cost_attempt,cost)?;result};
                 // A successful HTTP exchange is not proof of a functioning decision model.
                 // Keep the half-open circuit unverified until the structured response is valid.
                 let decoded=received.and_then(|v|{

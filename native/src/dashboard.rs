@@ -370,12 +370,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "open_loop_dismiss"=>crate::proactive::dismiss(&s.store,a["key"].as_str().context("key required")?,chrono::Utc::now().timestamp_millis()),
         "v18_memory_schedule"=>crate::memory_backfill::batch_schedule(&s.store),
         "v18_memory_schedule_save"=>{ensure!(a["confirmed"]==true,"explicit owner schedule required");crate::memory_backfill::save_batch_schedule(&s.store,&a["window"])},
-        "v18_price_status"=>s.store.v18_price_status(),
-        "v18_price_configure"=>{ensure!(a["confirmed"]==true,"explicit owner price ceilings required");s.store.v18_price_configure(&a["prices"],a["expected_revision"].as_i64().context("revision required")?)},
-        "v18_cost_attempts"=>s.store.v18_cost_attempts(a["offset"].as_i64().unwrap_or(0)),
-        "v18_cost_owner_reconcile"=>{ensure!(a["confirmed"]==true,"explicit external per-request billing review required");s.store.v18_cost_owner_reconcile(a["id"].as_str().context("attempt required")?,a["actual_micros"].as_i64().context("amount required")?,a["expected_charged"].as_i64().context("expected amount required")?,a["receipt"].as_str().context("receipt reference required")?)},
         "v18_cost_status"=>s.store.v18_cost_status(),
-        "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["audio_micros"].as_i64().context("audio reserve required")?,a["expected_revision"].as_i64().context("revision required")?)},
+        "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["expected_revision"].as_i64().context("revision required")?)},
         "brain"=>Ok(super::brain::status(&s.store)),
         "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
         "decisions"=>super::corrections::decisions(&s.store,&a),

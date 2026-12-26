@@ -136,7 +136,7 @@ pub fn create(root:&Path)->Result<Value>{
             files.push(json!({"name":n,"bytes":fs::metadata(&out)?.len(),"sha256":digest(&out)?}));
         }
         // Restore a disposable copy of the Copilot database using the actual application schema.
-        let drill=tmp.join("restore-drill.db");fs::copy(tmp.join("copilot-rust.db"),&drill)?;let restored=crate::store::Store::open(&drill)?;let _=restored.counts()?;let _=restored.v18_cost_status()?;let _=restored.v18_price_status()?;drop(restored);verify(&drill)?;fs::remove_file(&drill)?;
+        let drill=tmp.join("restore-drill.db");fs::copy(tmp.join("copilot-rust.db"),&drill)?;let restored=crate::store::Store::open(&drill)?;let _=restored.counts()?;let _=restored.v18_cost_status()?;drop(restored);verify(&drill)?;fs::remove_file(&drill)?;
         let manifest=json!({"status":"verified_local","verified_copy_present":true,"off_volume":false,"restore_drill":"copilot_schema_open_counts_and_v18_settings","vault_key_included":false,"google_consent_storage":"encrypted_database_row_when_migrated","application_restore_tested":true,"snapshot":name,"files":files,"created_at":chrono::Utc::now().to_rfc3339(),"session_included":true});
         let p=dir.join("latest.tmp");let _=fs::remove_file(&p);let mut f=OpenOptions::new().create_new(true).write(true).mode(0o600).open(&p)?;f.write_all(manifest.to_string().as_bytes())?;f.sync_all()?;fs::rename(p,dir.join("latest.json"))?;fs::File::open(&dir)?.sync_all()?;
         // Keep only the latest verified native snapshot; never remove legacy data.

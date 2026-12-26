@@ -56,14 +56,13 @@ fn meter_status(st:&Store)->Result<Value>{
 }
 impl Store{
     pub fn provider_reserve(&self,kind:&str,units:i64)->Result<()>{self.provider_reserve_tracked(kind,units).map(|_|())}
-    pub(crate) fn provider_reserve_tracked(&self,kind:&str,units:i64)->Result<Option<String>>{self.provider_reserve_model(kind,None,units)}
-    pub(crate) fn provider_reserve_model(&self,kind:&str,model:Option<&str>,units:i64)->Result<Option<String>>{
+    pub(crate) fn provider_reserve_tracked(&self,kind:&str,units:i64)->Result<String>{self.provider_reserve_model(kind,None,units)}
+    pub(crate) fn provider_reserve_model(&self,kind:&str,model:Option<&str>,units:i64)->Result<String>{
         ensure!((1..=64).contains(&units),"invalid provider units");
         let day=chrono::Utc::now().format("%Y-%m-%d").to_string();let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        c.transaction::<Option<String>,anyhow::Error,_>(|c|{
+        c.transaction::<String,anyhow::Error,_>(|c|{
             sql_query("DELETE FROM v17_event_budget WHERE updated_ms<CAST(unixepoch()*1000 AS INTEGER)-604800000").execute(c)?;
-            let attempt=crate::cost_ledger::admit_provider(c,kind,model,units)?;
-            if let Some(id)=attempt.as_deref(){crate::cost_ledger::provenance(c,id,kind,model)?;}
+            let attempt=crate::cost_ledger::admit(c,kind,model)?;
             reserve_event(c,units)?;
             sql_query("INSERT INTO provider_usage(day,kind,requests) VALUES(?,?,?) ON CONFLICT(day,kind) DO UPDATE SET requests=requests+excluded.requests").bind::<Text,_>(&day).bind::<Text,_>(kind).bind::<BigInt,_>(units).execute(c)?;
             Ok(attempt)

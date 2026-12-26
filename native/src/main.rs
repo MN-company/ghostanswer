@@ -65,7 +65,6 @@ mod memory_consolidation;
 mod memory_backfill;
 mod proactive;
 mod companion;
-mod cost_router;
 mod cost_ledger;
 mod command_engine;
 mod contact_profile;
@@ -421,7 +420,7 @@ async fn dial(State(s):State<Arc<App>>,Json(q):Json<Dial>)->ApiResult<Json<Value
         }
         config["shareable_context"]=context;}
     if q.objective.is_some(){let ids=call_chats(&s,&recipient).await;config["caller"]=voice_delegate::caller(&s.store,&ids);config["chat_jids"]=json!(ids);config["live_model"]=json!(provider_http::selected_model(&s.store,"live").map_err(|_|StatusCode::BAD_GATEWAY)?);}
-    let session=match q.objective.as_deref(){Some(o)=>Some(gemini::connect(&s.store,o,&config,duration).await.map_err(|e|if e.to_string().contains("budget")||e.to_string().contains("price"){dial_failure(&s,"provider_budget",StatusCode::TOO_MANY_REQUESTS)}else{dial_failure(&s,"gemini_setup",StatusCode::BAD_GATEWAY)})?),None=>None};
+    let session=match q.objective.as_deref(){Some(o)=>Some(gemini::connect(&s.store,o,&config,duration).await.map_err(|e|if e.to_string().contains("budget"){dial_failure(&s,"provider_budget",StatusCode::TOO_MANY_REQUESTS)}else{dial_failure(&s,"gemini_setup",StatusCode::BAD_GATEWAY)})?),None=>None};
     allow_write(&s)?;
     if !s.store.claim_bound(&request_id,&fp).map_err(|_|StatusCode::CONFLICT)?{let mut v=s.store.replay(&request_id,&fp).map_err(|_|StatusCode::CONFLICT)?.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;v["call_id"]=v["message_id"].clone();return Ok(Json(v))}
     let (tx,rx)=async_channel::bounded::<Vec<i16>>(3);let (out_tx,out_rx)=async_channel::bounded::<Vec<i16>>(50);
@@ -659,6 +658,8 @@ async fn run_once()->Result<bool> {
     println!("v13: WhatsApp database opened");
     let store=Arc::new(Store::open(&root.join("copilot-rust.db"))?);
     credentials::load(&store)?;
+    let recounted=cost_ledger::recount(&mut *store.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?)?;
+    if let Some((rows,before,after))=recounted{println!("v20_budget recounted={rows} before_micros={before} after_micros={after} spent={}",store.budget_spent()?);}
     println!("v13: Copilot database opened");
     // Training is an explicit offline CLI, not a production startup task.
     let connected=Arc::new(AtomicBool::new(false));let qr:Qr=Arc::new(Mutex::new(None));let offers:Offers=Arc::new(Mutex::new(HashMap::new()));let ingest_errors=Arc::new(AtomicU64::new(0));
