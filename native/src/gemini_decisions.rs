@@ -12,8 +12,8 @@ static VALID:AtomicU64=AtomicU64::new(0);
 static INPUT_TOKENS:AtomicU64=AtomicU64::new(0);
 static QUALIFIED:AtomicBool=AtomicBool::new(false);
 static MEDIA_QUALIFIED:AtomicBool=AtomicBool::new(false);
-pub fn direct_media_enabled()->bool{enabled()&&MEDIA_QUALIFIED.load(Ordering::Acquire)&&std::env::var("V17_DIRECT_MEDIA").as_deref()==Ok("1")}
-pub fn configured()->bool{std::env::var("V16_GEMINI_DECISIONS").as_deref()==Ok("1")}
+pub fn direct_media_enabled()->bool{enabled()&&MEDIA_QUALIFIED.load(Ordering::Acquire)&&crate::config::allowed("V17_DIRECT_MEDIA")}
+pub fn configured()->bool{crate::config::google()}
 pub fn enabled()->bool{configured()&&QUALIFIED.load(Ordering::Acquire)}
 pub fn status()->Value{json!({"enabled":enabled(),"configured":configured(),"startup_probe_passed":QUALIFIED.load(Ordering::Acquire),"direct_image_qualified":MEDIA_QUALIFIED.load(Ordering::Acquire),"direct_image_enabled":direct_media_enabled(),"model":MODEL,"direct_google":true,"calls":CALLS.load(Ordering::Relaxed),"valid_responses":VALID.load(Ordering::Relaxed),"reported_input_tokens":INPUT_TOKENS.load(Ordering::Relaxed),"scope":"current_process","actual_billing_verified":false})}
 pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{
@@ -130,7 +130,7 @@ pub async fn qualify_startup(st:&Store){
  let ok=outcome.is_ok_and(|a|probe_passed(&a));
  QUALIFIED.store(ok,Ordering::Release);
  println!("v16_decision_startup_probe qualified={ok}");
- if ok&&std::env::var("V17_DIRECT_MEDIA").as_deref()==Ok("1"){
+ if ok&&crate::config::allowed("V17_DIRECT_MEDIA"){
   let img=json!({"type":"image","mime_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg==","resolution":"low"});
   let r=evaluate_inner(st,"decision_media_probe",&json!("Identify the dominant color of the synthetic image."),json!({"color":choice("What color is the image?",json!({"red":"Red","blue":"Blue"}))}),Duration::from_secs(8),false,Some(&img)).await;
   let pass=r.is_ok_and(|v|winner(&v["color"])==Some("red"));MEDIA_QUALIFIED.store(pass,Ordering::Release);println!("v17_decision_media_probe qualified={pass}");

@@ -217,7 +217,7 @@ impl AutoReactionGuard{
     fn validate(&self,st:&crate::store::Store)->Result<()>{
         ensure!(st.owner_hold(&self.job.chat)?<=chrono::Utc::now().timestamp_millis(),"owner active");
         ensure!(crate::context_engine::grants_current(st,&self.job.chat,&self.memory),"memory grant changed");
-        ensure!(self.policy["mode"]=="automatic"&&crate::autopilot::eligible(&self.policy,&self.job)&&st.policy(&self.job.chat)?==self.policy&&!st.pause()?&&crate::global_mode::permits_chat(st,"messages",&self.job.chat),"policy changed before reaction");
+        ensure!(self.policy["mode"]=="automatic"&&crate::autopilot::eligible(&self.policy,&self.job)&&st.policy(&self.job.chat)?==self.policy&&!st.pause()?,"policy changed before reaction");
         ensure!(self.policy["approved_reactions"].as_array().is_some_and(|v|v.iter().any(|x|x.as_str()==Some(self.emoji.as_str()))),"reaction not approved");
         let ctx=st.conversation(&self.job.chat,20)?;
         ensure!(ctx["reply_to"]==self.job.id&&ctx["context_fingerprint"]==self.context,"stale reaction");
@@ -238,18 +238,19 @@ async fn invoke_inner(s:Arc<App>,n:&str,a:Value,guard:Option<AutoReactionGuard>)
         "call_result"=>{let id=bounded(&a,"call_id",256)?;let rows=s.store.calls(Some(id),1)?;let proposals=s.store.call_proposals(id)?;let t=s.store.transcript(id)?;return Ok(json!({"call":rows.first(),"proposals":proposals,"transcript":t["segments"],"summary":t["summary"],"transcript_available":t["segments"].as_array().is_some_and(|a|!a.is_empty()),"summary_available":t["summary"].is_object(),"transcription_unverified":true,"bridge_metrics":s.store.dash_setting(&format!("voice_stats:{id}"))?,"media_verified":rows.first().is_some_and(|c|c.media_connected!=0)}));}
         "voice_diagnostics"|"voice_preflight"=>{
             let connected=s.connected.load(Ordering::Acquire);
-            let configured=std::env::var("V12_ENABLE_GEMINI").as_deref()==Ok("1")&&std::env::var_os("GEMINI_API_KEY").is_some();
+            let configured=crate::config::google();
             let paused=s.store.pause()?||!s.writes;
             let probe=if n=="voice_preflight"&&configured{
                 let mut cfg=s.store.voice_config()?;
                 cfg["live_model"]=json!(super::provider_http::selected_model(&s.store,"live")?);
                 let mut p=super::gemini::preflight(&s.store,&cfg).await;
-                // expert_answer already reserves each admitted provider request.
+                // The delegate already reserves each admitted provider request.
                 // Run independently to avoid extending the probe by two timeouts.
                 if p["status"]!="probe_running"&&p["status"]!="provider_budget"{
+                    let scope=super::voice_delegate::Scope{app:None,inbound:true,facts:vec![],chats:vec![],objective:"Synthetic check, nobody is on the phone".into()};
                     let (reason,search)=tokio::join!(
-                        super::gemini::expert_answer(&s.store,"What is 17 times 19? Answer with the number only.".into(),false),
-                        super::gemini::expert_answer(&s.store,"What is the current official website of the European Space Agency? Cite public evidence.".into(),true)
+                        super::voice_delegate::answer(&s.store,"",&scope,"probe","What is 17 times 19? Answer with the number only."),
+                        super::voice_delegate::answer(&s.store,"",&scope,"probe","What is the current official website of the European Space Agency? Cite public evidence.")
                     );
                     p["reasoning"]=json!({"ok":reason["available"]==true&&reason["answer"].as_str().is_some_and(|t|t.trim().trim_end_matches('.')=="323"),"grounded":reason["grounded"],"source_count":reason["public_sources"].as_array().map(Vec::len),"reason":reason["reason"]});
                     p["public_search"]=json!({"ok":search["available"]==true&&search["grounded"]==true,"grounded":search["grounded"],"source_count":search["public_sources"].as_array().map(Vec::len),"reason":search["reason"]});

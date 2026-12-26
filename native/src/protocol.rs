@@ -1,7 +1,7 @@
 //! Native protocol operations and bounded history/read-state materialization.
-use crate::{App,store::{Store,Message},normalize_recipient,allow_write,valid_id};
+use crate::{App,store::Store,normalize_recipient,allow_write,valid_id};
 use anyhow::{Result,Context,ensure,bail};
-use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
+use diesel::{RunQueryDsl,sql_query,QueryableByName};
 use diesel::sql_types::{Text,Integer,BigInt,Binary};
 use serde_json::{Value,json};
 use std::{sync::{Arc,atomic::Ordering},time::Duration};
@@ -53,10 +53,6 @@ impl Store{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         sql_query("INSERT INTO read_ranges(chat,read,evidence_ms,last_message_id,range_ms) VALUES(?,?,?,?,?) ON CONFLICT(chat) DO UPDATE SET read=excluded.read,evidence_ms=excluded.evidence_ms,last_message_id=excluded.last_message_id,range_ms=excluded.range_ms WHERE excluded.evidence_ms>=read_ranges.evidence_ms")
             .bind::<Text,_>(j).bind::<Integer,_>(i32::from(read)).bind::<BigInt,_>(ts).bind::<Text,_>(last_id).bind::<BigInt,_>(range_ms).execute(&mut *c)?;Ok(())
-    }
-    pub fn read_state(&self,j:&str)->Result<Value>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        read_state(&mut c,j)
     }
 }
 pub(crate) fn read_state(c:&mut diesel::SqliteConnection,j:&str)->Result<Value>{

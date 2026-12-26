@@ -1,0 +1,64 @@
+"use strict";
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
+const root=path.resolve(__dirname,"..");
+const js=fs.readFileSync(path.join(root,"dashboard.js"),"utf8"),html=fs.readFileSync(path.join(root,"index.html"),"utf8");
+new Function(js);
+assert(!/\bLevi\b/.test(js+html),"legacy assistant name in dashboard");
+const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);
+assert.equal(new Set(ids).size,ids.length);
+for(const [,id] of js.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(id),"missing HTML element: "+id);
+for(const id of ["nav-today","nav-people","nav-learn","nav-voice","nav-plugins","open-settings","settings-page","nav-search","home-call","level-options","today-work","learn-feed","call-sheet","policy-timezone","policy-days"])assert(ids.includes(id),"release UI contract missing: "+id);
+assert.equal([...html.matchAll(/class="app-tab/g)].length,5,"five places in the floating bar");
+assert(js.includes('const TABS=["today","learn","people","voice","plugins"]'),"the bar and the pages agree");
+assert(!ids.some(id=>/^(today-waiting|mode-)/.test(id))&&!js.includes('call("global_mode'),"the dashboard manages Bea: no list of chats waiting for the owner, no modes");
+for(const id of ["work-form","work-title","work-remind","organizer-form","organizer-reminders","policy-organize"])assert(ids.includes(id),"organizer UI missing: "+id);
+assert(js.includes('call("organizer_work_save"')&&js.includes('call("organizer_configure"'));
+assert(js.includes('call("memory_scope",{kind:r.kind,record_id:r.record_id,expected_data:info,confirmed:true,scope}')&&js.includes('type==="follow_up"'));
+assert(js.includes("transcript_to_playout_mean_ms")&&js.includes("Identità collegata in precedenza"));
+assert(ids.includes("bark-previews")&&js.includes("openNotificationRoute")&&js.includes("previews:$(\"bark-previews\").checked"));
+assert(ids.includes("gemini-model-form")&&ids.includes("learn-feed")&&js.includes("gemini_model_save")&&js.includes("actual_auto_replies"));
+const a=js.indexOf("function buildPolicyPatch("),b=js.indexOf('submit("settings",',a);
+assert(a>=0&&b>a);
+const patch=new Function(js.slice(a,b)+"\nreturn buildPolicyPatch;")();
+const prior={mode:"automatic",scope:"fixture",paused:true,allow_freeform:false,media_enabled:false,active_window:{start:"09:00",end:"17:00",timezone:"Europe/Paris",days:[1,3,5]},revision:"fixture"};
+assert.deepEqual(patch(prior,{...prior}),{});
+assert.deepEqual(patch({mode:"on_request",media_default:true},{mode:"on_request",media_enabled:true,active_window:null}),{});
+assert.deepEqual(patch({mode:"on_request",media_default:true},{mode:"automatic",media_enabled:false,active_window:null}),{mode:"automatic",media_enabled:false});
+assert(js.includes("provider_output_limit")&&js.includes("media_download_failed"));
+assert(js.includes("h.technical_failures"));
+assert.deepEqual(patch(prior,{...prior,scope:"modified"}),{scope:"modified"});
+assert.deepEqual(patch(prior,{...prior,paused:false}),{paused:false});
+assert.deepEqual(patch(prior,{...prior,active_window:null}),{active_window:null});
+const catalog=JSON.parse(fs.readFileSync(path.resolve(root,"../native/mcp-catalog.json"),"utf8"));
+assert.equal(catalog.length, 95);
+assert.equal(new Set(catalog.map(t=>t.name)).size, 95);
+assert(catalog.find(t=>t.name==="update_conversation_settings").inputSchema.properties.expected_revision);
+// The public copy has no Vercel configuration.
+const vercel=path.join(root,"vercel.json"),config=fs.existsSync(vercel)&&JSON.parse(fs.readFileSync(vercel,"utf8"));
+assert(!config||config.rewrites.some(r=>r.source==="/api/events"));
+assert(js.includes("EventSource")&&js.includes("if(!eventHealthy)refreshIncoming"));
+// The server owns the Guardian's words; missing evidence is never shown as health.
+const ga=js.indexOf("function guardianView("),gb=js.indexOf("function adaptiveSummary(",ga);
+assert(ga>=0&&gb>ga);
+const gv=new Function(js.slice(ga,gb)+"\nreturn guardianView;")();
+assert.equal(gv(undefined).ok,null);assert.equal(gv({state:"no_observed_fault"}).ok,null);
+assert.equal(gv({summary:{level:"ok",title:"Tutto funziona",problems:[]}}).ok,true);
+for(const level of ["checking","repairing"])assert.equal(gv({summary:{level,title:"x"}}).ok,null);
+assert.equal(gv({summary:{level:"degraded",title:"x"}}).urgent,null);
+const scollegata=gv({summary:{level:"needs_owner",title:"WhatsApp ha scollegato Bea",problems:[{title:"a"},{title:"b",text:"Scansiona il QR",owner_must_act:true}]}});
+assert.equal(scollegata.ok,false);assert.equal(scollegata.urgent.text,"Scansiona il QR");
+// Every place that shows a reason uses the one dictionary, never the raw code.
+const reasonOf=new Function(js.match(/function decisionReason[^\n]+/)[0]+";return decisionReason")();
+for(const code of ["outgoing_message","deadline","worker_restart","bridge_ack_reconciled","dispatch_not_verified","owner_active"])assert.notEqual(reasonOf(code),code);
+console.log("V14 contract passed:",ids.length,"unique DOM IDs, policy diff and 95 MCP tools");
+
+const fa=js.indexOf("function adaptiveSummary("),fb=js.indexOf("const decisionFeedbackLabels=",fa);
+assert(fa>=0&&fb>fa);
+const adaptive=new Function(js.slice(fa,fb)+"\nreturn adaptiveSummary;")();
+assert(adaptive(undefined,undefined).includes("in attesa"));
+assert(adaptive({mode:"shadow"},{state:"evaluated",samples:7,accuracy:0.75}).includes("7 esiti valutati · 75.0% accuracy"));
+assert(adaptive({mode:"shadow"},{state:"evaluated",samples:0}).includes("accuratezza non misurata"));
+assert(js.includes('call("decision_feedback_save"')&&js.includes('call("answer_teach"')&&js.includes("event_updated_ms:x.event_updated_ms"));
+
+assert(js.includes("expected_updated_ms:r.updated_ms")&&js.includes("expected_data:info"),"Memory review must bind the displayed revision");
+assert(js.includes("Possibile duplicato nella stessa chat")&&js.includes("Nessuna unione automatica"),"Duplicate review must not imply automatic merging");

@@ -30,13 +30,27 @@ fn snapshot_fresh(v:&Value,now:chrono::DateTime<chrono::Utc>)->bool{
         v["created_at"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok())
         .is_some_and(|t|{let age=now.signed_duration_since(t.with_timezone(&chrono::Utc)).num_seconds();(0..SNAPSHOT_MAX_AGE_SECS).contains(&age)})
 }
-const EXTERNAL_INTERVAL_SECS:i64=21600;
-fn external_remaining(v:&Value,now:chrono::DateTime<chrono::Utc>)->Option<u64>{
+const EXTERNAL_INTERVAL_SECS:i64=7200;
+ // Two-hour off-volume recovery point by default. Allow an operator to choose
+ // 1–6 hours without weakening the verification or alternating-slot protocol.
+fn external_interval_secs()->i64{
+ std::env::var("V20_EXTERNAL_BACKUP_INTERVAL_SECS").ok().and_then(|v|v.parse::<i64>().ok()).filter(|n|(3600..=21600).contains(n)).unwrap_or(EXTERNAL_INTERVAL_SECS)
+}
+fn external_remaining(v:&Value,now:chrono::DateTime<chrono::Utc>)->Option<u64>{external_remaining_with_interval(v,now,external_interval_secs())}
+fn external_remaining_with_interval(v:&Value,now:chrono::DateTime<chrono::Utc>,interval:i64)->Option<u64>{
     if v["off_volume"]!=true||v["external_restore_tested"]!=true||v["external_active_key_verified"]!=true{return None}
     let created=chrono::DateTime::parse_from_rfc3339(v["external_created_at"].as_str()?).ok()?;
     let age=now.signed_duration_since(created.with_timezone(&chrono::Utc)).num_seconds();
-    (0..EXTERNAL_INTERVAL_SECS).contains(&age).then(||(EXTERNAL_INTERVAL_SECS-age) as u64)
+    (0..interval).contains(&age).then(||(interval-age) as u64)
 }
+pub(crate) fn external_health(root:&Path,now:chrono::DateTime<chrono::Utc>)->Value{
+    let mut v=json!({});crate::external_backup::decorate(root,&mut v);
+    let age=v["external_created_at"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t|now.signed_duration_since(t.with_timezone(&chrono::Utc)).num_seconds());
+    let remaining=external_remaining(&v,now);
+    json!({"state":if v["external_configured"]!=true{"not_configured"}else if remaining.is_some(){"fresh"}else{"stale_or_unverified"},"age_seconds":age,"target_seconds":external_interval_secs(),"remaining_seconds":remaining,"local_proof_only":true})
+}
+// Start refresh ten minutes before the recovery-point deadline, without relaxing verification.
+fn external_refresh_delay(remaining:u64)->u64{remaining.saturating_sub(600).max(15)}
 pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::guardian::Guardian>){
     use crate::guardian::Outcome;
     use std::time::{Duration,Instant};
@@ -58,14 +72,23 @@ pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::gu
             let mut config=json!({});
             crate::external_backup::decorate(&root,&mut config);
             let remaining=external_remaining(&config,chrono::Utc::now());
+            let mut verified_remaining=remaining;
             let outcome=if config["external_configured"]!=true || !local_ok {
                 Outcome::Skipped
-            } else if remaining.is_some() || crate::external_backup::sync(&root).await.is_ok() {
+            } else if verified_remaining.is_some_and(|n|n>600) {
                 Outcome::Healthy
             } else {
-                Outcome::Failed
+                let synced=crate::external_backup::sync(&root).await.is_ok();
+                let mut refreshed=json!({});
+                crate::external_backup::decorate(&root,&mut refreshed);
+                verified_remaining=external_remaining(&refreshed,chrono::Utc::now());
+                if synced&&verified_remaining.is_some(){Outcome::Healthy}else{Outcome::Failed}
             };
-            let retry=guardian.finish_with_delay("backup_external",outcome,remaining);
+            // A successful HTTP exchange alone cannot mark an unverified recovery point healthy.
+            let next_check=if outcome==Outcome::Healthy{
+                Some(external_refresh_delay(verified_remaining.unwrap_or(0)))
+            }else{None};
+            let retry=guardian.finish_with_delay("backup_external",outcome,next_check);
             next_external=Instant::now()+if !local_ok{delay}else{retry};
         }
         let external_delay=next_external.saturating_duration_since(Instant::now());
@@ -74,6 +97,33 @@ pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::gu
         tokio::time::sleep(sleep).await;
     }
 }
+const DATABASES:[&str;2]=["copilot-rust.db","whatsapp-rust.db"];
+/// `mode` is `ro` next to a running session; `rw` when nobody holds the database open,
+/// because a read-only connection cannot recover a write-ahead log left by a stop.
+fn copy_database(root:&Path,name:&str,into:&Path,mode:&str)->Result<std::path::PathBuf>{
+    let source=root.join(name);ensure!(fs::symlink_metadata(&source).is_ok_and(|m|m.is_file()),"required regular database unavailable");let src=source.to_str().context("invalid path")?;
+    ensure!(!src.contains(['?','#','%']),"unsupported path");
+    let out=into.join(name);
+    let mut c=SqliteConnection::establish(&format!("file:{src}?mode={mode}"))?;
+    sql_query("VACUUM INTO ?").bind::<Text,_>(out.to_str().context("invalid path")?).execute(&mut c)?;drop(c);
+    fs::set_permissions(&out,fs::Permissions::from_mode(0o600))?;verify(&out)?;
+    fs::File::open(&out)?.sync_all()?;Ok(out)
+}
+/// The first start of V20 changes tables the older version needs. Its archive is
+/// kept as it was, once, in `before-v20`: without that copy the upgrade does not start.
+pub fn before_upgrade(root:&Path)->Result<bool>{
+    let kept=root.join("before-v20");
+    if kept.exists()||!root.join(DATABASES[0]).exists()||!root.join(DATABASES[1]).exists(){return Ok(false)}
+    #[derive(QueryableByName)]struct Count{#[diesel(sql_type=diesel::sql_types::BigInt)]n:i64}
+    let path=root.join(DATABASES[0]);
+    let mut c=SqliteConnection::establish(path.to_str().context("invalid path")?)?;
+    let old=sql_query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('v18_contact_settings','v18_initiative')").get_result::<Count>(&mut c)?.n;drop(c);
+    if old==0{return Ok(false)}
+    let tmp=root.join("before-v20.tmp");if tmp.exists(){fs::remove_dir_all(&tmp)?;}
+    fs::create_dir(&tmp)?;fs::set_permissions(&tmp,fs::Permissions::from_mode(0o700))?;
+    for n in DATABASES{copy_database(root,n,&tmp,"rw")?;}
+    fs::rename(&tmp,&kept)?;fs::File::open(root)?.sync_all()?;Ok(true)
+}
 pub fn create(root:&Path)->Result<Value>{
     let dir=root.join("backups");fs::create_dir_all(&dir)?;
     ensure!(fs::symlink_metadata(&dir)?.is_dir(),"backup directory must not be a symlink");
@@ -81,18 +131,12 @@ pub fn create(root:&Path)->Result<Value>{
     let name=format!("snapshot-{}",chrono::Utc::now().timestamp_millis());let tmp=dir.join(&name);fs::create_dir(&tmp)?;fs::set_permissions(&tmp,fs::Permissions::from_mode(0o700))?;
     let result=(||->Result<Value>{
         let mut files=Vec::new();
-        for n in ["copilot-rust.db","whatsapp-rust.db"]{
-            let source=root.join(n);ensure!(fs::symlink_metadata(&source).is_ok_and(|m|m.is_file()),"required regular database unavailable");let src=source.to_str().context("invalid path")?;
-            ensure!(!src.contains(['?','#','%']),"unsupported path");
-            let out=tmp.join(n);
-            let mut c=SqliteConnection::establish(&format!("file:{src}?mode=ro"))?;
-            sql_query("VACUUM INTO ?").bind::<Text,_>(out.to_str().context("invalid path")?).execute(&mut c)?;drop(c);
-            fs::set_permissions(&out,fs::Permissions::from_mode(0o600))?;verify(&out)?;
-            fs::File::open(&out)?.sync_all()?;
+        for n in DATABASES{
+            let out=copy_database(root,n,&tmp,"ro")?;
             files.push(json!({"name":n,"bytes":fs::metadata(&out)?.len(),"sha256":digest(&out)?}));
         }
         // Restore a disposable copy of the Copilot database using the actual application schema.
-        let drill=tmp.join("restore-drill.db");fs::copy(tmp.join("copilot-rust.db"),&drill)?;let restored=crate::store::Store::open(&drill)?;let _=restored.counts()?;let _=restored.v18_cost_status()?;let _=restored.v18_price_status()?;let _=crate::command_engine::extension_status(&restored)?;let _=crate::coordination::list(&restored)?;drop(restored);verify(&drill)?;fs::remove_file(&drill)?;
+        let drill=tmp.join("restore-drill.db");fs::copy(tmp.join("copilot-rust.db"),&drill)?;let restored=crate::store::Store::open(&drill)?;let _=restored.counts()?;let _=restored.v18_cost_status()?;let _=restored.v18_price_status()?;drop(restored);verify(&drill)?;fs::remove_file(&drill)?;
         let manifest=json!({"status":"verified_local","verified_copy_present":true,"off_volume":false,"restore_drill":"copilot_schema_open_counts_and_v18_settings","vault_key_included":false,"google_consent_storage":"encrypted_database_row_when_migrated","application_restore_tested":true,"snapshot":name,"files":files,"created_at":chrono::Utc::now().to_rfc3339(),"session_included":true});
         let p=dir.join("latest.tmp");let _=fs::remove_file(&p);let mut f=OpenOptions::new().create_new(true).write(true).mode(0o600).open(&p)?;f.write_all(manifest.to_string().as_bytes())?;f.sync_all()?;fs::rename(p,dir.join("latest.json"))?;fs::File::open(&dir)?.sync_all()?;
         // Keep only the latest verified native snapshot; never remove legacy data.
@@ -147,7 +191,7 @@ pub fn status(root:&Path)->Result<Value>{
  assert!(!snapshot_fresh(&json!({"verified_copy_present":false,"application_restore_tested":true,"created_at":now.to_rfc3339()}),now));
 }}
 
-#[cfg(test)]mod external_schedule_tests{use super::*;#[test]fn restart_respects_verified_six_hour_window(){let now=chrono::Utc::now();let v=json!({"off_volume":true,"external_restore_tested":true,"external_active_key_verified":true,"external_created_at":(now-chrono::Duration::hours(5)).to_rfc3339()});assert_eq!(external_remaining(&v,now),Some(3600));assert_eq!(external_remaining(&v,now+chrono::Duration::hours(1)),None);let mut bad=v;bad["external_active_key_verified"]=json!(false);assert_eq!(external_remaining(&bad,now),None);}}
+#[cfg(test)]mod external_schedule_tests{use super::*;#[test]fn restart_respects_verified_configured_window(){let now=chrono::Utc::now();let v=json!({"off_volume":true,"external_restore_tested":true,"external_active_key_verified":true,"external_created_at":(now-chrono::Duration::hours(5)).to_rfc3339()});assert_eq!(external_remaining_with_interval(&v,now,21600),Some(3600));assert_eq!(external_remaining_with_interval(&v,now+chrono::Duration::hours(1),21600),None);let mut bad=v;bad["external_active_key_verified"]=json!(false);assert_eq!(external_remaining_with_interval(&bad,now,21600),None);}}
 
 #[cfg(test)]
 mod manifest_regression_tests{
@@ -198,5 +242,32 @@ mod manifest_input_tests{
         fs::remove_dir(&p).unwrap();
         fs::write(&p,vec![b' ';16_385]).unwrap();
         assert!(status(root.path()).is_err());
+    }
+}
+
+#[cfg(test)]mod two_hour_backup_tests{use super::*;#[test]fn a_five_hour_old_copy_is_due(){
+ let now=chrono::Utc::now();let v=json!({"off_volume":true,"external_restore_tested":true,"external_active_key_verified":true,"external_created_at":(now-chrono::Duration::hours(5)).to_rfc3339()});
+ assert_eq!(external_remaining_with_interval(&v,now,7200),None);
+ let fresh=json!({"off_volume":true,"external_restore_tested":true,"external_active_key_verified":true,"external_created_at":(now-chrono::Duration::minutes(30)).to_rfc3339()});
+ assert_eq!(external_remaining_with_interval(&fresh,now,7200),Some(5400));
+}}
+
+#[cfg(test)]mod refresh_margin_tests{use super::*;#[test]fn refresh_precedes_expiry(){assert_eq!(external_refresh_delay(7200),6600);assert_eq!(external_refresh_delay(601),15);assert_eq!(external_refresh_delay(0),15);}}
+#[cfg(test)]mod upgrade_tests{
+    use super::*;
+    #[test]fn the_old_archive_is_kept_once_before_its_tables_change(){
+        let root=std::env::temp_dir().join(format!("bea-upgrade-{}",std::process::id()));let _=fs::remove_dir_all(&root);fs::create_dir(&root).unwrap();
+        let sql=|p:&Path,q:&str|{let mut c=SqliteConnection::establish(p.to_str().unwrap()).unwrap();sql_query(q).execute(&mut c).map(|_|())};
+        assert!(!before_upgrade(&root).unwrap());
+        let main=root.join(DATABASES[0]);
+        for n in DATABASES{let _=sql(&root.join(n),"PRAGMA journal_mode=WAL");}
+        sql(&main,"CREATE TABLE messages(id TEXT)").unwrap();sql(&root.join(DATABASES[1]),"CREATE TABLE device(id TEXT)").unwrap();
+        assert!(!before_upgrade(&root).unwrap());
+        sql(&main,"CREATE TABLE v18_contact_settings(chat TEXT,instructions TEXT)").unwrap();
+        assert!(before_upgrade(&root).unwrap());
+        sql(&main,"DROP TABLE v18_contact_settings").unwrap();
+        assert!(sql(&root.join("before-v20").join(DATABASES[0]),"SELECT chat FROM v18_contact_settings").is_ok());
+        assert!(!before_upgrade(&root).unwrap());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

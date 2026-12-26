@@ -1,0 +1,128 @@
+name: Check and publish
+# Every change: tests, a real installation, known vulnerabilities, secrets.
+# On main, the image that was just tested is published for ./bea install and ./bea update.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  REGISTRY: ghcr.io/mn-company/whatsapp-copilot
+jobs:
+  fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Installer, dashboard and website
+        run: |
+          python3 -m unittest discover -s tests
+          node dashboard/build.mjs --check
+          node dashboard/tests/v14-contract.test.cjs
+          node --test dashboard/tests/*.test.cjs
+          npm test --prefix docs-site
+      - name: No secrets in the files or in the history
+        run: |
+          docker run --rm --network none -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact=100 --no-banner --log-opts="--all --full-history" /repo
+      - name: No fixable serious vulnerability in the libraries
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            fs --scanners vuln --pkg-types library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress /repo
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopus-dev libssl-dev libsqlite3-dev pkg-config cmake clang
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: rust-${{ runner.os }}-1.100.0-${{ hashFiles('native/Cargo.lock') }}
+      - run: cargo test --locked --manifest-path native/Cargo.toml
+
+  install:
+    strategy:
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Bea the way the guide says
+        run: |
+          set -o pipefail
+          ./bea install --domain localhost | tee "$RUNNER_TEMP/install.log"
+          ./bea status
+      - name: First login, second device and password reset in a browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1.56.1
+          npx --prefix "$RUNNER_TEMP/browser" playwright install --with-deps chromium
+          link="$(grep -o 'https://localhost/#setup=[A-Za-z0-9_-]*' "$RUNNER_TEMP/install.log")"
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node dashboard/tests/install.e2e.cjs "$link"
+      - name: Logs of a failed installation
+        if: failure()
+        run: docker compose --env-file deploy/selfhost/.env -f deploy/selfhost/compose.yaml logs --tail 100
+      - name: No fixable serious vulnerability in the image
+        run: |
+          image="$(sed -n 's/^BEA_IMAGE=//p' deploy/selfhost/.env)"
+          docker save "$image" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP:/in:ro" aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+      - name: Upload the tested image for this processor
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$REGISTRY:$(cat SOURCE-REVISION)-${{ matrix.arch }}"
+          docker tag "$(sed -n 's/^BEA_IMAGE=//p' deploy/selfhost/.env)" "$tag"
+          docker push "$tag"
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [fast, rust, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$REGISTRY:$(cat SOURCE-REVISION)"
+          docker buildx imagetools create -t "$tag" -t "$REGISTRY:latest" "$tag-amd64" "$tag-arm64"

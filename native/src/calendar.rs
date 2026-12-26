@@ -14,18 +14,24 @@ use reqwest::{Client,Url,Method};
 const DAV:&str="DAV:";
 const CAL:&str="urn:ietf:params:xml:ns:caldav";
 const SCOPE:&str="https://www.googleapis.com/auth/calendar.events.freebusy";
+/// Google's consent page lets the owner grant only one of the two.
+const MAIL_SCOPE:&str="https://www.googleapis.com/auth/gmail.readonly";
+fn granted(v:&Value,scope:&str)->bool{v["scope"].as_str().unwrap_or("").split_whitespace().any(|s|s==scope)}
+/// Something was granted and nothing beyond what was asked.
+fn valid_grant(v:&Value)->bool{let s=v["scope"].as_str().unwrap_or("");!s.trim().is_empty()&&s.split_whitespace().all(|s|s==SCOPE||s==MAIL_SCOPE)}
 const MAX:usize=262144;
 pub fn handles(n:&str)->bool{matches!(n,"icloud_calendar_discover"|"icloud_calendar_probe"|"icloud_calendar_status"|"google_calendar_status"|"google_calendar_connect"|"google_calendar_disconnect")}
 pub fn plan_read(n:&str)->bool{matches!(n,"icloud_calendar_status"|"google_calendar_status")}
 struct Pending{hash:[u8;32],verifier:String,expires:Instant,redirect:String,generation:u64,credential_revision:i64,client_id:String}
 #[derive(Default)]struct OAuth{pending:Option<Pending>,generation:u64}
 #[derive(Default)]struct Apple{collections:BTreeMap<String,String>,names:BTreeMap<String,String>,last_probe:Option<(Instant,Vec<String>,Value)>}
-pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>}
+pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>,pub(crate) unread:crate::gmail::Unread}
 impl Calendar{
-    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default())})}
+    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default()),unread:Default::default()})}
+    pub(crate) fn http(&self)->&Client{&self.http}
     fn tokenfile(&self)->PathBuf{self.root.join("google-calendar-oauth.json")}
 }
-async fn limited(mut r:reqwest::Response,max:usize)->Result<Vec<u8>>{
+pub(crate) async fn limited(mut r:reqwest::Response,max:usize)->Result<Vec<u8>>{
     if let Some(n)=r.content_length(){ensure!(n<=max as u64,"response limit");}
     let mut b=Vec::new();while let Some(chunk)=r.chunk().await?{ensure!(b.len()+chunk.len()<=max,"response limit");b.extend_from_slice(&chunk);}Ok(b)
 }
@@ -36,7 +42,7 @@ fn safe_apple(base:&Url,href:&str)->Result<Url>{
     ensure!(valid&&u.scheme()=="https"&&u.username().is_empty()&&u.password().is_none()&&u.port_or_known_default()==Some(443)&&u.query().is_none()&&u.fragment().is_none(),"unexpected Apple location");Ok(u)
 }
 fn apple_credentials()->Result<(String,String)>{let (u,p)=crate::credentials::pair("ICLOUD_CALENDAR")?;ensure!(!u.is_empty()&&!p.is_empty(),"credentials missing");Ok((u,p))}
-fn auto_discover()->bool{std::env::var("ICLOUD_CALENDAR_AUTO_DISCOVER").as_deref()==Ok("1")||crate::credentials::dashboard_managed("ICLOUD_CALENDAR")}
+fn auto_discover()->bool{crate::config::allowed("ICLOUD_CALENDAR_AUTO_DISCOVER")||crate::credentials::dashboard_managed("ICLOUD_CALENDAR")}
 fn xml(body:&str)->Result<roxmltree::Document<'_>>{ensure!(body.len()<=MAX&&!body.contains('\0')&&!body.to_ascii_uppercase().contains("<!DOCTYPE")&&!body.to_ascii_uppercase().contains("<!ENTITY"),"unsafe XML");Ok(roxmltree::Document::parse(body)?)}
 fn tag(n:roxmltree::Node<'_, '_>,ns:&str,name:&str)->bool{n.is_element()&&n.tag_name().namespace()==Some(ns)&&n.tag_name().name()==name}
 fn child<'a,'b>(n:roxmltree::Node<'a,'b>,ns:&str,name:&str)->Option<roxmltree::Node<'a,'b>>{n.children().find(|x|tag(*x,ns,name))}
@@ -192,7 +198,7 @@ fn freebusy_periods(s:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTim
     ensure!((start.is_some()&&end.is_some())||(uid&&dtstamp&&lines.iter().any(|l|l=="VERSION:2.0")),"incomplete freebusy");
     Ok(busy)
 }
-fn freebusy(s:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<()>{freebusy_periods(s,a,b).map(|_|())}
+#[cfg(test)]fn freebusy(s:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<()>{freebusy_periods(s,a,b).map(|_|())}
 fn event_time(k:&str,v:&str,default:Option<chrono_tz::Tz>)->Result<(DateTime<Utc>,bool)>{
     let mut tz=default;let mut date=false;
     for p in k.split(';').skip(1){if let Some(x)=p.strip_prefix("TZID="){tz=Some(x.trim_matches('"').parse()?);}else if p=="VALUE=DATE"{date=true}else if p!="VALUE=DATE-TIME"{bail!("unsupported time parameter")}}
@@ -226,7 +232,7 @@ fn schedule_periods(s:&str)->Result<Vec<(DateTime<Utc>,DateTime<Utc>)>>{
     }
     ensure!(!inside,"unclosed event");Ok(busy)
 }
-fn schedule(s:&str)->Result<()>{schedule_periods(s).map(|_|())}
+#[cfg(test)]fn schedule(s:&str)->Result<()>{schedule_periods(s).map(|_|())}
 fn recurring_periods(text:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>)>>{
     use rrule::{RRuleSet,Tz};
     let lines=without_alarms(text)?;
@@ -309,11 +315,6 @@ async fn report_periods(c:&Calendar,u:&str,p:&str,url:&str,a:DateTime<Utc>,b:Dat
 }
 // Share only coarse owner-authorized categories, never event titles, places,
  // attendees, notes or raw calendar data with the model.
-pub fn day_question(text:&str)->bool{
-    let t=text.to_lowercase().replace(['?','!','.',',','’'], " ");
-    let t=t.split_whitespace().collect::<Vec<_>>().join(" ");
-    ["cosa fai oggi","che fai oggi","che cosa fai oggi","che programmi hai oggi","hai lezione oggi","oggi hai lezione","oggi cosa fai","sei libero oggi","sei libera oggi","what are you doing today","what are your plans today"].iter().any(|q|t==*q||t.starts_with(&format!("{q} ")))
-}
 fn lesson_title(s:&str)->bool{
     let t=s.to_lowercase();let words=t.split(|c:char|!c.is_alphabetic()).collect::<Vec<_>>();
     !words.iter().any(|w|matches!(*w,"privato"|"private"|"medica"|"medico"|"terapia"))&&words.iter().any(|w|matches!(*w,"lezione"|"lezioni"|"lecture"|"lectures"|"class"|"classes"|"lesson"|"lessons"))
@@ -371,7 +372,6 @@ fn period_dates(today:NaiveDate,period:&str)->Result<(NaiveDate,NaiveDate)>{
     let b=a.checked_add_signed(CD::days(days)).context("day end")?;
     Ok((a,b))
 }
-pub async fn day_summary(c:&Calendar)->Value{agenda_summary(c,"today").await}
 pub async fn agenda_summary(c:&Calendar,period:&str)->Value{
     let result=tokio::time::timeout(Duration::from_secs(20),async{
         let today=Utc::now().with_timezone(&chrono_tz::Europe::Rome).date_naive();
@@ -400,7 +400,64 @@ pub async fn agenda_summary(c:&Calendar,period:&str)->Value{
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"verified":false,"detail_level":"none"})}
 }
+// Titles and times: for the owner, and for others only where plugins.rs says "full".
+fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String)>>{
+    let doc=xml(body)?;let mut out=Vec::new();
+    for row in rows(&doc)?{
+        for data in props(row).into_iter().filter(|x|tag(*x,CAL,"calendar-data")){
+            let text=data.text().context("empty schedule")?.replace("TRANSP:TRANSPARENT","TRANSP:OPAQUE");
+            let lines=without_alarms(&text)?;
+            let zone=lines.iter().find(|l|l.starts_with("X-WR-TIMEZONE:")).cloned().unwrap_or_else(||"X-WR-TIMEZONE:Europe/Rome".into());
+            for event in lines.split(|l|l=="BEGIN:VEVENT").skip(1){
+                let end=event.iter().position(|l|l=="END:VEVENT").context("event nesting")?;let event=&event[..end];
+                let title=event.iter().find(|l|l.split([':',';']).next()==Some("SUMMARY")).and_then(|l|l.split_once(':')).map(|(_,v)|v.replace("\\,",",").replace("\\;",";").replace("\\n"," ").replace("\\N"," ").replace("\\\\","\\")).unwrap_or_else(||"Impegno".into());
+                let copy=format!("BEGIN:VCALENDAR\n{zone}\nBEGIN:VEVENT\n{}\nEND:VEVENT\nEND:VCALENDAR",event.join("\n"));
+                // One unusual event must not hide the rest of the day.
+                let Ok(periods)=schedule_periods(&copy).or_else(|_|recurring_periods(&copy,a,b))else{continue};
+                out.extend(periods.into_iter().filter(|(x,y)|*x<b&&*y>a).map(|(x,y)|(x,y,title.chars().take(160).collect::<String>())));
+            }
+        }
+    }
+    out.sort();out.dedup();Ok(out)
+}
+pub async fn owner_agenda(c:&Calendar,days:i64)->Value{
+    let result=tokio::time::timeout(Duration::from_secs(12),async{
+        let a=Utc::now();let b=a+CD::days(days);let urls=selected(c).await?;let (u,p)=apple_credentials()?;
+        let range=format!("start=\"{}\" end=\"{}\"",stamp(a),stamp(b));
+        let fields=["UID","DTSTAMP","DTSTART","DTEND","DURATION","TRANSP","STATUS","RECURRENCE-ID","RRULE","RDATE","EXDATE","EXRULE","SUMMARY"].iter().map(|n|format!("<c:prop name=\"{n}\"/>")).collect::<String>();
+        let body=format!("<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"{CAL}\"><d:prop><c:calendar-data><c:comp name=\"VCALENDAR\"><c:prop name=\"VERSION\"/><c:prop name=\"X-WR-TIMEZONE\"/><c:comp name=\"VEVENT\">{fields}</c:comp></c:comp><c:expand {range}/></c:calendar-data></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range {range}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>");
+        let jobs=urls.values().map(|url|{let (u,p,body)=(&u,&p,&body);async move{
+            let url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,url)?;
+            let r=c.http.request(Method::from_bytes(b"REPORT")?,url).basic_auth(u,Some(p)).header("Depth","1").header("Content-Type","application/xml").header("Accept","application/xml").body(body.clone()).send().await?;
+            ensure!(r.status().as_u16()==207,"Apple calendar query failed");
+            titled_events(&String::from_utf8(limited(r,MAX).await?)?,a,b)
+        }});
+        let mut events=Vec::new();let mut complete=true;
+        for r in futures_util::future::join_all(jobs).await{match r{Ok(v)=>events.extend(v),Err(_)=>complete=false}}
+        events.sort();
+        Ok::<_,anyhow::Error>(json!({"complete":complete,"events":events.iter().map(|(x,y,t)|{let f=|d:&DateTime<Utc>|d.with_timezone(&chrono_tz::Europe::Rome).format("%Y-%m-%d %H:%M").to_string();json!({"title":t,"from":f(x),"to":f(y)})}).collect::<Vec<_>>()}))
+    }).await;
+    match result{Ok(Ok(v))=>v,_=>json!({"available":false})}
+}
+/// The day as a contact may know it. Titles only where the owner allows them.
+pub async fn day_for(c:&Calendar,period:&str,titles:bool)->Value{
+    let look=async{
+        if !titles{return agenda_summary(c,period).await}
+        let (mut v,all)=tokio::join!(agenda_summary(c,period),owner_agenda(c,15));
+        if v["verified"]==true&&all["complete"]==true{
+            let (a,b)=(v["date"].as_str().unwrap_or("").to_owned(),v["end_date_exclusive"].as_str().unwrap_or("").to_owned());
+            v["events"]=on_days(&all,&a,&b);
+        }
+        v
+    };
+    tokio::time::timeout(Duration::from_secs(8),look).await.unwrap_or_else(|_|json!({"verified":false,"period":period,"detail_level":"none"}))
+}
+/// Local times start with the date, so they compare as text.
+fn on_days(agenda:&Value,a:&str,b:&str)->Value{
+    json!(agenda["events"].as_array().into_iter().flatten().filter(|e|e["from"].as_str().is_some_and(|x|x<b)&&e["to"].as_str().is_some_and(|y|y>a)).collect::<Vec<_>>())
+}
 pub fn shareable_day(v:&Value)->Value{
+    if v["events"].is_array(){return json!({"verified":v["verified"],"busy":v["busy"],"appointments":v["events"],"date":v["date"],"end_date_exclusive":v["end_date_exclusive"],"period":v["period"],"lesson":v["lesson"],"absence_is_not_free_time":true})}
     json!({"verified":v["verified"],"lesson":v["lesson"],"busy":v["busy"],"school_commitment":v["school_commitment"],"date":v["date"],"end_date_exclusive":v["end_date_exclusive"],"period":v["period"],"detail_level":"category_only","absence_is_not_free_time":true})
 }
 pub(crate) fn reply_day(v:&Value,group:bool)->Value{
@@ -408,13 +465,6 @@ pub(crate) fn reply_day(v:&Value,group:bool)->Value{
     json!({"verified":v["verified"],"busy":if v["verified"]==true{v["busy"].clone()}else{Value::Null},"date":v["date"],"period":v["period"],"end_date_exclusive":v["end_date_exclusive"],"detail_level":"availability_only","absence_is_not_free_time":true})
 }
 #[cfg(test)]mod group_availability_tests{use super::*;#[test]fn group_summary_never_contains_private_categories(){let v=json!({"verified":true,"busy":true,"lesson":true,"school_commitment":true,"calendars":[{"name":"private"}]});let r=reply_day(&v,true);assert_eq!(r["busy"],true);assert!(r.get("lesson").is_none()&&r.get("school_commitment").is_none()&&r.get("calendars").is_none());assert!(reply_day(&json!({"verified":false,"busy":false}),true)["busy"].is_null());}}
-pub fn day_reply(v:&Value)->&'static str{
-    if v["verified"]!=true{"Non ho ancora controllato bene gli impegni di oggi, tu?"}
-    else if v["lesson"]==true{"Oggi ho lezione, tu?"}
-    else if v["school_commitment"]==true{"Oggi ho un impegno di scuola, tu?"}
-    else if v["busy"]==true{"Oggi ho qualche impegno, tu?"}
-    else{"Non vedo impegni segnati, ma devo ancora controllare bene. Tu?"}
-}
 async fn report(c:&Calendar,u:&str,p:&str,url:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<&'static str>{Ok(report_periods(c,u,p,url,a,b).await?.0)}
 async fn selected(c:&Calendar)->Result<BTreeMap<String,String>>{
     let mut state=c.apple.lock().await;
@@ -426,25 +476,59 @@ fn requested_range(v:&Value)->Result<(DateTime<Utc>,DateTime<Utc>)>{
     let b=DateTime::parse_from_rfc3339(v["end"].as_str().context("end required")?)?.with_timezone(&Utc);
     ensure!(b>a&&b-a<=CD::days(31)&&b>Utc::now(),"invalid calendar range");Ok((a,b))
 }
+// Typed adapter registry: only configured provider calendars can be read.
+// "both" is an intersection of verified free time, never an optimistic fallback.
+fn google_selected_ids()->Result<Vec<String>>{
+    let raw=std::env::var("V12_GOOGLE_CALENDAR_IDS").unwrap_or_else(|_|"primary".into());
+    let ids=raw.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>();
+    ensure!((1..=5).contains(&ids.len())&&ids.iter().all(|id|!id.is_empty()&&id.len()<=256&&!id.chars().any(char::is_control))&&ids.iter().collect::<HashSet<_>>().len()==ids.len(),"invalid configured Google calendar scope");
+    Ok(ids)
+}
+pub(crate) async fn guardian_adapter_health(c:&Calendar)->Value{
+    let apple=apple_status(c).await;let google=google_status(c).await;
+    json!({"icloud":{"configured":apple["configured"],"credentials_present":apple["credentials_present"],"verified":apple["live_verified"],"selected":apple["calendar_count"]},"google":{"configured":google["configured"],"connected":google["connected"],"selected_scope_valid":google_selected_ids().is_ok()},"external_actions":0})
+}
 pub async fn call_context(c:&Calendar,v:&Value)->Result<Value>{
     let (a,b)=requested_range(v)?;let aliases=v["calendar_ids"].as_array().context("calendar aliases required")?;
     ensure!((1..=5).contains(&aliases.len()),"calendar count");
     if v["provider"]=="google"{return google_call_context(c,v,a,b).await}
     ensure!(v["provider"].is_null()||v["provider"]=="icloud","invalid provider");
+    let revision=crate::credentials::revision("ICLOUD_CALENDAR");let selection=selection_read(c)?.map(|s|s.revision);
     let urls=selected(c).await?;let (u,p)=apple_credentials()?;let mut jobs=Vec::new();
     let mut seen=HashSet::new();
     for alias in aliases{let alias=alias.as_str().context("calendar alias")?;ensure!(seen.insert(alias),"duplicate alias");jobs.push(report_periods(c,&u,&p,urls.get(alias).context("calendar not selected")?,a,b));}
     let mut periods=Vec::new();
     for result in futures_util::future::join_all(jobs).await{periods.extend(result?.1);}
-    periods.sort_by_key(|(x,_)|*x);
-    let mut merged:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
-    for (x,y) in periods{if let Some(last)=merged.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}merged.push((x,y));}
+    ensure!(crate::credentials::revision("ICLOUD_CALENDAR")==revision&&selection_read(c)?.map(|s|s.revision)==selection,"calendar selection or credentials changed");
+    let merged=merge(periods);
     ensure!(merged.len()<=100,"too many busy periods");
     Ok(json!({"label":"owner-authorized calendar availability","start":a.to_rfc3339(),"end":b.to_rfc3339(),"busy":merged.iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>(),"expires_at":(Utc::now()+CD::minutes(10)).to_rfc3339(),"event_details_shared":false}))
 }
+fn merge(mut periods:Vec<(DateTime<Utc>,DateTime<Utc>)>)->Vec<(DateTime<Utc>,DateTime<Utc>)>{
+    periods.sort_by_key(|(x,_)|*x);let mut out:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
+    for (x,y) in periods{if let Some(last)=out.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}out.push((x,y));}out
+}
+/// Busy times over every connected calendar. One that cannot be read fails the
+/// whole answer: half a calendar would call a taken hour free.
+pub async fn availability(c:&Calendar,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Value>{
+    let apple=if apple_credentials().is_ok(){Some(selected(c).await?.into_keys().collect::<Vec<_>>())}else{None};
+    let google=if google_status(c).await["connected"]==true{Some(google_selected_ids()?)}else{None};
+    let asks=[("icloud",apple),("google",google)].into_iter().filter_map(|(p,ids)|Some(json!({"provider":p,"calendar_ids":ids?,"start":a.to_rfc3339(),"end":b.to_rfc3339()}))).collect::<Vec<_>>();
+    ensure!(!asks.is_empty(),"no calendar connected");
+    combine(futures_util::future::join_all(asks.iter().map(|v|call_context(c,v))).await.into_iter().collect::<Result<Vec<_>>>()?)
+}
+fn combine(rows:Vec<Value>)->Result<Value>{
+    let time=|v:&Value|->Result<DateTime<Utc>>{Ok(DateTime::parse_from_rfc3339(v.as_str().context("busy period")?)?.with_timezone(&Utc))};
+    let mut busy=Vec::new();
+    for p in rows.iter().flat_map(|r|r["busy"].as_array().into_iter().flatten()){busy.push((time(&p["start"])?,time(&p["end"])?))}
+    let mut out=rows.into_iter().next().context("no calendar connected")?;
+    if let Some(o)=out.as_object_mut(){o.remove("provider");}
+    out["busy"]=json!(merge(busy).iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>());Ok(out)
+}
+pub(crate) async fn accounts(c:&Calendar)->(Value,Value){(apple_status(c).await,google_status(c).await)}
 static BOOK_LOCK:Mutex<()>=Mutex::const_new(());
 pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
-    ensure!(std::env::var("V12_ENABLE_ICLOUD_WRITES").as_deref()==Ok("1"),"native calendar writes disabled");
+    ensure!(crate::plugins::may_book(&s.store),"native calendar writes disabled");
     ensure!(request["confirmed_by_user"]==true,"explicit owner approval required");
     let alias=request["calendar_alias"].as_str().context("calendar alias required")?;
     let request_id=request["request_id"].as_str().context("request ID required")?;
@@ -479,8 +563,9 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
 }
 async fn apple_status(c:&Calendar)->Value{
     let a=c.apple.lock().await;let configured=apple_credentials().is_ok();let m=collections(c,&a).ok().filter(|_|configured);let ids=m.as_ref().map(|m|m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let writes=crate::plugins::may_book(&c.store)&&m.is_some();
     let last=a.last_probe.as_ref().filter(|(t,k,_)|t.elapsed()<Duration::from_secs(86400)&&*k==ids).map(|(_,_,v)|v.clone());
-    json!({"configured":m.is_some(),"credentials_present":configured,"calendar_ids":ids,"calendar_count":ids.len(),"auto_discover":auto_discover(),"live_verified":last.as_ref().is_some_and(|v|v["live_verified"]==true),"last_probe":last,"writes":std::env::var("V12_ENABLE_ICLOUD_WRITES").as_deref()==Ok("1")&&m.is_some(),"native_write_targets_configured":std::env::var("V12_ENABLE_ICLOUD_WRITES").as_deref()==Ok("1")&&m.is_some()})
+    json!({"configured":m.is_some(),"credentials_present":configured,"calendar_ids":ids,"calendar_count":ids.len(),"auto_discover":auto_discover(),"live_verified":last.as_ref().is_some_and(|v|v["live_verified"]==true),"last_probe":last,"writes":writes,"native_write_targets_configured":writes})
 }
 fn probe_error_code(error:&anyhow::Error)->&'static str{
     // Do not return provider bodies, event fields, URLs or credentials.
@@ -532,7 +617,7 @@ fn token(c:&Calendar,id:&str)->Option<Value>{
  };
  let rev=crate::credentials::revision("GOOGLE_OAUTH");
  let mut v=if raw["encrypted"]==1{let v=crate::credentials::reveal_google_token(&raw).ok()?;if v["credential_revision"]!=rev{return None}v}else{if !legacy||rev!=0{return None}raw};
- if v["scope"]!=SCOPE||v["client_id"]!=id||!v["refresh_token"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=16000){return None}
+ if !valid_grant(&v)||v["client_id"]!=id||!v["refresh_token"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=16000){return None}
  if legacy{
   v["credential_revision"]=json!(rev);
   // Never import plaintext into SQLite. A missing vault requires renewed consent.
@@ -542,20 +627,34 @@ fn token(c:&Calendar,id:&str)->Option<Value>{
  }
  Some(v)
 }
+async fn google_refresh(c:&Calendar,refresh:&str)->Result<String>{
+    let (id,secret,_)=google_cfg()?;
+    let r=c.http.post("https://oauth2.googleapis.com/token").form(&[("client_id",id.as_str()),("client_secret",secret.as_str()),("refresh_token",refresh),("grant_type","refresh_token")]).send().await?;
+    ensure!(r.status().is_success(),"Google refresh failed");let v:Value=serde_json::from_slice(&limited(r,32_000).await?)?;
+    Ok(v["access_token"].as_str().context("missing access token")?.to_owned())
+}
+impl Calendar{
+    /// The refresh token, only while the owner's consent covers mail.
+    pub(crate) async fn mail_grant(&self)->Result<String>{
+        let _guard=self.oauth.lock().await;let (id,_,_)=google_cfg()?;
+        let v=token(self,&id).filter(|v|granted(v,MAIL_SCOPE)).context("Gmail consent required")?;
+        Ok(v["refresh_token"].as_str().context("missing refresh token")?.to_owned())
+    }
+    pub(crate) async fn google_access(&self,grant:&str)->Result<String>{google_refresh(self,grant).await}
+}
 async fn google_call_context(c:&Calendar,v:&Value,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Value>{
     let _guard=c.oauth.lock().await;
-    let (id,secret,_)=google_cfg()?;let stored=token(c,&id).context("Google Calendar consent required")?;
+    let (id,_,_)=google_cfg()?;let stored=token(c,&id).filter(|v|granted(v,SCOPE)).context("Google Calendar consent required")?;
     let refresh=stored["refresh_token"].as_str().context("missing refresh token")?;
     let aliases=v["calendar_ids"].as_array().context("calendar IDs required")?;
     ensure!((1..=5).contains(&aliases.len()),"calendar count");
     // Only the owner-configured IDs (or primary) may be queried, never an arbitrary calendar.
-    let allowed=std::env::var("V12_GOOGLE_CALENDAR_IDS").unwrap_or_else(|_|"primary".into());
-    let allow=allowed.split(',').map(str::trim).collect::<HashSet<_>>();
+    let revision=crate::credentials::revision("GOOGLE_OAUTH");
+    let allowed=google_selected_ids()?;
+    let allow=allowed.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut ids=Vec::new();for alias in aliases{let id=alias.as_str().context("invalid ID")?;ensure!(allow.contains(id)&&!ids.contains(&id),"calendar not selected");ids.push(id);}
-    let r=c.http.post("https://oauth2.googleapis.com/token").form(&[("client_id",id.as_str()),("client_secret",secret.as_str()),("refresh_token",refresh),("grant_type","refresh_token")]).send().await?;
-    ensure!(r.status().is_success(),"Google refresh failed");let access:Value=serde_json::from_slice(&limited(r,32_000).await?)?;
-    let access=access["access_token"].as_str().context("missing access token")?;
-    let r=c.http.post("https://www.googleapis.com/calendar/v3/freeBusy").bearer_auth(access).json(&json!({"timeMin":a.to_rfc3339(),"timeMax":b.to_rfc3339(),"items":ids.iter().map(|id|json!({"id":id})).collect::<Vec<_>>()})).send().await?;
+    let access=google_refresh(c,refresh).await?;
+    let r=c.http.post("https://www.googleapis.com/calendar/v3/freeBusy").bearer_auth(&access).json(&json!({"timeMin":a.to_rfc3339(),"timeMax":b.to_rfc3339(),"items":ids.iter().map(|id|json!({"id":id})).collect::<Vec<_>>()})).send().await?;
     ensure!(r.status().is_success(),"Google freebusy unavailable");let result:Value=serde_json::from_slice(&limited(r,MAX).await?)?;
     let mut busy=Vec::new();
     for id in ids{let row=result["calendars"].get(id).context("calendar missing")?;ensure!(row["errors"].as_array().is_none_or(Vec::is_empty),"calendar unavailable");for period in row["busy"].as_array().context("busy periods missing")?{
@@ -563,22 +662,22 @@ async fn google_call_context(c:&Calendar,v:&Value,a:DateTime<Utc>,b:DateTime<Utc
         let y=DateTime::parse_from_rfc3339(period["end"].as_str().context("end missing")?)?.with_timezone(&Utc);
         ensure!(y>x,"invalid period");if x<b&&y>a{busy.push((x.max(a),y.min(b)));}ensure!(busy.len()<=1000,"period limit");
     }}
-    busy.sort_by_key(|(x,_)|*x);let mut merged:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
-    for (x,y) in busy{if let Some(last)=merged.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}merged.push((x,y));}
+    let merged=merge(busy);
     ensure!(merged.len()<=100,"period limit");
+    ensure!(crate::credentials::revision("GOOGLE_OAUTH")==revision&&google_selected_ids()?==allowed,"calendar consent or selected scope changed");
     Ok(json!({"label":"owner-authorized calendar availability","provider":"google","start":a.to_rfc3339(),"end":b.to_rfc3339(),"busy":merged.iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>(),"expires_at":(Utc::now()+CD::minutes(10)).to_rfc3339(),"event_details_shared":false}))
 }
 async fn google_status(c:&Calendar)->Value{
     let _guard=c.oauth.lock().await;
-    match google_cfg(){Ok((id,_,redirect))=>json!({"configured":true,"connected":token(c,&id).is_some(),"scope":SCOPE,"redirect_uri":redirect.as_str(),"writes":false,"provider_verified":false}),Err(_)=>json!({"configured":false,"connected":false,"scope":SCOPE,"writes":false,"status":"native_callback_configuration_required"})}
+    match google_cfg(){Ok((id,_,redirect))=>{let v=token(c,&id).unwrap_or(Value::Null);json!({"configured":true,"connected":granted(&v,SCOPE),"mail":granted(&v,MAIL_SCOPE),"mail_failing":c.unread.failing(),"scope":SCOPE,"redirect_uri":redirect.as_str(),"writes":false,"provider_verified":false})},Err(_)=>json!({"configured":false,"connected":false,"mail":false,"scope":SCOPE,"writes":false,"status":"native_callback_configuration_required"})}
 }
 async fn google_begin(c:&Calendar)->Result<Value>{
     let mut o=c.oauth.lock().await;let (id,_,redirect)=google_cfg()?;let nonce=URL_SAFE_NO_PAD.encode(rand::random::<[u8;32]>());let verifier=URL_SAFE_NO_PAD.encode(rand::random::<[u8;64]>());let challenge=URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     o.generation+=1;
     o.pending=Some(Pending{hash:Sha256::digest(nonce.as_bytes()).into(),verifier,expires:Instant::now()+Duration::from_secs(600),redirect:redirect.to_string(),generation:o.generation,credential_revision:crate::credentials::revision("GOOGLE_OAUTH"),client_id:id.clone()});
     let mut auth=Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?;
-    auth.query_pairs_mut().extend_pairs([("client_id",id.as_str()),("redirect_uri",redirect.as_str()),("response_type","code"),("scope",SCOPE),("access_type","offline"),("prompt","consent"),("state",&nonce),("code_challenge",&challenge),("code_challenge_method","S256")]);
-    Ok(json!({"status":"consent_required","authorization_url":auth.as_str(),"expires_in":600,"scope":SCOPE}))
+    auth.query_pairs_mut().extend_pairs([("client_id",id.as_str()),("redirect_uri",redirect.as_str()),("response_type","code"),("scope",&format!("{SCOPE} {MAIL_SCOPE}")),("access_type","offline"),("prompt","consent"),("state",&nonce),("code_challenge",&challenge),("code_challenge_method","S256")]);
+    Ok(json!({"status":"consent_required","authorization_url":auth.as_str(),"expires_in":600,"scope":format!("{SCOPE} {MAIL_SCOPE}")}))
 }
 #[derive(Deserialize)]struct Callback{state:Option<String>,code:Option<String>,error:Option<String>}
 async fn finish(c:&Calendar,q:Callback)->Result<()>{
@@ -588,15 +687,15 @@ async fn finish(c:&Calendar,q:Callback)->Result<()>{
     let (id,secret,redirect)=google_cfg()?;ensure!(redirect.as_str()==pending.redirect&&id==pending.client_id&&crate::credentials::revision("GOOGLE_OAUTH")==pending.credential_revision,"OAuth configuration changed");
     let r=c.http.post("https://oauth2.googleapis.com/token").form(&[("code",code.as_str()),("client_id",id.as_str()),("client_secret",secret.as_str()),("redirect_uri",redirect.as_str()),("grant_type","authorization_code"),("code_verifier",pending.verifier.as_str())]).send().await?;
     ensure!(r.status().is_success(),"token exchange failed");let v:Value=serde_json::from_slice(&limited(r,32_000).await?)?;
-    let scopes=v["scope"].as_str().unwrap_or("").split_whitespace().collect::<HashSet<_>>();ensure!(scopes==HashSet::from([SCOPE]),"wrong consent scope");
+    ensure!(valid_grant(&v),"wrong consent scope");
     let refresh=v["refresh_token"].as_str().filter(|v|!v.is_empty()&&v.len()<=16000).context("refresh token missing")?;
     let o=c.oauth.lock().await;ensure!(pending.generation==o.generation&&crate::credentials::revision("GOOGLE_OAUTH")==pending.credential_revision,"consent cancelled");
-    let encrypted=crate::credentials::protect_google_token(&json!({"refresh_token":refresh,"scope":SCOPE,"client_id":id,"credential_revision":pending.credential_revision}))?;
+    let encrypted=crate::credentials::protect_google_token(&json!({"refresh_token":refresh,"scope":v["scope"],"client_id":id,"credential_revision":pending.credential_revision}))?;
     store_consent(&c.store,&encrypted)?;let _=fs::remove_file(c.tokenfile());Ok(())
 }
 async fn callback(State(s):State<Arc<App>>,Query(q):Query<Callback>)->Response{
     let ok=finish(&s.calendar,q).await.is_ok();
-    (if ok{StatusCode::OK}else{StatusCode::BAD_REQUEST},[(header::CACHE_CONTROL,"no-store"),(header::REFERRER_POLICY,"no-referrer"),(header::CONTENT_TYPE,"text/plain; charset=utf-8")],if ok{"Autorizzazione calendario completata. Puoi chiudere questa pagina."}else{"Autorizzazione non completata. Avvia un nuovo consenso dal tuo Copilot."}).into_response()
+    (if ok{StatusCode::OK}else{StatusCode::BAD_REQUEST},[(header::CACHE_CONTROL,"no-store"),(header::REFERRER_POLICY,"no-referrer"),(header::CONTENT_TYPE,"text/plain; charset=utf-8")],if ok{"Google collegato. Puoi chiudere questa pagina."}else{"Autorizzazione non completata. Avvia un nuovo consenso dal tuo Copilot."}).into_response()
 }
 pub fn routes(s:Arc<App>)->Router{Router::new().route("/oauth/google/callback",get(callback)).with_state(s)}
 /// Restore read-only availability after restart using existing explicit
@@ -613,14 +712,19 @@ pub async fn availability_worker(s:Arc<App>){
             let result=tokio::time::timeout(Duration::from_secs(40),probe(&s.calendar)).await;
             match result{
                 Ok(Ok(v)) if v["live_verified"]==true=>Outcome::Healthy,
-                Ok(Ok(_))=>{
-                    // Re-discover only when auto-discovery is already authorized.
-                    // Never expand a fixed explicit calendar collection.
+                _=>{
+                    // A temporary REPORT or discovery failure does not invalidate the
+                    // owner-approved URL mapping. A stale credential revision still
+                    // fails closed in collections(); a failed probe never proves free time.
                     let mut a=s.calendar.apple.lock().await;
-                    if auto_discover()&&(crate::credentials::dashboard_managed("ICLOUD_CALENDAR")||std::env::var("ICLOUD_CALENDAR_COLLECTIONS").unwrap_or_default().is_empty()){a.collections.clear();a.names.clear();}
+                    a.last_probe=None;
+                    if auto_discover()&&crate::credentials::dashboard_managed("ICLOUD_CALENDAR"){
+                        // Only refresh already-selected aliases. Keep the prior mapping
+                        // if discovery is incomplete, so the next REPORT can recover.
+                        let _=tokio::time::timeout(Duration::from_secs(22),refresh_apple(&s.calendar,&mut a)).await;
+                    }
                     Outcome::Failed
-                },
-                _=>{let mut a=s.calendar.apple.lock().await;a.last_probe=None;if auto_discover()&&(crate::credentials::dashboard_managed("ICLOUD_CALENDAR")||std::env::var("ICLOUD_CALENDAR_COLLECTIONS").unwrap_or_default().is_empty()){a.collections.clear();a.names.clear();}Outcome::Failed}
+                }
             }
         };
         let delay=s.guardian.finish("calendar_availability",outcome);
@@ -655,19 +759,11 @@ pub async fn invoke(s:Arc<App>,n:&str,_a:Value)->Result<Value>{
 #[cfg(test)]mod alarm_tests{use super::*;#[test]fn alarm_does_not_change_busy_time(){let s="BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261202T090000Z\nDTEND:20261202T100000Z\nBEGIN:VALARM\nTRIGGER:-PT15M\nACTION:DISPLAY\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR";assert_eq!(schedule_periods(s).unwrap().len(),1);assert!(without_alarms(&s.replace("END:VALARM","BEGIN:VALARM")).is_err());}}
 
 #[cfg(test)]mod day_summary_tests{use super::*;
-#[test]fn ordinary_schedule_questions(){assert!(day_question("cosa fai oggi?"));assert!(!day_question("Mandami tutti gli eventi"));assert!(lesson_title("Lezione di economia"));assert!(!lesson_title("Visita medica"));assert_eq!(day_reply(&json!({"verified":true,"lesson":true})),"Oggi ho lezione, tu?");assert_ne!(day_reply(&json!({"verified":false})),"Niente di che, tu?");}
+#[test]fn ordinary_schedule_questions(){assert!(lesson_title("Lezione di economia"));assert!(!lesson_title("Visita medica"));}
 }
 
 #[cfg(test)]mod agenda_intent_tests{use super::*;#[test]fn ranges_are_local_and_bounded(){let d=NaiveDate::from_ymd_opt(2026,12,4).unwrap();assert_eq!(period_dates(d,"tomorrow").unwrap().0,NaiveDate::from_ymd_opt(2026,12,5).unwrap());assert_eq!(period_dates(d,"weekend").unwrap().1,NaiveDate::from_ymd_opt(2026,12,7).unwrap());assert!(period_dates(d,"invalid").is_err());assert_eq!(agenda_period("Hai lezione domani?"),Some("tomorrow"));assert_eq!(agenda_period("Ti va una pizza sabato?"),Some("saturday"));assert_eq!(agenda_period("Sei libero questa settimana?"),Some("this_week"));assert_eq!(agenda_period("Ti ricordi che esame ho domani?"),None);assert_eq!(agenda_period("Domani ho un esame"),None);}}
 
-pub async fn preview_slot(s:&App,v:&Value)->Result<Value>{
- let (a,b)=requested_range(v)?;let urls=selected(&s.calendar).await?;
- ensure!(!urls.is_empty(),"no selected calendars");
- let (u,p)=apple_credentials()?;let periods=futures_util::future::join_all(urls.values().map(|url|report_periods(&s.calendar,&u,&p,url,a,b))).await;
- let verified=periods.iter().all(|r|r.is_ok());
- let busy=periods.iter().filter_map(|r|r.as_ref().ok()).any(|r|!r.1.is_empty());
- Ok(json!({"simulation":true,"external_actions_executed":false,"start":a.to_rfc3339(),"end":b.to_rfc3339(),"verified":verified,"busy":if busy{Some(true)}else if verified{Some(false)}else{None},"available":if busy{Some(false)}else if verified{Some(true)}else{None},"calendars_checked":periods.len(),"calendars_failed":periods.iter().filter(|r|r.is_err()).count(),"event_details_shared":false}))
-}
 
 pub async fn verify_credentials(c:&Calendar,user:&str,password:&str)->Result<Value>{let rows=tokio::time::timeout(Duration::from_secs(30),discover_with(c,user,password)).await??;ensure!(!rows.is_empty(),"no calendars found");Ok(json!({"verified":true,"calendars_discovered":rows.len(),"external_actions_executed":false,"selection_required":rows.len()>5}))}
 pub async fn save_apple_config(s:&App,value:Option<&str>,rev:i64,owner:&crate::dashboard::OwnerSession<'_>)->Result<Value>{let mut a=s.calendar.apple.lock().await;let result=crate::credentials::save(&s.store,"ICLOUD_CALENDAR",value,rev,owner)?;*a=Apple::default();Ok(result)}
@@ -708,15 +804,51 @@ pub async fn save_google_config(s:&App,value:Option<&str>,rev:i64,owner:&crate::
  sql_query("UPDATE v18_apple_selection SET body='invalid' WHERE id=1").execute(&mut conn).unwrap();assert!(selection_db_read(&mut conn).is_err());
 }}
 
-pub async fn simulate_slots(s:&App,v:&Value)->Result<Value>{
- let rows=v["slots"].as_array().context("simulation slots required")?;
- ensure!((1..=4).contains(&rows.len()),"simulation slot limit");
- let intervals=rows.iter().map(requested_range).collect::<Result<Vec<_>>>()?;
- let live=v["check_live"]==true;
- let reports=if live{futures_util::future::join_all(rows.iter().map(|r|preview_slot(s,r))).await.into_iter().map(|r|r.unwrap_or_else(|_|json!({"verified":false,"available":null,"busy":null}))).collect::<Vec<_>>()}else{vec![Value::Null;rows.len()]};
- let slots=intervals.iter().enumerate().map(|(i,(a,b))|{let overlaps=intervals.iter().enumerate().filter(|(j,(x,y))|*j!=i&&a<y&&x<b).map(|(j,_)|j).collect::<Vec<_>>();
- json!({"index":i,"start":a.to_rfc3339(),"end":b.to_rfc3339(),"overlaps":overlaps,"calendar":reports[i],"possible":if !overlaps.is_empty(){Some(false)}else{reports[i]["available"].as_bool()}})}).collect::<Vec<_>>();
- Ok(json!({"simulation":true,"slots":slots,"live_calendar_checked":live,"historical_calendar_reconstructed":false,"external_actions_executed":false,"calendar_writes":false}))
+
+#[cfg(test)]mod v18_google_consent_tests{use super::*;
+#[test]fn a_partial_grant_opens_only_what_was_granted(){
+ let both=json!({"scope":format!("{MAIL_SCOPE} {SCOPE}")});assert!(valid_grant(&both)&&granted(&both,SCOPE)&&granted(&both,MAIL_SCOPE));
+ let one=json!({"scope":SCOPE});assert!(valid_grant(&one)&&!granted(&one,MAIL_SCOPE));
+ for s in ["","https://mail.google.com/"]{assert!(!valid_grant(&json!({"scope":s})));}
+ assert!(!valid_grant(&json!({"scope":format!("{MAIL_SCOPE} https://mail.google.com/")}))&&!valid_grant(&Value::Null));
+}
+#[test]fn encrypted_record_and_disconnect_survive_reopen(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("test.db");{let st=Store::open(&path).unwrap();assert!(saved_consent(&st).unwrap().is_none());assert!(store_consent(&st,&json!({"refresh_token":"fixture"})).is_err());store_consent(&st,&json!({"encrypted":1,"ciphertext":"fixture-sealed","slot":"fixture"})).unwrap();}let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap().unwrap()["ciphertext"],"fixture-sealed");store_consent(&st,&Value::Null).unwrap();drop(st);let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap(),Some(Value::Null));}}
+
+#[cfg(test)]mod owner_agenda_tests{use super::*;
+ #[test]fn titles_times_and_odd_events(){
+  let body=r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/x.ics</d:href><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:a
+DTSTART:20261228T090000Z
+DTEND:20261228T100000Z
+SUMMARY:Dentista\, controllo
+END:VEVENT
+BEGIN:VEVENT
+UID:b
+DTSTART:broken
+SUMMARY:Rotto
+END:VEVENT
+END:VCALENDAR
+</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+  let a=Utc.with_ymd_and_hms(2026,12,28,0,0,0).unwrap();
+  let v=titled_events(body,a,a+CD::days(1)).unwrap();assert_eq!(v.len(),1);assert_eq!(v[0].2,"Dentista, controllo");assert!(titled_events(body,a+CD::days(2),a+CD::days(3)).unwrap().is_empty());
+ }
 }
 
-#[cfg(test)]mod v18_google_consent_tests{use super::*;#[test]fn encrypted_record_and_disconnect_survive_reopen(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("test.db");{let st=Store::open(&path).unwrap();assert!(saved_consent(&st).unwrap().is_none());assert!(store_consent(&st,&json!({"refresh_token":"fixture"})).is_err());store_consent(&st,&json!({"encrypted":1,"ciphertext":"fixture-sealed","slot":"fixture"})).unwrap();}let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap().unwrap()["ciphertext"],"fixture-sealed");store_consent(&st,&Value::Null).unwrap();drop(st);let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap(),Some(Value::Null));}}
+#[cfg(test)]mod plugin_tests{use super::*;
+ #[test]fn two_calendars_make_one_answer(){
+  let row=|p:&str,busy:Value|json!({"label":"owner-authorized calendar availability","provider":p,"busy":busy,"event_details_shared":false});
+  let v=combine(vec![row("icloud",json!([{"start":"2026-12-28T10:00:00+00:00","end":"2026-12-28T11:00:00+00:00"}])),row("google",json!([{"start":"2026-12-28T08:00:00Z","end":"2026-12-28T09:00:00Z"},{"start":"2026-12-28T11:30:00+01:00","end":"2026-12-28T13:00:00+01:00"}]))]).unwrap();
+  assert_eq!(v["busy"],json!([{"start":"2026-12-28T08:00:00+00:00","end":"2026-12-28T09:00:00+00:00"},{"start":"2026-12-28T10:00:00+00:00","end":"2026-12-28T12:00:00+00:00"}]));
+  assert!(v.get("provider").is_none());assert!(combine(vec![]).is_err());assert!(combine(vec![row("google",json!([{"start":"boh"}]))]).is_err());
+ }
+ #[test]fn titles_reach_a_contact_only_when_they_were_asked_for(){
+  let all=json!({"complete":true,"events":[{"title":"Dentista","from":"2026-12-28 09:00","to":"2026-12-28 10:00"},{"title":"Cena","from":"2026-12-29 20:00","to":"2026-12-29 23:00"},{"title":"Festa","from":"2026-12-27 22:00","to":"2026-12-28 01:00"}]});
+  let mut v=json!({"verified":true,"busy":true,"date":"2026-12-28","end_date_exclusive":"2026-12-29"});
+  assert!(!shareable_day(&v).to_string().contains("appointments"));
+  v["events"]=on_days(&all,"2026-12-28","2026-12-29");
+  let t=shareable_day(&v).to_string();assert!(t.contains("Dentista")&&t.contains("Festa")&&!t.contains("Cena"));
+  assert!(!reply_day(&v,true).to_string().contains("Dentista"));
+ }
+}

@@ -1,11 +1,10 @@
 //! Complete local history coverage, independent of AI disclosure and reply grants.
 //! Reuse the existing learning worker. Persist only bounded descriptive counts.
 use crate::store::Store;
-use anyhow::{Result,ensure};
+use anyhow::Result;
 use diesel::{Connection,RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt,Integer}};
 use serde_json::{Value,json};
 #[derive(QueryableByName)]struct Chat{#[diesel(sql_type=Text)]chat:String}
-#[derive(QueryableByName)]struct Count{#[diesel(sql_type=BigInt)]n:i64}
 #[derive(QueryableByName)]struct Row{
  #[diesel(sql_type=BigInt)]rid:i64,
  #[diesel(sql_type=Integer)]own:i32,

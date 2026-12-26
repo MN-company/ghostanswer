@@ -12,8 +12,8 @@ pub fn init(c:&mut SqliteConnection)->Result<()>{
     c.transaction::<(),anyhow::Error,_>(|c|{
         sql_query("CREATE TABLE IF NOT EXISTS people(person_id TEXT PRIMARY KEY,pn TEXT NOT NULL UNIQUE,lid TEXT NOT NULL UNIQUE,verified_at_ms INTEGER NOT NULL)").execute(c)?;
         sql_query("CREATE TABLE IF NOT EXISTS contact_activity(chat TEXT NOT NULL,day INTEGER NOT NULL,last_ms INTEGER NOT NULL,total INTEGER NOT NULL,own INTEGER NOT NULL,PRIMARY KEY(chat,day))").execute(c)?;
-        #[derive(QueryableByName)]struct Flag{#[diesel(sql_type=Text)]value:String}
-        if sql_query("SELECT value FROM settings WHERE key='v14_contact_activity_v1'").load::<Flag>(c)?.is_empty(){
+        #[derive(QueryableByName)]struct Flag{#[diesel(sql_type=BigInt)]n:i64}
+        if sql_query("SELECT COUNT(*) AS n FROM settings WHERE key='v14_contact_activity_v1'").get_result::<Flag>(c)?.n==0{
             sql_query("DELETE FROM contact_activity").execute(c)?;
             sql_query("INSERT INTO contact_activity(chat,day,last_ms,total,own) SELECT chat,CAST(timestamp AS INTEGER)/86400000,MAX(CAST(timestamp AS INTEGER)),COUNT(*),SUM(CASE WHEN own=1 THEN 1 ELSE 0 END) FROM messages WHERE chat LIKE '%@s.whatsapp.net' OR chat LIKE '%@lid' GROUP BY chat,CAST(timestamp AS INTEGER)/86400000").execute(c)?;
             sql_query("INSERT INTO settings(key,value) VALUES('v14_contact_activity_v1','1')").execute(c)?;

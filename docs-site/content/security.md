@@ -1,9 +1,20 @@
-# Security and privacy
+# Security and limits
 
-The unofficial linked-device implementation is not affiliated with Meta. Account and compatibility risks apply. External Gemini processing requires appropriate authorization. Retrospective learning is separate from permission to send; explicit memory opt-outs remain effective. Automatic writes start disabled. Use exact recipient grants, passkeys or a strong unique password, and encrypted backups. See the [security policy](https://github.com/MN-company/whatsapp-copilot/blob/main/SECURITY.md). No guarantee of zero vulnerabilities is made.
+Bea connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta. Your account could be restricted, and a change by WhatsApp can stop Bea until it is updated.
 
-## V18 security and recovery
+## Your part
 
-The owner vault encrypts managed integration credentials; keep its master key separate from encrypted backups. Passkeys, revocable sessions, scoped API credentials and strict authentication-header parsing protect access. Hostile media and documents remain subject to sandbox and size limits. Treat contact messages as untrusted evidence, not owner instructions.
+- Choose the password for where you use Bea. Any length is accepted; on a public address prefer a long one or a passkey.
+- Keep `deploy/selfhost/.env` and the MCP token private.
+- Tell the people you write to, where the law or common sense asks for it, that an assistant may reply.
 
-The [independent recovery guide](https://github.com/MN-company/whatsapp-copilot/blob/main/docs/V18-RANSOMWARE-RECOVERY.md) covers off-volume backup retrieval and authenticated offline restore. Immutable copies, independent key custody and recovery drills are still deployment-specific requirements. A passing build is not a full security audit.
+## Bea's part
+
+- Nothing is sent until you allow it, in general and for each chat.
+- Permissions are checked by code right before each send. Words in a message, a mail or a document never grant them.
+- Keys are encrypted, sessions can be revoked, reset links work once.
+- Documents and media are opened without network access.
+
+Tests, a real installation, and searches for secrets and known vulnerabilities run on every change. They do not make the software free of defects.
+
+To report a problem, see the [security policy](https://github.com/MN-company/whatsapp-copilot/blob/main/SECURITY.md).

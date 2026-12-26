@@ -1,5 +1,5 @@
 //! Native bounded media storage and transfers. No arbitrary paths or sender-provided URLs.
-use crate::{App,allow_write,normalize_recipient,valid_id};
+use crate::{App,allow_write,valid_id};
 use crate::store::Store;
 use anyhow::{Result,Context,ensure,bail};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
@@ -58,7 +58,7 @@ pub fn descriptor(msg:&wa::Message)->Option<Descriptor>{
     else{None}
 }
 #[derive(QueryableByName)]struct Payload{#[diesel(sql_type=Text)]payload:String}
-#[derive(QueryableByName)]struct Upload{#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=Text)]filename:String,#[diesel(sql_type=Binary)]data:Vec<u8>}
+#[derive(QueryableByName)]struct Upload{#[diesel(sql_type=Text)]filename:String,#[diesel(sql_type=Binary)]data:Vec<u8>}
 #[derive(QueryableByName)]struct UploadMetadata{#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=Text)]filename:String}
 #[derive(QueryableByName)]struct Size{#[diesel(sql_type=BigInt)]n:i64}
 #[derive(QueryableByName)]struct Hit{#[diesel(sql_type=Text)]chat_jid:String,#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=Text)]sender:String,#[diesel(sql_type=Text)]content:String,#[diesel(sql_type=BigInt)]ms:i64,#[diesel(sql_type=Text)]media_type:String,#[diesel(sql_type=Text)]filename:String,#[diesel(sql_type=Integer)]download_available:i32}
@@ -107,95 +107,6 @@ impl Store{
         Ok(json!({"messages":rows.into_iter().take(limit as usize).map(|r|json!({"chat_jid":r.chat_jid,"id":r.id,"sender":r.sender,"content":r.content,"timestamp":chrono::DateTime::from_timestamp_millis(r.ms).map(|d|d.to_rfc3339()),"media_type":r.media_type,"filename":r.filename,"download_available":r.download_available!=0})).collect::<Vec<_>>(),"page":page,"has_more":more,"history_complete":false}))
     }
 }
-// Stream into an anonymous file and expose it only after upstream integrity
-// checks succeed. No partially decrypted bytes are returned to HTTP callers.
-pub(crate) async fn download_file(s:&App,chat:String,id:String)->Result<(std::fs::File,u64)>{
-    ensure!(s.connected.load(Ordering::Acquire),"not connected");
-    let store=s.store.clone();let root=s.root.clone();
-    let (d,file)=tokio::task::spawn_blocking(move||->Result<_>{
-        let d=store.descriptor(&chat,&id)?;
-        let file=tempfile::tempfile_in(root)?;
-        Ok((d,file))
-    }).await??;
-    let file=tokio::time::timeout(Duration::from_secs(50),s.client.download_to_writer(&d,file,DownloadLimits::new(MAX as u64+64,MAX as u64))).await??;
-    tokio::task::spawn_blocking(move||->Result<_>{
-        use std::io::{Seek,SeekFrom};
-        let mut file=file;let size=file.metadata()?.len();
-        ensure!(size==d.length&&size<=MAX as u64,"media length mismatch");
-        file.seek(SeekFrom::Start(0))?;
-        Ok((file,size))
-    }).await?
-}
-// Independent positional readers support upstream retry/resume without a
-// named ciphertext path or shared file cursor.
-struct FileUpload{file:Arc<std::fs::File>,len:u64}
-struct PosReader{file:Arc<std::fs::File>,offset:u64}
-impl std::io::Read for PosReader{
-    fn read(&mut self,buf:&mut [u8])->std::io::Result<usize>{
-        use std::os::unix::fs::FileExt;
-        let n=self.file.read_at(buf,self.offset)?;
-        self.offset=self.offset.saturating_add(n as u64);Ok(n)
-    }
-}
-impl whatsapp_rust::wacore::upload::UploadSource for FileUpload{
-    fn len(&self)->u64{self.len}
-    fn reader_from(&self,offset:u64)->std::io::Result<Box<dyn std::io::Read+Send>>{
-        if offset>self.len{return Err(std::io::ErrorKind::InvalidInput.into())}
-        Ok(Box::new(PosReader{file:self.file.clone(),offset}))
-    }
-}
-pub(crate) async fn send_document_file(s:Arc<App>,chat:String,name:String,id:String,file:std::fs::File,permit:tokio::sync::OwnedSemaphorePermit)->Result<Value>{
-    use whatsapp_rust::wacore::upload::encrypt_media_streaming;
-    let name=filename(&name)?;
-    ensure!(valid_id(&id),"invalid request id");
-    let recipient:Jid=chat.parse().map_err(|_|anyhow::anyhow!("invalid recipient"))?;
-    allow_write(&s).map_err(|_|anyhow::anyhow!("writes paused"))?;
-    let root=s.root.clone();
-    let (source,info,permit)=tokio::task::spawn_blocking(move||->Result<_>{
-        use std::io::{Seek,SeekFrom};
-        let mut file=file;let size=file.metadata()?.len();
-        ensure!(size>0&&size<=MAX as u64,"media limit");
-        file.seek(SeekFrom::Start(0))?;
-        let mut encrypted=tempfile::tempfile_in(root)?;
-        let info=encrypt_media_streaming(file,&mut encrypted,MediaType::Document)?;
-        ensure!(info.file_length==size,"media length mismatch");
-        let len=encrypted.metadata()?.len();
-        Ok((FileUpload{file:Arc::new(encrypted),len},info,permit))
-    }).await??;
-    let hash=info.file_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
-    let fp=crate::store::fingerprint("rest_send_document",&json!({"recipient":chat,"filename":name,"sha256":hash}));
-    if let Some(value)=s.store.replay(&id,&fp)?{return Ok(value)}
-    allow_write(&s).map_err(|_|anyhow::anyhow!("writes paused"))?;
-    if !s.store.claim_bound(&id,&fp)?{return s.store.replay(&id,&fp)?.context("dispatch missing")}
-    tokio::spawn(async move{
-        let _permit=permit;
-        let upload=tokio::time::timeout(Duration::from_secs(40),s.client.upload_stream(source,info,MediaType::Document)).await;
-        let u=match upload{Ok(Ok(u))=>u,_=>{s.store.finish(&id,"blocked_before_dispatch","")?;return Ok(json!({"state":"blocked_before_dispatch","reason":"upload_failed","delivery_verified":false}))}};
-        if allow_write(&s).is_err(){s.store.finish(&id,"blocked_before_dispatch","")?;return Ok(json!({"state":"blocked_before_dispatch","reason":"pause_changed","delivery_verified":false}))}
-        let mut m=wa::message::DocumentMessage::default();
-        m.url=Some(u.url);m.direct_path=Some(u.direct_path);m.media_key=Some(u.media_key.to_vec().into());
-        m.file_sha256=Some(u.file_sha256.to_vec().into());m.file_enc_sha256=Some(u.file_enc_sha256.to_vec().into());
-        m.file_length=Some(u.file_length);m.mimetype=Some("application/octet-stream".into());m.file_name=Some(name);
-        let mut msg=wa::Message::default();msg.document_message=MessageField::some(m);
-        match tokio::time::timeout(Duration::from_secs(25),s.client.send_message(recipient,msg)).await{
-            Ok(Ok(sent))=>{let remote=sent.message_id.to_string();s.store.finish(&id,"accepted",&remote)?;Ok(json!({"state":"accepted","message_id":remote,"delivery_verified":false}))},
-            _=>{s.store.finish(&id,"unknown_no_retry","")?;Ok(json!({"state":"unknown_no_retry","retry_unknown":false}))}
-        }
-    }).await?
-}
-#[cfg(test)]
-#[test]
-fn upload_readers_have_independent_offsets(){
-    use std::io::{Read,Write};
-    use whatsapp_rust::wacore::upload::UploadSource;
-    let mut f=tempfile::tempfile().unwrap();f.write_all(b"abcdef").unwrap();
-    let src=FileUpload{file:Arc::new(f),len:6};
-    let mut a=src.reader_from(1).unwrap();let mut b=src.reader_from(3).unwrap();
-    let mut x=[0;2];a.read_exact(&mut x).unwrap();assert_eq!(&x,b"bc");
-    b.read_exact(&mut x).unwrap();assert_eq!(&x,b"de");
-    a.read_exact(&mut x).unwrap();assert_eq!(&x,b"de");
-    assert!(src.reader_from(7).is_err());
-}
 pub async fn download(s:&App,a:&Value)->Result<Value>{
     ensure!(s.connected.load(Ordering::Acquire),"not connected");
     let chat=string(a,"chat_jid")?;let id=string(a,"message_id")?;
@@ -207,15 +118,19 @@ pub async fn download(s:&App,a:&Value)->Result<Value>{
     let (kind,_)=mime(name,&bytes);
     Ok(json!({"content":[{"type":"resource","resource":{"uri":format!("wacopilot://media/{}",id.replace(|c:char|!c.is_ascii_alphanumeric(),"_")),"mimeType":kind,"blob":STANDARD.encode(&bytes)}}],"isError":false}))
 }
-fn transcode(bytes:Vec<u8>)->Result<Vec<u8>>{
+fn transcode(bytes:Vec<u8>)->Result<Vec<u8>>{transcode_inner(bytes,false)}
+fn transcode_inner(bytes:Vec<u8>,synthetic_diagnostics:bool)->Result<Vec<u8>>{
     use std::{io::{Read,Write},process::{Command,Stdio},os::unix::process::CommandExt};
     ensure!(!bytes.is_empty()&&bytes.len()<=MAX,"invalid audio size");
     let format=if bytes.starts_with(b"RIFF")&&bytes.get(8..12)==Some(b"WAVE"){"wav"}else if bytes.starts_with(b"ID3")||bytes.get(..2).is_some_and(|b|b[0]==0xff&&b[1]&0xe0==0xe0){"mp3"}else if bytes.starts_with(b"fLaC"){"flac"}else if bytes.starts_with(b"OggS"){"ogg"}else if bytes.get(4..8)==Some(b"ftyp"){"mov"}else{bail!("unsupported audio format")};
     static AUDIO_WORKER:std::sync::Mutex<()>=std::sync::Mutex::new(());
     let _slot=AUDIO_WORKER.try_lock().map_err(|_|anyhow::anyhow!("audio converter busy"))?;
+    // Bound decoder, encoder and filter threads independently. FFmpeg still starts muxer/filter pthreads;
+    // a 512 MiB virtual-address cap produced pthread_create(EAGAIN) on the CI runtime.
+    // Limit stack reservation per thread and keep a 1 GiB virtual-address ceiling.
     let mut cmd=Command::new("/usr/bin/timeout");
-    cmd.process_group(0).args(["--kill-after=2s","20s","/usr/bin/ffmpeg","-v","error","-nostdin","-protocol_whitelist","pipe","-f",format,"-i","pipe:0","-map","0:a:0","-vn","-sn","-dn","-t","300","-threads","1","-ac","1","-ar","48000","-c:a","libopus","-b:a","24k","-f","ogg","pipe:1"]).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    unsafe{cmd.pre_exec(||{let cpu=libc::rlimit{rlim_cur:10,rlim_max:12};let mem=libc::rlimit{rlim_cur:512*1024*1024,rlim_max:512*1024*1024};if libc::setrlimit(libc::RLIMIT_CPU,&cpu)!=0||libc::setrlimit(libc::RLIMIT_AS,&mem)!=0{return Err(std::io::Error::last_os_error())}
+    cmd.process_group(0).args(["--kill-after=2s","20s","/usr/bin/ffmpeg","-v","error","-nostdin","-cpucount","1","-filter_threads","1","-filter_complex_threads","1","-threads","1","-protocol_whitelist","pipe","-f",format,"-i","pipe:0","-map","0:a:0","-vn","-sn","-dn","-t","300","-threads","1","-ac","1","-ar","48000","-c:a","libopus","-b:a","24k","-f","ogg","pipe:1"]).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if synthetic_diagnostics{Stdio::inherit()}else{Stdio::null()});
+    unsafe{cmd.pre_exec(||{let cpu=libc::rlimit{rlim_cur:10,rlim_max:12};let mem=libc::rlimit{rlim_cur:1024*1024*1024,rlim_max:1024*1024*1024};let stack=libc::rlimit{rlim_cur:2*1024*1024,rlim_max:2*1024*1024};if libc::setrlimit(libc::RLIMIT_CPU,&cpu)!=0||libc::setrlimit(libc::RLIMIT_STACK,&stack)!=0||libc::setrlimit(libc::RLIMIT_AS,&mem)!=0{return Err(std::io::Error::last_os_error())}
         #[cfg(target_os="linux")]
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS,1,0,0,0)!=0{return Err(std::io::Error::last_os_error())}Ok(())});}
     crate::media_sandbox::prepare(&mut cmd)?;
@@ -224,7 +139,7 @@ fn transcode(bytes:Vec<u8>)->Result<Vec<u8>>{
     let mut out=Vec::new();let read=child.stdout.take().context("audio output")?.take(MAX as u64+1).read_to_end(&mut out);
     if read.is_err()||out.len()>MAX{unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL);};let _=child.kill();}
     let status=child.wait()?;let wrote=writer.join().map_err(|_|anyhow::anyhow!("audio writer failed"))?;
-    read?;wrote?;ensure!(status.success()&&out.len()<=MAX&&mime("",&out).0=="audio/ogg","audio conversion failed");Ok(out)
+    read?;wrote?;ensure!(status.success(),"audio converter exited unsuccessfully ({status})");ensure!(out.len()<=MAX,"audio conversion exceeded output limit");ensure!(mime("",&out).0=="audio/ogg","audio converter produced non-Opus output");Ok(out)
 }
 // Read dimensions and animation from WebP headers, with bounded RIFF chunks.
 fn sticker_dimensions(b:&[u8])->Result<(u32,u32,bool)>{
@@ -250,7 +165,7 @@ fn sticker_guard(st:&Store,guard:Option<&StickerGuard>,chat:&str,sticker:&str)->
  if let Some(g)=guard{
   ensure!(st.owner_hold(chat)?<=chrono::Utc::now().timestamp_millis(),"owner active");
   ensure!(crate::autopilot::enabled()&&crate::context_engine::grants_current(st,chat,&g.memory),"sticker authorization changed");
-  ensure!(g.job.chat==chat&&g.policy["mode"]=="automatic"&&crate::autopilot::eligible(&g.policy,&g.job)&&st.policy(chat)?==g.policy&&!st.pause()?&&crate::global_mode::permits_chat(st,"messages",chat),"sticker policy changed");
+  ensure!(g.job.chat==chat&&g.policy["mode"]=="automatic"&&crate::autopilot::eligible(&g.policy,&g.job)&&st.policy(chat)?==g.policy&&!st.pause()?,"sticker policy changed");
   ensure!(crate::autopilot::private_chat(chat)&&g.policy["allow_freeform"]==true&&g.policy["stickers_enabled"]!=false&&sticker.len()==64,"sticker not approved");
   let c=st.conversation(chat,20)?;ensure!(c["reply_to"]==g.job.id&&c["context_fingerprint"]==g.fp,"sticker context changed");
  }Ok(())
@@ -352,9 +267,9 @@ pub(crate) fn qualification_test()->Result<()>{
     wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");wav.extend_from_slice(&n.to_le_bytes());
     for i in 0..samples{let sample=if i%36<18{1000i16}else{-1000i16};wav.extend_from_slice(&sample.to_le_bytes());}
-    let ogg=transcode(wav)?;
+    let ogg=transcode_inner(wav,true).context("synthetic WAV qualification")?;
     ensure!(ogg.starts_with(b"OggS")&&ogg.windows(8).any(|w|w==b"OpusHead"),"audio qualification format");
-    let again=transcode(ogg)?;
+    let again=transcode_inner(ogg,true).context("synthetic Opus roundtrip qualification")?;
     ensure!(again.starts_with(b"OggS")&&again.windows(8).any(|w|w==b"OpusHead"),"audio qualification roundtrip");
     ensure!(transcode(b"not audio".to_vec()).is_err(),"audio qualification invalid input accepted");
     println!("media-qualification: synthetic WAV and Opus roundtrip under limits; invalid input rejected");

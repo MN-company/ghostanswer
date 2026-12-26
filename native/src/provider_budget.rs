@@ -55,15 +55,6 @@ fn meter_status(st:&Store)->Result<Value>{
  Ok(json!({"window_days":30,"scope":"observed_http_completions_since_v17","event_request_limit":Value::Null,"billing_verified":false,"by_model_kind":rows.into_iter().map(|r|json!({"model":r.model,"kind":r.kind,"requests":r.requests,"unknown_usage":r.requests-r.known,"input_tokens":r.input_tokens,"output_tokens":r.output_tokens,"thinking_tokens":r.thinking_tokens,"cached_tokens":r.cached_tokens,"mean_latency_ms":r.latency_ms/r.requests.max(1)})).collect::<Vec<_>>()}))
 }
 impl Store{
-    // Compatibility admission interface: no application-level request quotas.
-    // The provider may still enforce its own rate limits, and callers retain
-    // circuit breakers, deadlines and bounded retries.
-    pub(crate) fn maintenance_available(&self,kind:&str)->Result<bool>{self.maintenance_headroom(kind,1)}
-    pub(crate) fn maintenance_headroom(&self,kind:&str,units:i64)->Result<bool>{
-        ensure!((1..=4).contains(&units),"invalid maintenance preflight");
-        ensure!(matches!(kind,"memory_backfill"|"embedding_index"|"learning"),"invalid maintenance kind");
-        Ok(true)
-    }
     pub fn provider_reserve(&self,kind:&str,units:i64)->Result<()>{self.provider_reserve_tracked(kind,units).map(|_|())}
     pub(crate) fn provider_reserve_tracked(&self,kind:&str,units:i64)->Result<Option<String>>{self.provider_reserve_model(kind,None,units)}
     pub(crate) fn provider_reserve_model(&self,kind:&str,model:Option<&str>,units:i64)->Result<Option<String>>{
@@ -105,9 +96,6 @@ impl Store{
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();
   let day=chrono::Utc::now().format("%Y-%m-%d").to_string();
   {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO provider_usage(day,kind,requests) VALUES(?,'memory_backfill',100000)").bind::<Text,_>(&day).execute(&mut *c).unwrap();}
-  assert!(st.maintenance_headroom("memory_backfill",2).unwrap());
-  assert!(st.maintenance_available("learning").unwrap());
-  assert!(st.maintenance_available("autopilot").is_err());
   st.provider_reserve("memory_backfill",2).unwrap();st.provider_reserve("autopilot",1).unwrap();
   let u=st.provider_usage().unwrap();assert_eq!(u["reserved_provider_requests"],100003);assert_eq!(u["daily_limit"],Value::Null);assert_eq!(u["application_request_limits_enabled"],false);
  }

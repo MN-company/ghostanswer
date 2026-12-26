@@ -1,32 +1,57 @@
-# Bea — WhatsApp Copilot
+# Bea
 
-**V18.0.0-alpha.1 — development candidate.** Native Rust backend, owner dashboard, and self-hosted installation. The public main branch contains the qualified V18 candidate.
+**A personal assistant that lives in your WhatsApp.** Bea reads the chats you choose, learns how you write, prepares or sends replies in your style, reminds you what you left open, and answers calls. It runs on your own machine, for one person.
 
-Bea is a personal WhatsApp assistant with exact-chat delegation, source-backed memory proposals, human takeover, voice and media handling, and calendar availability. This snapshot adds:
+[Website and guide](https://whatsapp-copilot-docs.vercel.app/) · [Guida in italiano](https://whatsapp-copilot-docs.vercel.app/docs/quickstart-it/)
 
-- Credential configuration in the owner dashboard, encrypted credential vault, and explicit calendar selection.
-- Budget-aware Gemini/OpenRouter generation, exact-model spending ceilings, optional qualified zero-cost memory providers, and a benchmark harness for at least 200 independently reviewed cases.
-- Owner self-chat commands, draft-only voice and attachment instructions, local projects and appointment simulations.
-- Revision-bound local declarative command extensions (read-only SDK; no marketplace or executable plugins).
-- Authenticated offline backup restore, independent backup pull, strict HTTP authentication parsing.
-- Group-memory controls, queue admission and diagnostics, durable push checkpoint, and bounded voice-session reservations.
+## Install
 
-## Install the candidate
-
-Use a dedicated Linux host, Docker Compose v2, Python 3.10+, your own WhatsApp account, and a DNS hostname.
+You need [Docker](https://docs.docker.com/get-docker/) and Python 3.10 or later, on Linux or macOS.
 
 ```sh
 git clone https://github.com/MN-company/whatsapp-copilot.git
 cd whatsapp-copilot
-python3 scripts/setup_v15.py install --domain bea.example.com
+./bea install
 ```
 
-See [V18 release and setup notes](docs/V18-RELEASE.md). The installer generates independent credentials; automatic outbound writes and call answers start disabled. Never copy another account's data or credentials.
+Press Enter to use Bea only on this computer, or type a hostname that points to your server. Then open the link it prints, choose a password and scan the QR code with WhatsApp, Linked devices.
 
-## Qualification
+Bea sends nothing until you run `./bea sending on`, and even then only in the chats you allow.
 
-The matching native revision passed isolated Railway qualification with 413 Rust tests, SDK/JavaScript checks and source/dependency scans. The public candidate passed fast, native and security GitHub Actions jobs before main promotion. This is not a certification of live WhatsApp delivery, complete remote history, provider accuracy, device notification receipt, or actual voice calls. No stable release or public image is claimed.
+| Command | What it does |
+| --- | --- |
+| `./bea status` | Says whether Bea answers, and where |
+| `./bea update` | Installs the newest version and keeps your data |
+| `./bea reset-password` | Prints a link to choose a new password |
+| `./bea sending on` / `off` | Lets Bea send, or stops it |
+| `./bea logs` | Follows the log |
 
-The REST v1 SDK clients retain their independent public alpha.2 package versions and MIT licenses. The native source is distributed for inspection under the existing source policy, not a new open-source license grant. See [LICENSE](LICENSE). Bea is unofficial and not affiliated with Meta; account and compatibility risks apply. External AI processing needs separate authorization.
+For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) key in the dashboard, in the Plugin page. A Gemini key is needed only for calls and for some checks on automatic replies. The dashboard is in Italian.
 
-[Release notes](docs/V18-RELEASE.md) · [SDKs](sdk/README.md) · [Security](SECURITY.md)
+## What it does
+
+- **Replies.** Each chat has a level: Bea only observes, proposes a draft, or replies by itself, and in those chats it may also write first. It stops when you step in.
+- **Memory.** It learns facts from your conversations and keeps the message each one came from. A fact learned in one chat is not used in another.
+- **Corrections.** When you rewrite or delete what it sent, it learns why, and shows you the lesson so you can refuse it.
+- **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, and does what you ask it there.
+- **Calls, voice notes, photos and documents.** It can answer or place calls, and understand what people send you.
+- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. You choose what Bea may tell, where and to whom.
+- **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
+- **MCP.** 95 tools for ChatGPT, Claude or any MCP client, at `/mcp` on your own address.
+
+## How it is made
+
+| Folder | Content |
+| --- | --- |
+| `native/` | One Rust process: WhatsApp session, SQLite, memory, decisions, voice, MCP |
+| `dashboard/` | The owner's dashboard, static files without a framework |
+| `deploy/selfhost/` | Docker Compose, with automatic HTTPS |
+| `docs-site/` | The website and the guide |
+
+A language model proposes; code decides. Who can receive a message, whether Bea is paused and whether you have already replied are checked in Rust right before every send, never by a prompt.
+
+## Before you use it
+
+Bea connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta, and your account could be restricted. Text given to the AI features goes to the providers you configure. This is a personal project in active development: tests run on every change, but they cannot prove how your account, calls or phone will behave.
+
+Released under the [MIT license](LICENSE); the fonts keep their own open license, next to each file. See also [Security](SECURITY.md).

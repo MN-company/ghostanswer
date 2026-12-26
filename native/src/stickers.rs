@@ -1,6 +1,6 @@
 //! Owner-approved sticker library with semantic preview and exact-recipient manual dispatch.
 use crate::{App,store::Store,semantic};
-use anyhow::{Result,Context,ensure,bail};
+use anyhow::{Result,Context,ensure};
 use serde_json::{Value,json};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
 use diesel::sql_types::{Text,Binary,BigInt,Nullable};
@@ -88,18 +88,9 @@ impl Store{
         Ok(sql_query("SELECT data FROM sticker_library WHERE id=?").bind::<Text,_>(id).get_result::<Bytes>(&mut *c)?.data)
     }
 
-    pub(crate) fn approved_sticker_candidates(&self,chat:&str,ids:&Value)->Result<Vec<Value>>{
-        let Some(ids)=ids.as_array().filter(|a|!a.is_empty())else{return Ok(Vec::new())};
-        let chat=exact_jid(chat)?;let mut result=Vec::new();
-        for r in self.sticker_rows()?{
-          if !ids.iter().any(|v|v.as_str()==Some(r.id.as_str())){continue}
-          let m:Value=serde_json::from_str(&r.metadata)?;
-          if m["confirmed_by_user"]==true&&allowed(&m,Some(&chat)){result.push(json!({"record_id":r.id,"description":m["description"],"tone":m["tone"],"avoid":m["avoid"]}));}
-        }
-        result.truncate(12);Ok(result)
-    }
     // Restrict before scoring: the exact chat grant AND per-chat policy allowlist
     // are both mandatory, even if an unapproved sticker is a perfect match.
+    #[cfg(test)]
     fn authorized_rank_rows(&self,chat:&str,ids:&Value)->Result<Vec<Row>>{
         let Some(ids)=ids.as_array().filter(|a|!a.is_empty())else{return Ok(Vec::new())};
         let chat=exact_jid(chat)?;
@@ -177,21 +168,27 @@ fn png_preview(bytes:Vec<u8>)->Result<Vec<u8>>{
     let status=child.wait()?;writer.join().map_err(|_|anyhow::anyhow!("preview writer failed"))??;read?;
     ensure!(status.success()&&out.len()<=2_000_000&&out.starts_with(b"\x89PNG\r\n\x1a\n"),"preview unavailable");Ok(out)
 }
-fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(8)).build()?)}
 async fn index(s:&App,row:&Row)->Result<bool>{
     if row.model==semantic::MODEL&&row.vector.is_some(){return Ok(true)}
-    let key=std::env::var("GEMINI_API_KEY").context("embedding provider not configured")?;
     let meta:Value=serde_json::from_str(&row.metadata)?;
-    let description=format!("title: personal WhatsApp sticker | text: {}. Tone: {}. Avoid: {}",meta["description"].as_str().unwrap_or(""),meta["tone"].as_str().unwrap_or(""),meta["avoid"].as_str().unwrap_or(""));
+    let description=format!("Personal WhatsApp sticker: {}. Tone: {}. Avoid: {}",meta["description"].as_str().unwrap_or(""),meta["tone"].as_str().unwrap_or(""),meta["avoid"].as_str().unwrap_or(""));
     let bytes=s.store.sticker_bytes(&row.id)?;
     let png=tokio::task::spawn_blocking(move||png_preview(bytes)).await?.ok();
-    let mut parts=vec![json!({"text":description})];
+    let mut parts=vec![json!({"type":"text","text":description})];
     // Keep original WebP; PNG is only used for the provider's visual embedding.
-    if let Some(png)=png{parts.push(json!({"inlineData":{"mimeType":"image/png","data":STANDARD.encode(png)}}));}
-    let request=http()?.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{}:embedContent",semantic::MODEL)).header("x-goog-api-key",key).json(&json!({"model":format!("models/{}",semantic::MODEL),"content":{"parts":parts},"outputDimensionality":768}));
-    let v=super::provider_http::budgeted_json(&s.store,semantic::MODEL,"sticker_index",request).await?;
-    let v=semantic::normalize(v.pointer("/embedding/values").and_then(Value::as_array).context("embedding missing")?.iter().map(|x|x.as_f64().map(|x|x as f32).context("invalid embedding")).collect::<Result<Vec<_>>>()?)?;
+    if let Some(png)=png{parts.push(json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",STANDARD.encode(png))}}));}
+    let v=semantic::embed(&s.store,json!(parts),false,"sticker_index").await?;
     s.store.sticker_index(&row.id,&row.metadata,&v)
+}
+/// Vectors made by a previous model are rebuilt once, a few at a time. One that
+/// fails does not hold back the others: an outage ends with the circuit breaker.
+pub(crate) async fn refresh(s:&App,limit:usize)->Result<usize>{
+    let mut made=0;
+    for row in s.store.sticker_rows()?.into_iter().filter(|r|r.vector.is_some()&&r.model!=semantic::MODEL){
+        if made>=limit{break}
+        if index(s,&row).await.unwrap_or(false){made+=1;}
+    }
+    Ok(made)
 }
 pub async fn save(s:&App,a:&Value)->Result<Value>{
     let data=&a["data"];
@@ -249,10 +246,8 @@ pub async fn auto_candidates(s:&App,chat:&str,p:&Value,q:&str)->Result<Vec<Value
     // embedding call. Larger libraries retain semantic ranking.
     if crate::gemini_decisions::enabled()&&rows.len()<=32{return Ok(rank_approved(rows,q,None))}
     let mut query=None;
-    if std::env::var("V12_ENABLE_SEMANTIC").as_deref()==Ok("1")&&!q.is_empty()&&rows.iter().any(|r|r.model==semantic::MODEL&&r.vector.is_some()){
-        if let (Ok(key),Ok(client))=(std::env::var("GEMINI_API_KEY"),super::provider_http::client()){
-            if let Ok(Ok((v,_)))=tokio::time::timeout(Duration::from_secs(2),semantic::query_cached(&s.store,&client,&key,q,"sticker_query")).await{query=Some(v);}
-        }
+    if crate::config::ai()&&!q.is_empty()&&rows.iter().any(|r|r.model==semantic::MODEL&&r.vector.is_some()){
+        if let Ok(Ok((v,_)))=tokio::time::timeout(Duration::from_secs(2),semantic::query_cached(&s.store,q,"sticker_query")).await{query=Some(v);}
     }
     // A grant can change while embedding; fetch the current approved rows again.
     Ok(rank_approved(s.store.auto_rank_rows(chat,p,&global_ids())?,q,query.as_deref()))
@@ -265,7 +260,7 @@ pub async fn search(s:&App,a:&Value)->Result<Value>{
     let rows=rows.into_iter().filter_map(|r|{let meta=serde_json::from_str::<Value>(&r.metadata).ok()?;allowed(&meta,chat.as_deref()).then_some((r,meta))}).collect::<Vec<_>>();
     let mut query=None;let mut query_cache_hit=None;
     if !q.is_empty()&&rows.iter().any(|(r,_)|r.model==semantic::MODEL&&r.vector.is_some()){
-        if let Ok(key)=std::env::var("GEMINI_API_KEY"){if let Ok(client)=http(){if let Ok((v,hit))=semantic::query_cached(&s.store,&client,&key,q,"sticker_query").await{query=Some(v);query_cache_hit=Some(hit);}}}
+        if let Ok((v,hit))=semantic::query_cached(&s.store,q,"sticker_query").await{query=Some(v);query_cache_hit=Some(hit);}
     }
     let semantic=query.is_some();let mut ranked=Vec::new();
     for (r,meta) in rows{

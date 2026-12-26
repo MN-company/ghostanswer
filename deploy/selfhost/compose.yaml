@@ -1,5 +1,6 @@
 services:
   bea:
+    image: ${BEA_IMAGE:-bea:local}
     build:
       context: ../..
       dockerfile: deploy/selfhost/Dockerfile
@@ -11,7 +12,7 @@ services:
   gateway:
     image: caddy:2.10.2-alpine
     environment:
-      BEA_DOMAIN: ${BEA_DOMAIN:?Run the V15 setup first}
+      BEA_DOMAIN: ${BEA_DOMAIN:?Run ./bea install first}
     restart: unless-stopped
     ports:
       - "80:80"

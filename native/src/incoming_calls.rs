@@ -1,5 +1,5 @@
 //! Incoming call policy and lifecycle. Explicit delegation and automatic routing remain distinct.
-use super::{App,Store,Result,Context,Value,json,Arc,AtomicBool,Ordering,Duration,Jid,call_routing,native_ops,global_mode,allow_write,answer_impl};
+use super::{App,Store,Result,Context,Value,json,Arc,AtomicBool,Ordering,Duration,Jid,call_routing,native_ops,allow_write,answer_impl};
 static AUTO_ANSWER_RUNNING:AtomicBool=AtomicBool::new(false);
 struct AutoAnswerGuard;
 impl Drop for AutoAnswerGuard{fn drop(&mut self){AUTO_ANSWER_RUNNING.store(false,Ordering::Release);}}
@@ -16,7 +16,7 @@ fn auto_answer_config()->(String,std::collections::HashSet<String>,String){
     (mode,allowed,objective)
 }
 fn auto_answer_configured(s:&App,mode:&str,allowed:&std::collections::HashSet<String>,objective:&str)->bool{
-    std::env::var("V12_AUTO_ANSWER").as_deref()==Ok("1")&&std::env::var("V12_ENABLE_GEMINI").as_deref()==Ok("1")&&s.writes
+    crate::config::allowed("V12_AUTO_ANSWER")&&crate::config::google()&&s.writes
     &&(mode=="all"||(mode=="allowlist"&&!allowed.is_empty()))&&!objective.trim().is_empty()&&objective.len()<=1500
 }
 pub(super) fn routing_settings(store:&Store)->Result<Value>{
@@ -37,7 +37,6 @@ async fn route_offer(s:&App,settings:&Value,mode:&str,allowed:&std::collections:
     if !call_routing::direct_identity(peer){return None}
     let mut ids=vec![peer.to_owned()];
     if let Some((pn,lid))=native_ops::verified_identity(s,peer).await{if !ids.contains(&pn){ids.push(pn)}if !ids.contains(&lid){ids.push(lid)}}
-    if !ids.iter().any(|id|global_mode::permits_chat(&s.store,"calls",id)){return None}
     let rules=settings["rules"].as_object()?;
     let specific=ids.iter().filter_map(|j|rules.get(j)).map(|r|if r=="manual"{Rule::Manual}else{r.as_u64().and_then(call_routing::validated_delay).map(Rule::Delay).unwrap_or(Rule::Manual)}).collect::<Vec<_>>();
     let known=ids.iter().any(|id|s.store.contacts(Some(id),1).is_ok_and(|rows|rows.iter().any(|r|r["jid"]==id.as_str())));

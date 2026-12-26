@@ -1,16 +1,29 @@
-import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import {fileURLToPath} from 'node:url';
-const root=path.dirname(fileURLToPath(import.meta.url)),dist=path.join(root,'dist'),read=f=>fs.readFileSync(path.join(dist,f),'utf8');
-for(const f of ['index.html','AGENTS.md','llms.txt','llms-full.txt','install.json','tools.json','robots.txt','sitemap.xml','skills/install-whatsapp-copilot/SKILL.md','docs/quickstart.md','docs/security.md','docs/tools.md','docs/tools/index.html','docs/index.html'])assert.ok(read(f).length>20,f);
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {sourceCatalog} from './source-catalog.mjs';
-const m=JSON.parse(read('install.json')),c=JSON.parse(read('tools.json'));assert.deepEqual(c,sourceCatalog(),'Published catalog must exactly match Rust source');assert.equal(m.version,sourceCatalog().version);assert.equal(c.version,m.version);assert.equal(m.source.ref,'main');assert.equal(m.steps[1].human_required,true);assert.equal(m.constraints.no_automatic_writes,true);assert.equal(m.source.access,'public');assert.equal(c.tools.length,95);assert.equal(c.compact_names.length,23);assert.equal(new Set(c.tools.map(t=>t.name)).size,95);
-for(const n of ['start_call','tool_search','conversation_context','interpret_media','icloud_calendar_status','memory_retrieve','prepare_reply'])assert.ok(c.tools.some(t=>t.name===n));
-function walk(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):[path.join(dir,e.name)]);}
-for(const p of walk(dist)){const s=fs.readFileSync(p,'utf8');assert.ok(!/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|https:\/\/[^\/\s"]+\.up\.railway\.app/i.test(s),'Possible private deployment data: '+p);if(p.endsWith('.html')){assert.ok(s.includes('<main id="main">'));for(const x of s.matchAll(/(?:href|src)="(\/[^"]*)"/g)){const u=x[1].split(/[?#]/)[0];let file=path.join(dist,u);if(u.endsWith('/'))file=path.join(file,'index.html');assert.ok(fs.existsSync(file),'Broken link: '+u+' in '+p);}}}
-const landing=read('index.html');assert.ok(landing.includes('WhatsApp,<br>with a memory.'));assert.ok(!landing.includes('Signal Atlas'));assert.ok(fs.statSync(path.join(dist,'BarlowCondensed-Bold.ttf')).size>10000);assert.ok(landing.includes('data-copy="install-commands"'));assert.ok(landing.includes('data-copy="agent-prompt"'));assert.equal((landing.match(/data-route-panel=/g)||[]).length,4);assert.equal((read('docs/tools/index.html').match(/data-tool=/g)||[]).length,95);assert.ok(m.source.clone_command.includes('MN-company/whatsapp-copilot.git'));assert.ok(!read('llms-full.txt').includes('private source access'));console.log('Static site, 95 tool contracts, links and install manifest verified');
 
-assert.ok(m.steps[0].command.includes('scripts/setup_v15.py install --domain'));assert.ok(!read('llms-full.txt').includes('scripts/setup.py'));assert.ok(!read('index.html').includes('MIT licensed'));assert.equal(m.mcp.reference_adaptive_native_count,23);assert.equal(m.mcp.url,'https://bea.example.com/mcp/full');
-for(const slug of ['memory','autopilot','decisions','guardian','rest-sdk','voice-calendar']){assert.ok(read('docs/'+slug+'/index.html').length>500);assert.ok(read('llms-full.txt').includes(read('docs/'+slug+'.md').trim()));}
-for(const t of c.tools)assert.ok(!/\bV1[1-6]\b/i.test(t.description),t.name);
-console.log('Native catalog equality, release version, agent manifest and expanded guides verified');
+const root = path.dirname(fileURLToPath(import.meta.url)), dist = path.join(root, 'dist');
+const read = file => fs.readFileSync(path.join(dist, file), 'utf8');
+const walk = dir => fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 
-assert.equal(m.version,'18.0.0-alpha.1');assert.ok(read('docs/release.md').includes('413'));assert.ok(!/\bV17 is a release candidate\b|\bInstall Bea V17\b|\bInstallare Bea V17\b/.test(read('llms-full.txt')));
+assert.deepEqual(JSON.parse(read('tools.json')), sourceCatalog(), 'The published tools are those of the source');
+assert.ok(read('index.html').includes('v' + sourceCatalog().version));
+
+// Every guide is reachable, and every internal link leads somewhere.
+for (const file of fs.readdirSync(path.join(root, 'content'))) assert.ok(fs.existsSync(path.join(dist, 'docs', file.replace('.md', ''), 'index.html')), 'Not in the menu: ' + file);
+for (const file of walk(dist).filter(f => f.endsWith('.html'))) {
+  for (const [, link] of fs.readFileSync(file, 'utf8').matchAll(/(?:href|src)="(\/[^"]*)"/g)) {
+    const [page, id] = link.split('#'), target = path.join(dist, page, page.endsWith('/') ? 'index.html' : '');
+    assert.ok(fs.existsSync(target), link + ' in ' + file);
+    if (id) assert.ok(fs.readFileSync(target, 'utf8').includes('id="' + id + '"'), link + ' in ' + file);
+  }
+}
+
+// Every ./bea command in the guide exists.
+const help = execFileSync('python3', [path.join(root, '../bea'), '--help'], {encoding: 'utf8'});
+const text = ['../README.md', ...fs.readdirSync(path.join(root, 'content')).map(f => 'content/' + f)].map(f => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+for (const [, command] of text.matchAll(/\.\/bea ([a-z-]+)/g)) assert.ok(help.includes('./bea ' + command), 'Unknown command: ' + command);
+console.log('Tools, links and commands verified');

@@ -1,23 +1,28 @@
-# Operations and upgrades
-
-Keep the persistent volume and your own private configuration. Back up the volume and verify encrypted restoration before upgrading. Never run volume-destructive commands on a live installation unless you intend to erase state.
-
-## Routine checks
+# Keep it running
 
 ~~~sh
-python3 scripts/setup_v15.py doctor
+./bea status           # is it running, and where
+./bea update           # newest version, same data
+./bea logs             # follow the log
+./bea link             # new first-login link, or resume a failed installation
+./bea reset-password   # link to choose a new password
+./bea sending off      # stop every message
 ~~~
 
-The installer name is retained for compatibility. Doctor inspects container status. Independently verify the owner dashboard, live pairing and authenticated MCP tools/list, and inspect Guardian and provider status. Use [Guardian and recovery](/docs/guardian/) to understand diagnostics. A successful health check is not full end-to-end certification.
+## If something breaks
 
-## Troubleshooting
+Bea restarts by itself after a crash or a reboot. Its internal guardian checks the live service every 30 seconds, restarts Bea when a vital part stops and tells you once when a problem lasts, and once when it is solved: with a Bark notification on the iPhone or, without Bark, in your WhatsApp chat with yourself. Some things need you, such as scanning a new QR code. It never sends again a message whose outcome is unknown. If the whole machine stops, nothing on it can warn you.
 
-If a build fails, preserve the generated private environment file and volume, then follow the [self-host installation and recovery guide](https://github.com/MN-company/whatsapp-copilot/blob/main/docs/V17-SELFHOST.md). Generate a fresh setup or recovery code locally if needed. Never print codes or session contents in a public log. Do not blindly replay a dispatch with uncertain status.
+If the address does not answer, check that the hostname points to your server, that ports 80 and 443 are open and that Docker is running, then look at `./bea logs`.
 
-## Upgrading
+## Data and backups
 
-Pin and review the source revision, rebuild, and verify credentials, database recovery, current permissions and external delivery on a consenting test account. For immutable image installation, the installer requires a digest and matching source revision; no public prebuilt image is currently asserted. A private OCI image must be qualified independently.
+Your data is in the Docker volume `selfhost_bea-state`. Never run `docker compose down -v`: it deletes it.
 
-Check the [release criteria](https://github.com/MN-company/whatsapp-copilot/blob/main/docs/V18-RELEASE.md) before relying on automatic operation.
+Keep a copy of `deploy/selfhost/.env` in a safe place. It holds the keys that open the service credentials and the backups.
 
-For disaster recovery, follow the [V18 independent recovery guide](https://github.com/MN-company/whatsapp-copilot/blob/main/docs/V18-RANSOMWARE-RECOVERY.md). A rotating off-volume backup is not an immutable independent copy.
+Bea makes verified local snapshots. For encrypted copies elsewhere, set `V12_BACKUP_S3_ENDPOINT`, `V12_BACKUP_S3_BUCKET`, `V12_BACKUP_S3_REGION`, `V12_BACKUP_S3_ACCESS_KEY` and `V12_BACKUP_S3_SECRET_KEY` in the same file, then run `./bea link` or `./bea update`.
+
+## On a platform such as Railway
+
+Build `deploy/selfhost/Dockerfile`, mount a volume at `/data/v12`, and set the variables that `./bea install` writes in `.env`. Serve `dashboard/` from an HTTPS address that forwards `/api/operator` and `/api/events` to the backend paths `/operator` and `/operator/events`; put that address in `DASHBOARD_ORIGIN`. `./bea code setup` and `./bea code reset` print the codes for the first login and for a new password.

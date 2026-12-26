@@ -29,253 +29,253 @@ $("work-cancel").onclick=resetWorkEditor;
 submit("work-form",async()=>{const title=$("work-title").value.trim();if(!title)throw Error("Inserisci un titolo.");const stamp=id=>$(id).value?new Date($(id).value).toISOString():null;const args={changes:{title,due_at:stamp("work-due"),remind_at:stamp("work-remind")}};if(editingWork)args.record_id=editingWork;await call("organizer_work_save",args);resetWorkEditor();notice("Impegno salvato.");await refreshToday()});
 for(const id of ["organizer-reminders","organizer-hour","organizer-zone"])$(id).addEventListener("input",()=>{organizerDirty=true});
 submit("organizer-form",async()=>{const h=$("organizer-hour").value;const d=await call("organizer_configure",{settings:{confirmed_by_user:true,reminders_enabled:$("organizer-reminders").checked,digest_hour:h===""?null:Number(h),timezone:$("organizer-zone").value}});organizerDirty=false;organizerSettings(d);notice("Preferenze promemoria salvate.");await refreshToday()});
-function isPendingInvitation(p){
-  if(p?.state!=="pending"||p.proposal?.kind!=="calendar")return false;
-  const e=String(p.proposal.evidence||"").toLowerCase();
-  if(/\b(?:non ti invito|già accettato|non sei invitato)\b/u.test(e))return false;
-  return /(?:\bti invito\b|\bsei invitat[oa]\b|\b(?:vuoi|puoi|riesci a|ti va di|ti andrebbe di) (?:venire|partecipare|unirti|esserci)\b|\b(?:confermi|accetti) (?:la tua presenza|l['’]invito|la partecipazione)\b|\byou(?: are|'re) invited\b)/u.test(e);
-}
-function guardianSummary(g){
-  if(!g||g.state==="unavailable")return "Stato non disponibile";
-  if(g.state==="checking")return "Controllo iniziale in corso";
-  const names={runtime:"WhatsApp e Bea",style_training:"Apprendimento stile",backup_local:"Backup locale",backup_external:"Backup esterno",semantic_index:"Memoria semantica",calendar_availability:"Calendario iCloud",system1_metrics:"Motore decisionale",adaptive_feedback:"Apprendimento decisioni"};
-  const labels={autopilot_queue_expired:"Messaggi scaduti",autopilot_job_errors:"Errori automazione",autopilot_jobs_dropped:"Attività perse",autopilot_local_finalization_pending:"Finalizzazione locale",provider_circuit_degraded:"Provider AI",whatsapp_disconnected:"WhatsApp offline",client_stopped:"Client arrestato",autopilot_worker_unavailable:"Autopilot non disponibile",live_gate_not_ready:"Ricezione in attesa",queue_read_failed:"Coda non leggibile",resource_pressure:"Risorse insufficienti"};
-  const r=g.runtime||{},p=r.provider_probe||{};
-  const faults=Object.entries(g.workers||{}).filter(([,w])=>w.consecutive_failures>0||["degraded","stalled","heartbeat_overdue","retry_budget_exhausted"].includes(w.state)).map(([k])=>names[k]||k);
-  for(const key of (Array.isArray(r.faults)?r.faults:[]))faults.push(labels[key]||"Anomalia operativa");
-  const mode=g.mode==="bounded_local_recovery"?(p.enabled===true?"Recupero autonomo attivo":"Recupero locale attivo"):"Solo monitoraggio";
-  const details=[];
-  if(g.state==="needs_attention"||faults.length)details.push(faults.length?[...new Set(faults)].join(", ")+" da controllare":"Anomalia rilevata");
-  else if(r.functional_sample_complete===false)details.push("Verifica funzionale incompleta");
-  else details.push("nessun guasto rilevato nei controlli coperti");
-  if((r.queue?.chats_near_deadline||0)>0)details.push(r.queue.chats_near_deadline+" chat a rischio di scadenza");
-  if(p.verified===true)details.push("Ripristino provider verificato");
-  else if(p.attempted===true)details.push("Tentativo provider non verificato");
-  else if(p.reason==="persistent_probe_budget")details.push("Recupero provider in attesa del limite di sicurezza");
-  return mode+" · "+details.join(" · ");
+// The server writes the Guardian's verdict and its words; the page only shows them.
+// An older server sends no summary: that is "unknown", never "all fine".
+function guardianView(g){
+  const v=g?.summary;if(!v)return {title:"Non disponibile",ok:null,repairs:null,problems:[],urgent:null};
+  const problems=v.problems||[],ok=v.level==="ok"?true:["needs_owner","degraded"].includes(v.level)?false:null;
+  return {title:v.title||"Stato non disponibile",ok,repairs:typeof v.self_repair==="boolean"?v.self_repair:null,problems,urgent:v.level==="needs_owner"?problems.find(p=>p.owner_must_act)||problems[0]||{title:v.title,text:""}:null};
 }
 function adaptiveSummary(s,f){
   if(!f||f.state!=="evaluated")return "Valutazione decisionale in attesa";
   return (f.samples||0)+" esiti valutati · "+(f.accuracy==null?"accuratezza non misurata":(100*f.accuracy).toFixed(1)+"% accuracy")+" · nessuna modifica automatica delle regole";
 }
 const decisionFeedbackLabels={correct:"Corretta",should_reply:"Doveva rispondere",should_skip:"Doveva tacere",should_review:"Doveva chiedermi"};
-function decisionFeedbackRow(r){
-  const el=row(r.state==="accepted"?"Invio accettato da WhatsApp":r.state==="draft_ready"?"Bozza pronta":label(r.state),[state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione",fmt(r.at),decisionReason(r.reason),r.feedback?"Valutazione: "+(decisionFeedbackLabels[r.feedback]||"Registrata"):""].filter(Boolean).join(" · "),action("Apri",async()=>{showPage("messages");await choose({jid:r.jid,name:state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione"})}));
-  if(r.reviewable||r.feedback){
-    const panel=node("div",null,"actions");panel.hidden=true;
-    const save=async value=>{await call("decision_feedback_save",{jid:r.jid,mid:r.mid,event_updated_ms:r.event_updated_ms,label:value});await refreshToday()};
-    if(r.reviewable)for(const [value,name] of Object.entries(decisionFeedbackLabels))panel.append(action(name,()=>save(value)));
-    if(r.feedback)panel.append(action("Rimuovi valutazione",()=>save("remove")));
-    el.append(action("Valuta",async()=>{panel.hidden=!panel.hidden}),panel);
-  }
+const decisionKey=r=>r.jid+" "+r.mid;
+function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerson({jid,name:name||"Conversazione"}));b.className="link";return b}
+const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
+const bodyOf=t=>t?t[0].toUpperCase()+t.slice(1):"";
+function resetBoard(){feed=[];feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
+// What Bea prepared for a chat on "Propone": it is sent from the person's page, never by itself.
+const unsure=new Map();
+function renderDraft(){
+  const box=$("person-draft"),x=selected&&(today?.ready||[]).find(r=>r.jid===selected.jid);
+  if(box.querySelector("textarea[data-touched],textarea:focus"))return;
+  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Bea propone"),draftRow(x)]:[]));
+}
+function draftRow(x){
+  const key=decisionKey(x),maybe=unsure.get(key),el=node("div",null,"draft"),controls=node("div",null,"actions"),box=node("textarea");
+  box.value=maybe||x.reply||"";box.readOnly=!!maybe;box.rows=2;box.maxLength=5000;box.setAttribute("aria-label","Risposta proposta");
+  box.oninput=()=>{box.dataset.touched="1"};
+  const send=action("Manda",async()=>{
+    const text=box.value.trim();if(!text)throw Error("Scrivi la risposta.");
+    const r=await call("reply_send",{jid:x.jid,mid:x.mid,text,confirmed:true},45000);
+    // Not confirmed: the text stays readable, but nothing here can send it twice.
+    if(!r.accepted)unsure.set(key,text);
+    delete box.dataset.touched;el.replaceWith(...(r.accepted?[]:[draftRow(x)]));notice(r.accepted?"Inviato.":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
+  });
+  send.className="primary";
+  const skip=action("Non serve",async()=>{await call("waiting_skip",{jid:x.jid,mid:x.mid});unsure.delete(key);el.remove();await refreshToday()});skip.className="quiet";
+  controls.append(...(maybe?[node("small","Forse non è partito: controlla la chat","warn"),skip]:[send,skip]));
+  el.append(bubble(x.incoming||"Allegato","theirs"),box,controls);return el;
+}
+const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
+// A thing to do: the circle closes it, the title opens it.
+function taskRow({title,who,meta,late,done,open,extra=[]}){
+  const el=node("div",null,"task"),check=action("",done),text=node("div",null,"task-text"),more=node("div",null,"task-more");
+  check.className="task-check";check.title="Fatto";check.setAttribute("aria-label","Fatto: "+title);
+  if(open){const b=action(title,open);b.className="link";text.append(b)}else text.append(node("strong",title));
+  text.append(node("small",[who,meta].filter(Boolean).join(" · "),late?"warn":""));
+  more.append(...extra);el.append(check,text,more);return el;
+}
+function loopRow(x){
+  return taskRow({title:x.title||LOOP_KIND[x.kind]||"Aperto",who:x.person,late:x.kind==="late",
+    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Bea te ne ha parlato":""].filter(Boolean).join(" · "),
+    done:async()=>{await call("open_loop_done",{key:x.key});await refreshToday()},
+    open:x.chat_jid?()=>openPerson({jid:x.chat_jid,name:x.person}):null,
+    extra:[action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()})]});
+}
+function workRow(w){
+  const at=v=>fmt(new Date(v)/1000),d=w.data||{},proposed=d.state==="proposed";
+  const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
+  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Bea l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
+    late:!!d.due_at&&new Date(d.due_at)<new Date(),done:()=>update("done"),open:()=>editWork(w),
+    extra:proposed?[action("Tieni",()=>update("open")),action("Scarta",()=>update("skip"))]:[]});
   return el;
 }
-async function loadBlindReview(){
-  const epoch=generation;const root=$("blind-review");root.replaceChildren(node("p","Caricamento…","muted"));
-  const [result,metrics]=await Promise.all([call("blind_review_next"),call("blind_review_metrics")]);
-  if(!authenticated||epoch!==generation)return;
-  root.replaceChildren(node("p",`${metrics.labeled_total||0} valutazioni · ${metrics.samples||0} decisioni storiche confrontabili`,"muted"));
-  const bm=metrics.current_engine_sandbox;if(bm)root.append(node("p",`Motore attuale: ${bm.samples||0} casi · accuracy ${bm.accuracy==null?"—":(bm.accuracy*100).toFixed(1)+"%"} · F1 ${bm.macro_f1==null?"—":bm.macro_f1.toFixed(3)}`,"muted"));
-  const c=result.case;if(!c){root.append(node("p","Nessun caso disponibile."));return}
-  for(const t of c.context||[])root.append(node("p",(t.role==="contact"?"Contatto: ":"Messaggio precedente: ")+t.text,"muted"));
-  root.append(node("h3","Messaggio da valutare"),node("p",state?.contacts?.find(x=>x.jid===c.jid)?.name||"Conversazione privata","muted"),node("p",c.incoming));
-  const answer=node("textarea");answer.maxLength=4000;answer.rows=3;answer.placeholder="Come avresti voluto che rispondesse? (facoltativo)";answer.setAttribute("aria-label","Risposta desiderata");root.append(answer);
-  const buttons=node("div",null,"actions");root.append(buttons);
-  const save=async label=>{const r=await call("blind_review_save",{jid:c.jid,mid:c.mid,revision:c.revision,label,expected_reply:label==="reply"?answer.value.trim():""});if(!authenticated||epoch!==generation)return;root.replaceChildren(node("p","Valutazione salvata. Nessun messaggio inviato."),node("p","Esito osservato: "+labelBlindState(r.observed_state),"muted"));if(r.following_manual_candidate)root.append(node("p","Messaggio manuale successivo: "+r.following_manual_candidate));const compared=node("div");root.append(action("Misura Bea con Gemini",async()=>{const v=await call("blind_review_evaluate",{jid:c.jid,mid:c.mid,revision:c.revision,confirmed:true},60000);if(!authenticated||epoch!==generation||!compared.isConnected)return;compared.replaceChildren(node("p","Decisione del motore attuale: "+labelBlindState(v.observed_state)),node("p",v.reply||"Nessuna risposta testuale."));}),compared,action("Prossimo caso",loadBlindReview));};
-  buttons.append(action("Doveva rispondere",()=>save("reply")),action("Doveva tacere",()=>save("skip")),action("Doveva chiedermi",()=>save("review")));
+function proposalRow(p){
+  const el=row(p.proposal?.summary||"Proposta da esaminare",p.state==="approved"?"Approvata, non eseguita":p.state==="unknown"?"Esito da verificare, non ripetere":"In attesa");
+  if(p.proposal?.evidence)el.append(node("small",p.proposal.evidence));
+  if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
+  return el;
 }
-function labelBlindState(v){return ({accepted:"risposta accettata",draft_ready:"bozza",skipped:"nessuna risposta",needs_owner:"intervento umano",not_evaluated:"non valutato da Bea"})[v]||"non disponibile"}
-$("blind-review-next").onclick=()=>loadBlindReview().catch(e=>notice(e.message));
+// Her state in one sentence, a few numbers, and the facts that say whether she is well.
+function renderHealth(){
+  const h=today?.autopilot_health,people=state?.contacts||[],alone=people.filter(c=>c.level==="risponde").length,asks=people.filter(c=>c.level==="propone").length;
+  const chats=n=>n+(n===1?" chat":" chat");
+  $("bea-now").textContent=!state?"Un momento…":state.paused?"Bea è in pausa":alone?"Bea risponde da sola in "+chats(alone):asks?"Bea propone le risposte in "+chats(asks):"Bea osserva e impara";
+  const week=(lessons?.weeks||[]).find(w=>w.weeks_ago===0&&w.sent>0);
+  const stat=(value,name,go)=>{const b=action("",go);b.className="stat";b.append(node("strong",value),node("span",name));return b};
+  $("bea-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
+  const line=(name,ok,text)=>{const el=node("p",null,ok===null?"":ok?"good":"warn");el.append(node("span",name),node("span",text));return el};
+  const g=guardianView(today?.guardian),b=state?.backup,rows=[];
+  if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
+  const repairs=(today?.guardian?.runtime?.restarts||[]).slice().sort((a,b)=>b-a);
+  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da sola",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
+  const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
+  if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
+  if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
+  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Bea non riceve e non scrive finché non si ricollega."}:null);
+  // The QR lives among the plugins: whoever reads that WhatsApp is off gets there in one tap.
+  const link=action("Collega WhatsApp",()=>{showPage("plugins");const fold=$("voice-pair").closest("details");fold.open=true;fold.scrollIntoView({block:"center"})});
+  $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text),...(state&&!state.whatsapp?[link]:[])]:[]));
+  // The Guardian's verdict leads; without it only a real fault may speak, never "all fine".
+  const down=!!state&&!state.whatsapp,bad=down||g.ok===false||(g.ok===null&&h?.technical_failures>0);
+  const verdict=node("div",null,"verdict "+(bad?"warn":g.ok?"good":""));
+  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Bea adesso"));
+  const more=action("Vedi i dettagli",()=>showPage("settings","advanced"));more.className="quiet";
+  $("today-status").replaceChildren(verdict,...rows,more);
+  const word=verdict.children[0].textContent;$("today-health").textContent=word;$("today-health").className=bad?"warn":"";
+}
 let todayBusy=false;
-const todayVisible=()=>!$("today-page").hidden||(!$("settings-page").hidden&&["mode","organizer","links"].some(n=>!$("setting-"+n).hidden));
 async function refreshToday(){
-  if(todayBusy||!authenticated||!todayVisible())return;todayBusy=true;
+  if(todayBusy||!authenticated)return;todayBusy=true;
   const epoch=generation;
   try{
-    const d=await voiceCall("today");if(epoch!==generation||!authenticated||!todayVisible())return;
-    const health=d.autopilot_health;
-    const outcome=health?(" · Ultime 24 h: "+health.accepted+" invii accettati, "+health.delivery_evidence+" con prova di consegna, "+health.technical_failures+" errori tecnici, "+health.needs_review+" da valutare"+(health.state==="awaiting_evidence"?" · nessun esito positivo ancora verificato":"")):" · esiti automazione non disponibili";
-    $("today-health").textContent=(d.connected?"WhatsApp connesso":"WhatsApp offline")+(d.paused?" · automazione in pausa":"");$("home-summary-title").textContent=d.paused?"Bea è in pausa":d.connected?"Bea è connessa":"WhatsApp non connesso";$("home-summary-detail").textContent=health?`${health.accepted} invii accettati · ${health.delivery_evidence} consegnati · ${health.technical_failures} errori nelle ultime 24 ore`:"Stato delle attività non disponibile";
-    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode)]);
-    const pendingActions=d.pending?.actions||[],invitations=pendingActions.filter(isPendingInvitation),others=pendingActions.filter(p=>!isPendingInvitation(p));
-    $("home-pending-count").textContent=String(invitations.length);
-    $("invitation-panel").hidden=!invitations.length;
-    $("other-proposals-panel").hidden=!others.length;
-    const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length?rows:[node("p",empty,"muted")]));
-    const chatRow=x=>{const c=x.chat||{};const pri=x.decision_attention?.priority==="high"?"Priorità alta · ":"";return row(c.name||"Conversazione",pri+(c.last_message||"Allegato"),action("Apri",async()=>{showPage("messages");await choose(c)}))};
-    fill("today-inbox",(d.attention?.reply||[]).map(chatRow),"Nessuna richiesta esplicita nella selezione.");
-    fill("today-review",(d.attention?.review||[]).map(chatRow),"Nessun caso incerto nella selezione.");
-    $("today-ack").textContent=d.attention?.acknowledgments?d.attention.acknowledgments+" probabili conferme o ringraziamenti, non contrassegnati come letti.":"";
+    const [d,open]=await Promise.all([voiceCall("today"),call("open_loops").catch(()=>null)]);
+    if(epoch!==generation||!authenticated)return;
+    today=d;
+    await Promise.allSettled([loadFavorites(),loadBrain(),loadLessons(),view==="learn"?loadFeed():null]);
+    if(epoch!==generation||!authenticated)return;
+    renderHealth();
+    const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length||!empty?rows:[node("p",empty,"muted")]));
+    renderDraft();
     organizerSettings(d.organizer);
-    fill("today-work",(d.work||[]).map(w=>{const el=row(w.data?.title||"Impegno",[{open:"Aperto",waiting:"In attesa",snoozed:"Rinviato",proposed:"Da confermare"}[w.data?.state]||"",w.data?.due_at?"Scadenza: "+new Date(w.data.due_at).toLocaleString("it-IT"):"",w.data?.remind_at?"Promemoria: "+new Date(w.data.remind_at).toLocaleString("it-IT"):""].filter(Boolean).join(" · "));const buttons=node("div",null,"actions");buttons.append(action("Modifica",()=>editWork(w)));const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};if(w.data?.state==="proposed"){buttons.append(action("Conferma",()=>update("open")),action("Rifiuta",()=>update("skip")))}else{buttons.append(action("Completato",()=>update("done")))}el.append(buttons);return el}),"Nessun impegno aperto registrato.");
-    if(d.actual_auto_replies&&Array.isArray(d.actual_auto_replies.items)){renderActualReplies(d.actual_auto_replies.items)}else{$("today-real-replies").replaceChildren(node("p","Registro invii reali non disponibile in questa versione.","muted"));}
-    fill("today-decisions",(d.recent_decisions||[]).map(decisionFeedbackRow),"Nessuna attività registrata.");
-    fill("today-activity",(state?.notifications||[]).slice(0,6).map(n=>row(n.title||"Attività di Bea",[n.reply_text||n.call_summary||n.reason||n.decision_state||"",n.appointment?.title].filter(Boolean).join(" · ").slice(0,220))),"Nessuna attività recente registrata.");
-    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),voiceLabels[c.state]||c.state,action("Apri",async()=>{showPage("voice");showVoiceTab("calls");await refreshVoice(false);selectLive(c.id)}))),"Nessuna chiamata registrata.");
-    if(!editingProposal){const proposalRow=p=>{
-      const el=row(p.proposal?.summary||"Proposta da esaminare",p.state==="approved"?"Approvata · non eseguita":p.state==="unknown"?"Esito da verificare · non ripetere":p.state||"In attesa");
-      if(p.proposal?.evidence)el.append(node("small",p.proposal.evidence));
-      if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
-      return el};fill("today-proposals",invitations.map(proposalRow),"");fill("today-other-proposals",others.map(proposalRow),"");}
-    const i=d.integrations||{};fill("today-integrations",[row("Guardian",guardianSummary(d.guardian)),row("Decision API · 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${d.decision_usage.questions} domande · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} stimati sui token riportati${d.decision_usage.unknown_usage?" · "+d.decision_usage.unknown_usage+" richieste senza token disponibili":""}`:"Dati non disponibili"),row("Provider · V17",d.provider_usage?.provider_meter?`${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.requests,0)} richieste osservate · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.input_tokens,0).toLocaleString("it-IT")} token input · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} output + thinking · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.unknown_usage,0)} senza metadati · non è fattura`:"Dati V17 non disponibili"),row("Apprendimento Bea",adaptiveSummary(d.system1,d.adaptive_feedback)),row("Rubrica iCloud",i.contacts?.last_sync?"Sincronizzata":i.contacts?.configured?"Da sincronizzare":"Da configurare"),row("Bark iPhone",i.bark?.enabled?"Attivo":i.bark?.configured?"Da attivare":"Da configurare"),row("Calendario iCloud",i.icloud?.live_verified?"Disponibilità verificata":i.icloud?.credentials_present?"Credenziali presenti · test necessario":"Da collegare"),row("Google Calendar",i.google?.connected?"Collegato":"Non collegato")],"");
+    const loops=(open?.loops||[]).filter(x=>x.state!=="dismissed"&&x.kind!=="unanswered"),inLoops=new Set(loops.map(x=>x.work_id));
+    fill("open-loop-list",loops.map(loopRow));
+    const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
+    fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
+    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Bea",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
+    const proposals=d.pending?.actions||[];
+    if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
+    const meter=d.provider_usage?.provider_meter?.by_model_kind,sum=k=>meter.reduce((a,v)=>a+v[k],0).toLocaleString("it-IT");
+    fill("today-integrations",[row("Guardian",guardianView(d.guardian).title+(d.guardian?.runtime?.restarts?.length?" · ultimo riavvio automatico "+fmt(Math.max(...d.guardian.runtime.restarts)):"")),row("Uso dell’AI",meter?`${sum("requests")} richieste · ${sum("input_tokens")} token letti · ${meter.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} scritti · non è una fattura`:"Dati non disponibili"),row("Decisioni, ultimi 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} USD stimati`:"Dati non disponibili"),row("Valutazioni",adaptiveSummary(d.system1,d.adaptive_feedback))]);
   }finally{todayBusy=false}
 }
-async function openSettingsVoice(tab){if(tab==="calls"){showPage("voice");showVoiceTab("calls");await refreshVoice(true)}else{showPage("settings");await showSettingsArea(tab==="connection"?"links":"voice")}}
-$("nav-settings").onclick=()=>manage($("nav-settings"),async()=>{showPage("settings","mode");});
-for(const id of ["nav-connections","home-connections","models-connections","openrouter-connect"])$(id).onclick=()=>manage($(id),async()=>{showPage("settings","links");});
-$("home-models").onclick=()=>manage($("home-models"),async()=>{showPage("settings","ai");});
-$("voice-model-settings").onclick=()=>manage($("voice-model-settings"),async()=>{showPage("settings");await showSettingsArea("ai")});
-$("home-mode").onclick=()=>manage($("home-mode"),async()=>{showPage("settings");await showSettingsArea("mode")});
-$("home-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("home-call").onclick=()=>manage($("home-call"),async()=>{await openSettingsVoice("calls");$("voice-recipient").focus()});
-$("voice-settings-shortcut").onclick=()=>manage($("voice-settings-shortcut"),()=>openSettingsVoice("routing"));
-$("nav-today").onclick=()=>manage($("nav-today"),async()=>{showPage("today");await refreshToday()});
-$("today-refresh").onclick=()=>manage($("today-refresh"),refreshToday);
-$("today-messages").onclick=()=>{showPage("messages");refresh().catch(e=>notice(e.message))};
-$("today-calls").onclick=()=>manage($("today-calls"),async()=>{showPage("voice");showVoiceTab("calls");await refreshVoice(true)});
-$("nav-messages").onclick=()=>{showPage("messages");$("chat-back").click?.();clearQr();refresh().catch(e=>notice(e.message))};
-$("nav-voice").onclick=()=>manage($("nav-voice"),()=>openSettingsVoice("calls"));
-
-$("voice-refresh").onclick=()=>manage($("voice-refresh"),()=>refreshVoice(false));
-$("voice-check").onclick=()=>manage($("voice-check"),async()=>{await voiceCall("voice_preflight");await refreshVoice(true);await refreshPair()});
-$("voice-pair").onclick=()=>manage($("voice-pair"),async()=>{renderPair(await voiceCall("voice_pair"));await refreshPair()});
-$("voice-enabled").onchange=()=>manage($("voice-enabled"),async()=>{
-  try{const s=await voiceCall("voice_save",{changes:{enabled:$("voice-enabled").checked}});renderVoiceSettings(s,true);voiceNotice(s.enabled?"Chiamate abilitate.":"Chiamate disabilitate.")}
-  catch(e){$("voice-enabled").checked=!!voiceSettings?.enabled;throw e}
-});
-submit("voice-budget-form",async()=>{
-  const changes={max_seconds:Number($("voice-max").value),ring_seconds:Number($("voice-ring").value),max_daily_seconds:Number($("voice-day").value)*60,max_monthly_seconds:Number($("voice-month").value)*60};
-  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Limiti salvati.");
-});
-submit("voice-agent-form",async()=>{
-  const model=$("voice-model").value.trim();
-  const changes={language:$("voice-language").value,voice:$("voice-name").value,instructions:$("voice-instructions").value,live_model:model===voiceSettings?.model?(voiceSettings?.live_model||""):model};
-  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Preferenze salvate.");
-});
-$("voice-recipient").addEventListener("input",()=>{voiceChosen=null;$("voice-candidates").replaceChildren()});
-submit("voice-call-form",async()=>{
-  if(voiceBusy||!voiceReady(voiceSettings))return;
-  if(!$("voice-confirm").checked)throw Error("Autorizza questa chiamata.");
-  voiceBusy=true;
-  const args={recipient:voiceChosen||$("voice-recipient").value.trim(),objective:$("voice-objective").value.trim(),max_duration_seconds:Number($("voice-duration").value),confirmed:true};
-  const fingerprint=JSON.stringify(args);
-  if(voicePending&&voicePending.fingerprint!==fingerprint){voiceBusy=false;throw Error("L’esito della richiesta precedente è incerto. Controlla lo storico prima di modificare l’incarico.")}
-  if(!voicePending)voicePending={fingerprint,id:crypto.randomUUID()};
+// What Bea understood from the owner's corrections. An older server does not know the
+// action, so without an answer the block stays hidden.
+let lessons=null,lessonsShown=3;
+function lessonsTrend(weeks){
+  const week=n=>(weeks||[]).find(w=>w.weeks_ago===n&&w.sent>0),share=w=>w.corrected+" su "+w.sent+" ("+Math.round(100*w.corrected/w.sent)+"%)",now=week(0),before=week(1);
+  return [now&&"Messaggi di Bea che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
+}
+function lessonRow(x){
+  const el=node("article",null,"entry"),head=node("div",null,"entry-head"),more=node("details"),t=x.lesson||"Hai corretto questo messaggio";
+  head.append(personLink(x.jid,x.name),node("time",ago(x.at_ms/1000)));
+  more.append(node("summary","Prima e dopo"));
+  if(x.incoming)more.append(bubble(x.incoming,"theirs"));
+  more.append(node("small",x.kind==="own_words"?"Bea proponeva":"Bea","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
+  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Bea non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
+  const line=node("div",null,"lesson");line.append(node("p",bodyOf(t)),no);
+  el.append(head,line,more);return el;
+}
+function renderLessons(){
+  const items=lessons?.items||[];
+  $("lessons-panel").hidden=!lessons;$("lessons-trend").textContent=lessonsTrend(lessons?.weeks);
+  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Bea, qui trovi cosa ha capito.","muted")]));
+  $("lessons-more").hidden=items.length<=lessonsShown;
+}
+async function loadLessons(){
+  const epoch=generation,d=await call("corrections").catch(()=>null);
+  if(epoch!==generation||!authenticated)return;
+  // Unchanged: leave the page alone, so an open "Prima e dopo" stays open.
+  if(d&&JSON.stringify(d)===JSON.stringify(lessons))return;
+  lessons=Array.isArray(d?.items)?d:null;renderLessons();
+}
+$("lessons-more").onclick=()=>{lessonsShown=Infinity;renderLessons()};
+// The feed: what Bea wrote, proposed or left unanswered. Two judgements each: was the choice
+// right, and what would the owner have written. An older server knows only the first one.
+let feed=[],feedMore=false,feedFull=null,feedFilter="all",teaching=null,feedBusy=false;
+const FILTERS={all:"Tutto",wrote:"Ha scritto",silent:"Non ha scritto",taught:"Corretti da te"};
+const wrote=x=>x.state==="accepted"||x.state==="sent";
+const feedShows=x=>feedFilter==="wrote"?wrote(x):feedFilter==="silent"?!wrote(x):feedFilter==="taught"?!!x.taught||!!x.feedback&&x.feedback!=="correct":true;
+function olderFeed(){
+  const seen=new Map((today?.recent_decisions||[]).map(r=>[decisionKey(r),r]));
+  const said=(today?.actual_auto_replies?.items||[]).map(r=>{const d=seen.get(decisionKey(r));seen.delete(decisionKey(r));return {...d,jid:r.jid,mid:r.mid,name:r.name,bea:r.kind==="sticker"?"Sticker":r.reply||"Reazione",state:"accepted",reason:d?.reason,at_ms:r.at*1000}});
+  return [...said,...[...seen.values()].map(d=>({...d,bea:"",at_ms:d.at*1000}))].sort((a,b)=>b.at_ms-a.at_ms);
+}
+async function loadFeed(more=false){
+  if(feedBusy||teaching&&!more)return;feedBusy=true;const epoch=generation;
   try{
-    const d=await voiceCall("voice_start",{...args,request_id:voicePending.id});
-    voicePending=null;
-    if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
-    $("voice-confirm").checked=false;$("voice-objective").value="";$("voice-candidates").replaceChildren();
-    voiceNotice("Richiesta ricevuta. Controlla lo stato nello storico.");
-    await refreshVoice(false);
-  }catch(e){
-    // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
-    if(e.noCall){voicePending=null;voiceNotice(e.message);return}
-    voiceNotice("Richiesta non confermata: "+e.message+". Controlla lo storico; un nuovo tentativo identico non duplica la richiesta.");
-    const id=voicePending?.id;
-    try{
-      const data=await voiceCall("voice_overview");
-      if(data.calls.some(c=>c.id===id)){voicePending=null;$("voice-confirm").checked=false}
-      renderVoiceSettings(data.settings,false);renderCalls(data.calls);
-    }catch{}
-  }finally{voiceBusy=false;await refreshVoice(false).catch(()=>{})}
-});
+    const last=feed.at(-1),args=more?{limit:30,before_ms:last?.event_updated_ms}:{limit:Math.min(100,Math.max(30,feed.length))};
+    const d=await call("decisions",args).catch(e=>{if(e.status===401)throw e;return null});
+    if(epoch!==generation||!authenticated)return;
+    feedFull=Array.isArray(d?.items);
+    $("learn-intro").textContent=feedFull?"Dille se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Dille se ha scelto bene.";
+    if(feedFull){feed=more?[...feed,...d.items]:d.items;feedMore=!!d.more}else{feed=olderFeed();feedMore=false}
+    if(!teaching||more)renderFeed();
+  }finally{feedBusy=false}
+}
+function renderFeed(){
+  $("learn-filter").replaceChildren(...Object.entries(FILTERS).map(([key,name])=>{const b=node("button",name,feedFilter===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(feedFilter===key));b.onclick=()=>{feedFilter=key;teaching=null;renderFeed()};return b}));
+  const list=feed.filter(feedShows);
+  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Bea scrive o decide di non scrivere.","muted")]));
+  $("learn-more").hidden=!feedMore;
+}
+function feedRow(x){
+  const el=node("article",null,"said"),head=node("div",null,"entry-head"),body=node("div",null,"said-body"),name=x.name||nameOf(x.jid);
+  head.append(personLink(x.jid,name));
+  const how=x.reason==="started_by_bea"?"ha scritto per prima":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
+  head.append(node("time",ago(x.at_ms/1000)));
+  if(x.incoming||x.media)body.append(bubble(x.incoming||MEDIA[x.media]||"Allegato","theirs"));
+  body.append(x.bea?bubble(x.bea,"mine"):node("p",[wrote(x)?"":"Non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who"));
+  if(x.taught?.answer)body.append(node("small","Tu avresti risposto","who"),bubble(x.taught.answer,"mine yours"));
+  if(x.taught?.note)body.append(node("small",(x.taught.everywhere?"Regola per tutti: ":"Regola per questa chat: ")+x.taught.note,"who"));
+  if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
+  el.append(avatar(name),head,body);return el;
+}
+async function saveChoice(x,label){
+  await call("decision_feedback_save",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,label});
+  x.feedback=label==="remove"?null:label;
+}
+function judge(x){
+  const el=node("div",null,"rate"),mark=(b,on)=>{b.classList.toggle("active",on);b.setAttribute("aria-pressed",String(on));return b};
+  const right=x.feedback==="correct",wrong=!!x.feedback&&!right;
+  el.append(mark(action("Giusto",async()=>{await saveChoice(x,right?"remove":"correct");renderFeed()}),right&&!x.taught?.answer),
+    mark(action("Sbagliato",()=>{teaching=decisionKey(x);renderFeed()}),wrong||!!x.taught?.answer));
+  if(feedFull)el.append(action(x.taught?"Modifica la tua risposta":"Io avrei risposto così",()=>{teaching=decisionKey(x);renderFeed()}));
+  if(wrong)el.append(node("small",decisionFeedbackLabels[x.feedback]||""));
+  return el;
+}
+function teachForm(x){
+  const form=node("form",null,"teach"),chips=node("div",null,"chips"),write=node("div"),answer=node("textarea"),note=node("input"),all=node("input"),everywhere=node("label",null,"check");
+  // The same words to the owner, the labels the server measures.
+  const options=wrote(x)||x.state==="draft_ready"?[["correct","Rispondere, ma in un altro modo"],["should_skip","Non rispondere"],["should_review","Chiedere a me"]]:[["should_reply","Rispondere"],x.state==="skipped"?["should_review","Chiedere a me"]:["should_skip","Non rispondere"]];
+  if(!feedFull&&options[0][0]==="correct")options.shift();
+  let choice=options.some(([k])=>k===x.feedback)?x.feedback:options[0][0];
+  const paint=()=>{chips.replaceChildren(...options.map(([key,name])=>{const b=node("button",name,choice===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(choice===key));b.onclick=()=>{choice=key;paint()};return b}));write.hidden=!feedFull||!["correct","should_reply"].includes(choice)};
+  answer.value=x.taught?.answer||x.bea||"";answer.rows=3;answer.maxLength=1500;answer.setAttribute("aria-label","Io avrei risposto così");
+  note.value=x.taught?.note||"";note.maxLength=400;note.placeholder="Es. non fissare mai un orario senza chiedermelo";note.setAttribute("aria-label","Regola o motivo");
+  all.type="checkbox";all.checked=!!x.taught?.everywhere;everywhere.append(all,node("span","La regola vale con tutti"));
+  write.append(node("label","Io avrei risposto così"),answer);
+  const save=node("button","Insegna a Bea","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
+  form.append(node("strong","Che cosa doveva fare?"),chips,write);
+  if(feedFull)form.append(node("label","Regola o motivo (facoltativo)"),note,everywhere);
+  form.append(buttons);paint();
+  form.onsubmit=e=>{e.preventDefault();manage(save,async()=>{
+    const words=write.hidden||answer.value.trim()===(x.bea||"").trim()?"":answer.value.trim(),rule=note.value.trim();
+    if(choice==="correct"&&!words&&!rule)throw Error("Scrivi come avresti risposto tu, oppure una regola.");
+    // The decision moved on while the owner was writing: take the new one, keep the words.
+    const again=async e=>{
+      const d=feedFull&&e.status!==401?await call("decisions",{limit:100}).catch(()=>null):null,now=d?.items?.find(i=>decisionKey(i)===decisionKey(x));
+      if(!now||now.event_updated_ms===x.event_updated_ms)throw e;
+      Object.assign(x,now);throw Error("Bea ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Bea.");
+    };
+    if((x.reviewable||x.feedback)&&choice!==x.feedback)await saveChoice(x,choice).catch(again);
+    let said="Segnato.";
+    if(feedFull&&(words||rule||x.taught)){
+      const r=await call("answer_teach",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,answer:words,note:rule,everywhere:!!rule&&all.checked}).catch(again);
+      x.taught=words||rule?{answer:words,note:rule,everywhere:!!r.everywhere}:null;
+      said=rule&&all.checked&&!r.everywhere?"Bea la usa solo in questa chat: la regola contiene nomi o numeri.":"Bea lo usa dalla prossima risposta.";
+    }
+    teaching=null;renderFeed();notice(said);await loadLessons();
+  })};
+  return form;
+}
+$("learn-more").onclick=()=>manage($("learn-more"),()=>loadFeed(true));
 
-function renderActualReplies(items){
-  const rows=items.map(r=>{
-    const name=r.name||"Contatto WhatsApp";
-    const title=r.kind==="sticker"?"Sticker":r.kind==="reaction"?"Reazione":"Risposta";
-    const el=row(name+" · "+title,[fmt(r.at),r.delivery_verified?"Consegna verificata":"Invio accettato · consegna non verificata",r.model||"Modello non registrato"].join(" · "),action("Apri chat",async()=>{showPage("messages");await choose({jid:r.jid,name})}));
-    if(r.reply)el.append(node("p",r.kind==="sticker"?"Sticker inviato":r.reply));return el;
-  });
-  $("today-real-replies").replaceChildren(...(rows.length?rows:[node("p","Nessuna risposta automatica accettata da WhatsApp registrata.","muted")]));
-}
-$("today-more-replies").onclick=()=>manage($("today-more-replies"),async()=>{const d=await call("actual_auto_replies");renderActualReplies(d.items||[])});
-
-const SETTING_AREAS=["mode","ai","voice","organizer","links","security"];
-let selectedSetting="mode";
-async function showSettingsArea(area){
-  const next=SETTING_AREAS.includes(area)?area:selectedSetting;
-  selectedSetting=next;
-  $("nav-connections").classList.toggle("active",next==="links");
-  $("nav-connections").setAttribute("aria-pressed",String(next==="links"));
-  $("nav-settings").classList.toggle("active",next!=="links");
-  $("nav-settings").setAttribute("aria-pressed",String(next!=="links"));
-  $("settings-menu").hidden=false;
-  for(const name of SETTING_AREAS){
-    const active=name===next;
-    $("setting-"+name).hidden=!active;
-    $("settings-"+name+"-open").classList.toggle("active",active);
-    $("settings-"+name+"-open").setAttribute("aria-pressed",String(active));
-  }
-  if(next!=="links"){clearQr();cancelV18Credential();}
-  if(next==="links")await loadV18Connections();
-  if(next==="ai"){await loadModelSettings();await loadV18Benchmarks();}else v18BenchmarkStopped=true;
-  if(["mode","organizer","links"].includes(next))await refreshToday();
-  if(next==="security")await loadAccountSettings();
-  if(next==="voice"||next==="links"){await refreshVoice(true);if(next==="links")await refreshPair()}
-}
-for(const name of SETTING_AREAS)$("settings-"+name+"-open").onclick=()=>manage($("settings-"+name+"-open"),()=>showSettingsArea(name));
-for(const id of ["memory-back","search-back"])$(id).onclick=()=>manage($(id),async()=>{showPage("today");await refreshToday()});
-
-let testTurns=[],testGeneration=0,testBusy=false;
-function resetBeaTest(){testGeneration++;testTurns=[];testBusy=false;$("bea-test-messages").replaceChildren();$("bea-test-input").value="";$("bea-calendar-result").replaceChildren();$("bea-test-send").disabled=false;}
-function testBubble(role,text){const root=$("bea-test-messages");root.append(node("div",text,"test-bubble "+role));root.scrollTop=root.scrollHeight;}
-$("home-test-bea").onclick=()=>{$("bea-test-panel").hidden=false;$("bea-test-input").focus();$("bea-test-panel").scrollIntoView?.({block:"start"});};
-$("bea-test-close").onclick=()=>{$("bea-test-panel").hidden=true;};
-$("bea-test-reset").onclick=resetBeaTest;
-function calendarTrace(v){if(!v)return "";return v.verified===true?(v.lesson?"iCloud verificato · lezione":v.school_commitment?"iCloud verificato · scuola":v.busy?"iCloud verificato · impegni":"iCloud verificato · nessun evento rilevato"):"iCloud: lettura incompleta o non disponibile";}
-$("bea-calendar-check").onclick=()=>manage($("bea-calendar-check"),async()=>{const epoch=generation,local=testGeneration;const v=await call("calendar_today",{},45000);if(epoch!==generation||local!==testGeneration)return;const root=$("bea-calendar-result");root.replaceChildren(node("p",calendarTrace(v)));for(const c of v.calendars||[])root.append(node("p",(c.name||"Calendario")+": "+(c.verified?c.event_resources+" risorse evento":"lettura non riuscita")));});
-submit("bea-test-form",async()=>{if(testBusy)return;const text=$("bea-test-input").value.trim();if(!text)return;testBusy=true;const epoch=generation,local=testGeneration;testTurns.push({role:"contact",text});testBubble("contact",text);$("bea-test-input").value="";try{const d=await call("simulate_bea",{turns:testTurns.slice(-20)},70000);if(epoch!==generation||local!==testGeneration)return;if(d.decision==="reply"&&d.reply){const parts=Array.isArray(d.messages)&&d.messages.length?d.messages:[d.reply];for(const part of parts){testTurns.push({role:"bea",text:part});testBubble("bea",part);}}else testBubble("bea",d.decision==="react"?"Reazione: "+d.reply:d.decision==="sticker"?"Sticker: "+d.reply:d.decision==="skip"?"Nessuna risposta":d.decision==="needs_owner"?"Bea non ha risposto automaticamente":"Azione non eseguita");$("bea-test-messages").append(node("p",[d.model||"Regola locale",decisionReason(d.reason),calendarTrace(d.calendar),"Simulazione · nessun invio"].filter(Boolean).join(" · "),"test-trace"));}catch(e){if(epoch===generation&&local===testGeneration)testBubble("bea","Test non riuscito: "+e.message);}finally{if(local===testGeneration)testBusy=false;}});
-
-let v18InitiativeEpoch=0;
-function resetV18Initiatives(){v18InitiativeEpoch++;$("v18-initiative-list").replaceChildren();}
-async function loadV18Initiatives(){const epoch=generation,local=++v18InitiativeEpoch;const v=await call("v18_initiatives",{limit:30});if(!authenticated||epoch!==generation||local!==v18InitiativeEpoch)return;const root=$("v18-initiative-list");root.replaceChildren();for(const x of v.candidates||[]){const controls=node("div",null,"actions");controls.append(action("Scarta",async()=>{await call("v18_initiative_dismiss",{confirmed:true,work_id:x.work_id,source_revision:x.source_revision});await loadV18Initiatives();}));root.append(row(x.title||"Sollecito",new Date(x.due_at).toLocaleString("it-IT")+" · "+(x.follow_up_permission_current?"Delega presente":"Delega assente o sospesa")+" · nessun invio",controls));}if(!v.candidates?.length)root.append(node("p","Nessun sollecito rilevato.","muted"));}
-$("v18-initiative-refresh").onclick=()=>manage($("v18-initiative-refresh"),loadV18Initiatives);
-$("v18-initiative-panel").addEventListener("toggle",()=>{if($("v18-initiative-panel").open&&authenticated)manage(null,loadV18Initiatives);});
-
-let v18Project=null,v18ProjectEpoch=0;
-function resetV18Projects(){
- v18ProjectEpoch++;v18Project=null;$("v18-project-form").reset();$("v18-project-list").replaceChildren();$("v18-project-detail").replaceChildren();$("v18-projects-panel").open=false;
- $("v18-slots-result").replaceChildren();$("v18-slots-form").reset();$("v18-slots-inputs").replaceChildren();$("v18-sim-slots").open=false;addV18Slot();
-}
-async function loadV18Projects(){
- const epoch=generation,local=++v18ProjectEpoch;const v=await call("v18_projects");
- if(!authenticated||epoch!==generation||local!==v18ProjectEpoch)return;
- const root=$("v18-project-list");root.replaceChildren(...(v.projects||[]).map(p=>action(p.data.name,()=>loadV18Project(p.record_id))));
- if(!v.projects?.length)root.append(node("p","Nessun progetto registrato.","muted"));
-}
-async function loadV18Project(id){
- const epoch=generation,local=++v18ProjectEpoch;const v=await call("v18_project_detail",{project_id:id});
- if(!authenticated||epoch!==generation||local!==v18ProjectEpoch)return;
- v18Project=v.project;$("v18-project-name").value=v.project.data.name;$("v18-project-chats").value=(v.project.data.chat_jids||[]).join("\n");$("v18-project-confirm").checked=false;
- const root=$("v18-project-detail"),c=v.coordination;root.replaceChildren(node("h3",v.project.data.name),node("p","Impegni collegati · nessuna condivisione automatica","muted"));
- for(const w of c.linked_work||[])root.append(row(w.title||"Impegno",[(w.chat_jid||"Locale"),w.state,w.overdue?"Scaduto":""].filter(Boolean).join(" · "),action("Scollega",async()=>{if(v18Project?.record_id!==id)throw Error("Progetto cambiato.");await call("v18_project_work_link",{confirmed:true,work_id:w.record_id,project_id:null,expected_updated_ms:w.updated_ms,expected_data:w.data});await loadV18Project(id);})));
- if(!c.linked_work?.length)root.append(node("p","Nessun impegno collegato.","muted"));
- root.append(node("h3","Collega un impegno"));
- for(const w of c.link_candidates||[])root.append(row(w.data.title,w.chat_jid||"Locale",action("Collega",async()=>{if(v18Project?.record_id!==id)throw Error("Progetto cambiato.");await call("v18_project_work_link",{confirmed:true,work_id:w.record_id,project_id:id,expected_updated_ms:w.updated_ms,expected_data:w.data});await loadV18Project(id);})));
-}
-$("v18-projects-refresh").onclick=()=>manage($("v18-projects-refresh"),loadV18Projects);
-$("v18-project-reset").onclick=()=>{v18ProjectEpoch++;v18Project=null;$("v18-project-form").reset();$("v18-project-detail").replaceChildren();};
-$("v18-projects-panel").addEventListener("toggle",()=>{if(authenticated&&$("v18-projects-panel").open)loadV18Projects().catch(e=>notice(e.message));});
-submit("v18-project-form",async()=>{const p=v18Project,args={confirmed:$("v18-project-confirm").checked,name:$("v18-project-name").value.trim(),chat_jids:$("v18-project-chats").value.split(/\s+/).filter(Boolean)};if(p)Object.assign(args,{record_id:p.record_id,expected_updated_ms:p.updated_ms,expected_data:p.data});const r=await call("v18_project_save",args);await loadV18Projects();await loadV18Project(r.record_id);notice("Progetto salvato.");});
-function addV18Slot(){
- const root=$("v18-slots-inputs");if(root.children.length>=4)return;
- const block=node("div",null,"voice-fields"),a=node("input"),b=node("input");a.type=b.type="datetime-local";a.required=b.required=true;a.setAttribute("aria-label","Inizio appuntamento");b.setAttribute("aria-label","Fine appuntamento");
- const first=node("label","Inizio"),second=node("label","Fine");first.append(a);second.append(b);block.append(first,second,action("Rimuovi",()=>{if(root.children.length>1)block.remove();}));root.append(block);
-}
-$("v18-slot-add").onclick=addV18Slot;addV18Slot();
-submit("v18-slots-form",async()=>{const slots=Array.from($("v18-slots-inputs").children).map(block=>{const [a,b]=block.querySelectorAll("input");if(!a.value||!b.value||new Date(a.value)>=new Date(b.value))throw Error("Intervallo non valido.");return {start:new Date(a.value).toISOString(),end:new Date(b.value).toISOString()};});const epoch=generation;const v=await call("v18_calendar_simulate",{confirmed:true,slots,check_live:$("v18-slots-live").checked},60000);if(!authenticated||epoch!==generation)return;$("v18-slots-result").replaceChildren(...v.slots.map(x=>row(new Date(x.start).toLocaleString("it-IT"),x.overlaps.length?"Conflitto con altro intervallo simulato":x.possible===true?"Libero nei calendari verificati":x.possible===false?"Occupato":"Disponibilità non verificata")));});
-
-let v18Extensions=null,v18ExtensionEpoch=0;
-function resetV18Extensions(){v18ExtensionEpoch++;v18Extensions=null;$("v18-extension-form").reset();$("v18-extensions-list").replaceChildren();$("v18-extension-save").disabled=true;$("v18-extensions-panel").open=false;}
-async function loadV18Extensions(){
- const epoch=generation,local=++v18ExtensionEpoch;const v=await call("v18_extensions_status");
- if(!authenticated||epoch!==generation||local!==v18ExtensionEpoch)return;
- v18Extensions=v;$("v18-extension-save").disabled=false;
- const root=$("v18-extensions-list");root.replaceChildren(...v.extensions.map(x=>row(x.name,x.description+" · "+x.operation,action("Rimuovi",async()=>{if(v18Extensions!==v)throw Error("Ricarica il registro.");if(!window.confirm("Rimuovere "+x.name+"?"))return;await call("v18_extensions_save",{confirmed:true,expected_revision:v.revision,extensions:v.extensions.filter(r=>r.name!==x.name)});await loadV18Extensions();}))));
- if(!v.extensions.length)root.append(node("p","Nessun comando locale.","muted"));
-}
-$("v18-extensions-refresh").onclick=()=>manage($("v18-extensions-refresh"),loadV18Extensions);
-$("v18-extensions-panel").addEventListener("toggle",()=>{if(authenticated&&$("v18-extensions-panel").open)loadV18Extensions().catch(e=>notice(e.message));});
-submit("v18-extension-form",async()=>{const v=v18Extensions;if(!v||!$("v18-extension-confirm").checked)throw Error("Conferma il comando.");const name=$("v18-extension-name").value.trim();const extension={name,description:$("v18-extension-description").value.trim(),operation:$("v18-extension-op").value,fixed_argument:$("v18-extension-arg").value.trim()};await call("v18_extensions_save",{confirmed:true,expected_revision:v.revision,extensions:[...v.extensions,extension]});$("v18-extension-form").reset();await loadV18Extensions();notice("Comando locale registrato.");});
+$("nav-today").onclick=()=>manage(null,async()=>{showPage("today");await refreshToday()});
+$("nav-learn").onclick=()=>showPage("learn");
+$("nav-people").onclick=()=>{leavePerson();showPage("people");refresh().catch(e=>notice(e.message))};
+$("nav-voice").onclick=()=>manage(null,async()=>{showPage("voice");await refreshVoice(true)});
+$("nav-plugins").onclick=()=>showPage("plugins");

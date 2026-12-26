@@ -9,7 +9,7 @@ use diesel::sql_types::Nullable;
 use std::path::Path;
 use crate::telemetry::{TrackedConnection,TrackedGuard,ReadPool};
 
-pub struct Store(pub(crate) TrackedConnection,ReadPool,pub(crate) crate::catalog_cache::CatalogCache);
+pub struct Store(pub(crate) TrackedConnection,ReadPool);
 
 // Optional per-connection page-cache budget in KiB. Preserve SQLite defaults
 // unless explicitly configured; negative PRAGMA cache_size is measured in KiB.
@@ -42,7 +42,7 @@ pub(crate) fn claim_bound(c:&mut SqliteConnection,id:&str,fp:&str)->Result<bool>
     if n==0{check_binding(c,id,fp)?;return Ok(false)}
     sql_query("INSERT INTO dispatch_bindings(request_id,fingerprint) VALUES(?,?)").bind::<Text,_>(id).bind::<Text,_>(fp).execute(c)?;Ok(true)
 }
-#[derive(QueryableByName, Serialize, utoipa::ToSchema)]
+#[derive(QueryableByName, Serialize)]
 pub struct Message {
     #[diesel(sql_type = Text)] pub chat: String,
     #[diesel(sql_type = Text)] pub id: String,
@@ -117,12 +117,15 @@ impl Store {
         sql_query("CREATE INDEX IF NOT EXISTS auto_model_attempts_source ON auto_model_attempts(chat,mid,seq DESC)").execute(&mut c)?;
         sql_query("CREATE INDEX IF NOT EXISTS auto_reply_events_recent ON auto_reply_events(chat,updated_ms DESC)").execute(&mut c)?;
         sql_query("CREATE INDEX IF NOT EXISTS auto_reply_events_state_recent ON auto_reply_events(state,updated_ms DESC)").execute(&mut c)?;
+        sql_query("CREATE TABLE IF NOT EXISTS v20_latency_samples(seq INTEGER PRIMARY KEY AUTOINCREMENT,queue_ms INTEGER NOT NULL,processing_ms INTEGER NOT NULL,total_ms INTEGER NOT NULL,at_ms INTEGER NOT NULL,state TEXT NOT NULL)").execute(&mut c)?;
         sql_query("UPDATE auto_reply_events SET state='unknown_no_retry',reason='restart_during_processing' WHERE state='processing'").execute(&mut c)?;
         // A crash mid-dispatch is ambiguous. Never automatically repeat a WhatsApp write.
         sql_query("UPDATE dispatch SET state='unknown_no_retry' WHERE state='dispatching'").execute(&mut c)?;
         crate::live_queue::init(&mut c)?;
         crate::guardian::init(&mut c)?;
+        crate::ops_log::init(&mut c)?;
         crate::adaptive_feedback::init(&mut c)?;
+        crate::corrections::init(&mut c)?;
         crate::memory_backfill::init(&mut c)?;
         crate::bark::init(&mut c)?;
         crate::gemini_decisions::init(&mut c)?;
@@ -133,7 +136,6 @@ impl Store {
         crate::credentials::init(&mut c)?;
         crate::calendar::init(&mut c)?;
         crate::proactive::init(&mut c)?;
-        crate::model_benchmark::init(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS organizer_events(id TEXT PRIMARY KEY,state TEXT NOT NULL,created_ms INTEGER NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS organizer_reminder_seen(work_id TEXT NOT NULL,remind_at TEXT NOT NULL,PRIMARY KEY(work_id,remind_at))").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS learning_events(chat TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL,created_ms INTEGER NOT NULL,PRIMARY KEY(chat,id))").execute(&mut c)?;
@@ -150,17 +152,15 @@ impl Store {
         sql_query("CREATE TABLE IF NOT EXISTS saved_contacts(jid TEXT PRIMARY KEY,name TEXT NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS sticker_library(id TEXT PRIMARY KEY,data BLOB NOT NULL,metadata TEXT NOT NULL,model TEXT NOT NULL,vector BLOB,updated_ms INTEGER NOT NULL)").execute(&mut c)?;
         crate::people::init(&mut c)?;
-        crate::webhook::init(&mut c)?;
-        crate::integrators::init(&mut c)?;
         crate::dashboard::session_table(&mut c)?;
         crate::assistant::apply_media_default(&mut c,crate::assistant::media_default(),chrono::Utc::now().timestamp_millis())?;
-        crate::assistant::apply_learning_defaults(&mut c,std::env::var("V14_LEARNING_DEFAULT").as_deref()==Ok("1"),chrono::Utc::now().timestamp_millis())?;
+        crate::assistant::apply_learning_defaults(&mut c,crate::config::allowed("V14_LEARNING_DEFAULT"),chrono::Utc::now().timestamp_millis())?;
         let mut readers=Vec::new();
         if path!=Path::new(":memory:"){
-            let n=std::env::var("V14_SQLITE_READERS").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(2).min(4);
+            let n=2usize;
             for _ in 0..n{let mut r=SqliteConnection::establish(path.to_str().ok_or_else(||anyhow::anyhow!("invalid path"))?)?;sql_query("PRAGMA query_only=ON").execute(&mut r)?;sql_query("PRAGMA busy_timeout=5000").execute(&mut r)?;configure_cache(&mut r,cache)?;readers.push(TrackedConnection::new(r,true));}
         }
-        Ok(Self(TrackedConnection::new(c,false),ReadPool::new(readers),crate::catalog_cache::CatalogCache::new()))
+        Ok(Self(TrackedConnection::new(c,false),ReadPool::new(readers)))
     }
     pub fn ingest(&self,m: Message)->Result<()> {
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
@@ -233,14 +233,13 @@ impl Store{
         sql_query("INSERT INTO settings(key,value) VALUES('outbound_pause',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind::<Text,_>(if paused{"1"}else{"0"}).execute(&mut *c)?;crate::events::publish("policy");Ok(())
     }
     pub fn ingest_meta(&self,m:Message,name:&str,media:&str,filename:&str)->Result<()>{
-        self.ingest_meta_event(m,name,media,filename,false)
+        self.ingest_meta_event(m,name,media,filename)
     }
-    pub(crate) fn ingest_meta_event(&self,m:Message,name:&str,media:&str,filename:&str,live_inbound:bool)->Result<()>{
+    pub(crate) fn ingest_meta_event(&self,m:Message,name:&str,media:&str,filename:&str)->Result<()>{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         c.transaction::<_,diesel::result::Error,_>(|c|{
-            let inserted=sql_query("INSERT INTO messages(chat,id,sender,timestamp,own,text) VALUES(?,?,?,?,?,?) ON CONFLICT(chat,id) DO NOTHING")
+            sql_query("INSERT INTO messages(chat,id,sender,timestamp,own,text) VALUES(?,?,?,?,?,?) ON CONFLICT(chat,id) DO NOTHING")
                 .bind::<Text,_>(&m.chat).bind::<Text,_>(&m.id).bind::<Text,_>(&m.sender).bind::<Text,_>(&m.timestamp).bind::<Integer,_>(m.own).bind::<Text,_>(&m.text).execute(c)?;
-            if inserted==1&&live_inbound&&m.own==0{crate::webhook::enqueue_live(c,&m.chat,&m.id)?;}
             sql_query("INSERT INTO message_meta(chat,id,sender_name,media_type,filename) VALUES(?,?,?,?,?) ON CONFLICT(chat,id) DO NOTHING")
                 .bind::<Text,_>(&m.chat).bind::<Text,_>(&m.id).bind::<Text,_>(name).bind::<Text,_>(media).bind::<Text,_>(filename).execute(c)?;
             if !name.is_empty() && m.own==0 && !m.chat.ends_with("@g.us") && m.sender==m.chat {
@@ -270,6 +269,12 @@ impl Store{
         let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         Ok(sql_query("SELECT call_id,peer,direction,ai,state,created_ms,ended_ms,media_connected FROM calls WHERE (? IS NULL OR call_id=?) ORDER BY created_ms DESC LIMIT ?")
             .bind::<Nullable<Text>,_>(id).bind::<Nullable<Text>,_>(id).bind::<Integer,_>(limit.clamp(1,100)).load(&mut *c)?)
+    }
+    /// The calls before that moment, newest first: the history goes back to the first one.
+    pub fn calls_before(&self,ms:i64,limit:i32)->Result<Vec<CallRecord>>{
+        let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        Ok(sql_query("SELECT call_id,peer,direction,ai,state,created_ms,ended_ms,media_connected FROM calls WHERE created_ms<? ORDER BY created_ms DESC LIMIT ?")
+            .bind::<BigInt,_>(ms).bind::<Integer,_>(limit.clamp(1,100)).load(&mut *c)?)
     }
 }
 

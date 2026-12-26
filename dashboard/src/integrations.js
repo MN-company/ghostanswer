@@ -1,7 +1,7 @@
 function renderIntegrations(b,c){
-  $("bark-status").textContent=b.configured?(b.last_result?.provider_accepted?"Ultima richiesta accettata da Bark · consegna da verificare":"Pronto · prova consigliata"):"Configura la chiave Bark in Impostazioni · Connessioni";
+  $("bark-status").textContent=b.configured?(b.last_result?.provider_accepted?"Ultima richiesta accettata da Bark · consegna da verificare":"Pronto · prova consigliata"):"Collega prima Bark";
   $("bark-previews").checked=!!b.previews;$("bark-previews").disabled=!b.configured;$("bark-enabled").checked=!!b.enabled;$("bark-enabled").disabled=!b.configured;$("bark-test").disabled=!b.configured;
-  $("icloud-contacts-status").textContent=c.syncing?"Sincronizzazione in corso…":!c.configured?"Configura account e password app iCloud in Impostazioni · Connessioni":c.last_result?.ok===false?"Ultima sincronizzazione non riuscita":c.last_sync?c.count+" numeri · "+fmt(c.last_sync):"Pronto per la prima sincronizzazione";
+  $("icloud-contacts-status").textContent=c.syncing?"Sincronizzazione in corso…":!c.configured?"Collega prima iCloud":c.last_result?.ok===false?"Ultima sincronizzazione non riuscita":c.last_sync?c.count+" numeri · "+fmt(c.last_sync):"Pronto per la prima sincronizzazione";
   $("icloud-contacts-enabled").checked=!!c.enabled;$("icloud-contacts-enabled").disabled=!c.configured;$("icloud-contacts-sync").disabled=!c.enabled||c.syncing;
 }
 async function refreshIntegrations(){const [b,c,cal]=await Promise.all([voiceCall("bark_status"),voiceCall("icloud_contacts_status"),call("calendar_status")]);renderIntegrations(b,c);renderCalendar(cal)}
@@ -13,7 +13,7 @@ $("bark-test").onclick=()=>manage($("bark-test"),async()=>{const r=await voiceCa
 $("icloud-contacts-enabled").onchange=()=>manage($("icloud-contacts-enabled"),async()=>{await voiceCall("icloud_contacts_save",{enabled:$("icloud-contacts-enabled").checked});await refreshIntegrations()});
 $("icloud-contacts-sync").onclick=()=>manage($("icloud-contacts-sync"),async()=>{await voiceCall("icloud_contacts_sync");voiceNotice("Sincronizzazione richiesta. Lo stato si aggiorna automaticamente.");await refreshIntegrations()});
 
-const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Fallback automatico"],["media","Foto, vocali, video e documenti"],["learning","Memoria e stile"],["reasoning","Ragionamento durante le chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
+const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Bea e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
 let geminiModelSelection=null,geminiModelBusy=false;
 function renderModelSettings(d){
   geminiModelSelection=d.selection||null;
@@ -70,147 +70,28 @@ submit("gemini-model-form",()=>modelOperation(async epoch=>{
   if(result.tests?.length)$("gemini-model-results").replaceChildren(...result.tests.map(r=>modelResult(GEMINI_ROLES.find(([id])=>id===r.role)?.[1]||r.role,r)));
 }));
 
-function clearIssuedApiKey(){
-  $("api-key-token").value="";
-  $("api-key-issued").hidden=true;clearWebhookSecret();
-}
-function resetApiKeys(){
-  clearIssuedApiKey();$("api-keys-list").replaceChildren();
-  $("api-key-form").reset();$("webhook-form").reset();$("webhook-list").replaceChildren();$("webhook-id").replaceChildren();$("api-keys-panel").open=false;
-  $("api-keys-status").textContent="Apri per consultare le chiavi.";
-}
-function showIssuedApiKey(result){
-  if(!authenticated||!result.token)return;
-  $("api-key-token").value=result.token;
-  $("api-key-issued").hidden=false;
-  $("api-key-token").focus();$("api-key-token").select();
-}
-async function loadApiKeys(){
-  const epoch=generation;
-  const data=await call("integrator_list");
-  if(!authenticated||epoch!==generation)return;
-  $("api-keys-status").textContent=data.configured?"API configurate":"Chiavi gestibili; REST integratori non ancora attive sul backend.";
-  $("api-keys-list").replaceChildren(...(data.items||[]).map(item=>{
-    const active=item.enabled&&!item.expired;
-    const actions=node("div",null,"actions");
-    if(active)actions.append(action("Ruota",async()=>{
-      if(!window.confirm("Sostituire la chiave "+item.id+"? La precedente non sarà più valida."))return;
-      clearIssuedApiKey();const r=await call("integrator_rotate",{id:item.id,confirmed:true});showIssuedApiKey(r);await loadApiKeys();
-    }),action("Revoca",async()=>{
-      if(!window.confirm("Revocare definitivamente questa chiave?"))return;
-      clearIssuedApiKey();await call("integrator_revoke",{id:item.id,confirmed:true});await loadApiKeys();
-    }));
-    return row(item.id,(active?"Attiva":item.expired?"Scaduta":"Revocata")+" · "+item.daily_limit+" richieste/giorno · "+item.chats.length+" chat · "+item.scopes.join(", "),actions);
-  }));
-  await loadWebhooks(data.items||[],epoch);
-}
-$("api-keys-panel").addEventListener("toggle",()=>{
-  if(!authenticated||!$("api-keys-panel").open){clearIssuedApiKey();return}
-  manage(null,loadApiKeys);
-});
-$("api-keys-refresh").onclick=()=>manage($("api-keys-refresh"),loadApiKeys);
-$("api-key-hide").onclick=clearIssuedApiKey;
-submit("api-key-form",async()=>{
-  if(!$("api-key-confirm").checked)throw Error("Conferma i permessi.");
-  const scopes=[...$("api-key-form").querySelectorAll('input[name="api-scope"]:checked')].map(e=>e.value);
-  const chats=[...new Set($("api-key-chats").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
-  if(!scopes.length||chats.length>100)throw Error("Seleziona almeno un permesso e non più di 100 chat.");
-  if(scopes.some(s=>s.startsWith("messages:")||s.startsWith("media:"))&&!chats.length)throw Error("Indica le chat autorizzate.");
-  clearIssuedApiKey();
-  const r=await call("integrator_create",{scopes,chats,daily_limit:Number($("api-key-limit").value),days:Number($("api-key-days").value),confirmed:true});
-  $("api-key-form").reset();showIssuedApiKey(r);await loadApiKeys();
-});
-
-function clearWebhookSecret(){$("webhook-secret").value="";$("webhook-issued").hidden=true;}
-$("webhook-hide").onclick=clearWebhookSecret;
-async function loadWebhooks(keys,epoch){
-  const eligible=keys.filter(k=>k.enabled&&!k.expired&&k.scopes.includes("messages:read")&&k.scopes.includes("webhooks:status")&&k.chats.length);
-  const selection=$("webhook-id").value;
-  $("webhook-id").replaceChildren(...eligible.map(k=>{const o=node("option",k.id);o.value=k.id;return o}));
-  if(eligible.some(k=>k.id===selection))$("webhook-id").value=selection;
-  const result=await call("integrator_webhook_list");
-  if(!authenticated||epoch!==generation)return;
-  $("webhook-status").textContent=result.enabled?"Webhook abilitati":"Configurazione disponibile; attivazione backend necessaria.";
-  $("webhook-list").replaceChildren(...(result.items||[]).map(w=>row(w.id,w.url+" · "+w.chats.length+" chat · "+(w.active&&result.enabled?"attivo":"non attivo"),action("Rimuovi",async()=>{
-    if(!window.confirm("Rimuovere questo webhook e annullare le consegne in attesa?"))return;
-    clearWebhookSecret();await call("integrator_webhook_remove",{id:w.id,confirmed:true});await loadApiKeys();
-  }))));
-}
-submit("webhook-form",async()=>{
-  const epoch=generation,id=$("webhook-id").value,url=$("webhook-url").value.trim();
-  const chats=[...new Set($("webhook-chats").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
-  if(!id||!chats.length||!$("webhook-confirm").checked)throw Error("Conferma integrazione, endpoint e chat.");
-  clearWebhookSecret();
-  const r=await call("integrator_webhook_save",{id,url,chats,confirmed:true});
-  if(!authenticated||epoch!==generation)return;
-  $("webhook-form").reset();$("webhook-secret").value=r.signing_secret||"";$("webhook-issued").hidden=false;
-  $("webhook-secret").select();await loadApiKeys();
-});
-
-let v18CostRevision=null,v18PriceRevision=null,v18FreeRevision=null,v18ReactiveRevision=null,v18FreeHold=null;
-let v18RunOptions=new Map();
-
-function renderFreeCandidates(candidates){
- const root=$("v18-free-candidates");root.replaceChildren();
- for(let i=0;i<4;i++){
-  const row=node("div",null,"candidate-row"),a=node("label","Modello "+(i+1)),b=node("label","Provider");
-  const model=node("input"),provider=node("input");model.type=provider.type="text";model.maxLength=200;provider.maxLength=120;model.placeholder="autore/modello:free";provider.placeholder="provider";model.spellcheck=provider.spellcheck=false;
-  model.dataset.field="model";provider.dataset.field="provider";model.value=candidates[i]?.model||"";provider.value=candidates[i]?.provider||"";a.append(model);b.append(provider);row.append(a,b);root.append(row);
- }
-}
-function readFreeCandidates(){
- const rows=[];
- for(const row of $("v18-free-candidates").querySelectorAll(".candidate-row")){
-  const model=row.querySelector('[data-field="model"]').value.trim(),provider=row.querySelector('[data-field="provider"]').value.trim();
-  if(!model&&!provider)continue;
-  if(!model||!provider)throw Error("Indica modello e provider per ogni candidato.");
-  rows.push({model,provider});
- }
- return rows;
-}
-function renderFreeRuns(runs,configs){
- v18RunOptions=new Map();
- for(const r of runs||[]){
-  if(typeof r.model!=="string"||!r.model.startsWith("openrouter:")||!r.run_id)continue;
-  const raw=r.model.slice("openrouter:".length),at=raw.lastIndexOf("@");
-  if(at<1)continue;
-  v18RunOptions.set(r.run_id,{model:raw.slice(0,at),provider:raw.slice(at+1),run_id:r.run_id});
- }
- for(const v of configs){if(v?.run_id&&!v18RunOptions.has(v.run_id))v18RunOptions.set(v.run_id,{model:v.model,provider:v.provider,run_id:v.run_id});}
- for(const [index,id] of ["v18-free-extractor","v18-free-reviewer","v18-reactive-model"].entries()){
-  const el=$(id);el.replaceChildren(benchmarkOption("","Seleziona una sessione benchmark"),...[...v18RunOptions.values()].map(v=>benchmarkOption(v.run_id,v.model+" · "+v.provider+" · "+v.run_id.slice(0,8))));
-  el.value=configs[index]?.run_id||"";
- }
-}
-function chosenFreeRun(id){return v18RunOptions.get($(id).value)||null}
-function toggleFreeMode(){
- const mode=$("v18-free-mode").value;
- $("v18-free-extractor").disabled=mode==="off";
- $("v18-free-reviewer").disabled=mode!=="free";
-}
-$("v18-free-mode").onchange=toggleFreeMode;
-function resetV18Costs(){v18RunOptions.clear();$("v18-free-candidates").replaceChildren();resetV18Attempts();v18CostRevision=null;v18PriceRevision=null;v18FreeRevision=null;v18ReactiveRevision=null;v18FreeHold=null;$("v18-reactive-form").reset();$("v18-reactive-save").disabled=true;$("v18-free-hold-clear").hidden=true;$("v18-free-form").reset();$("v18-free-save").disabled=true;$("v18-free-status").textContent="";$("v18-price-form").reset();$("v18-price-save").disabled=true;$("v18-price-status").textContent="";$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-audio").value="";$("v18-cost-confirm").checked=false;$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
-async function loadV18Costs(){const epoch=generation;const [c,b,p,f,r,runs]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule"),call("v18_price_status"),call("v18_free_models_status"),call("v18_free_reactive_status"),call("v18_benchmark_runs")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;v18PriceRevision=p.revision;v18FreeRevision=f.revision;v18ReactiveRevision=r.revision;v18FreeHold=f.cost_hold||null;$("v18-free-hold-clear").hidden=!v18FreeHold;$("v18-reactive-enabled").checked=r.enabled===true;renderFreeRuns(runs.runs,[f.extractor,f.reviewer,r.candidate]);$("v18-reactive-chats").value=(r.chat_jids||[]).join("\n");$("v18-reactive-confirm").checked=false;$("v18-reactive-save").disabled=false;renderFreeCandidates(f.candidates||[]);$("v18-free-mode").value=f.enabled?"free":f.hybrid?"hybrid":"off";toggleFreeMode();$("v18-free-confirm").checked=false;$("v18-free-save").disabled=false;$("v18-free-status").textContent=f.enabled?"Modalità gratuita attiva; qualifica sintetica, non certificazione semantica.":f.hybrid?"Ibrido: estrazione gratuita e verifica Gemini Decision API.":"Modelli da qualificare.";$("v18-prices").value=JSON.stringify(p.prices||{},null,2);$("v18-price-confirm").checked=false;$("v18-price-save").disabled=false;$("v18-price-status").textContent=p.source==="dashboard"?"Massimali salvati · routing economico con budget attivo.":"Massimali non ancora configurati dalla dashboard.";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-audio").value=c.configured?String(c.audio_reserved/1e6):"";$("v18-cost-confirm").checked=false;$("v18-cost-save").disabled=false;$("v18-cost-status").textContent=c.configured?"Residuo contabile stimato: $"+(c.remaining/1e6).toFixed(6)+" · "+(c.settled_attempts||0)+" costi riconciliati, "+((c.unknown_attempts||0)+(c.reserved_attempts||0))+" riserve non riconciliate. Riserva stimata, non fattura. Per le chiamate imposta un massimale per sessione e modello (live_session_bounded:MODELLO e voice_probe_bounded:MODELLO).":"Nessun budget configurato. Serve una configurazione prezzi verificata prima dell'attivazione."; $("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.free_only?"Percorso gratuito esclusivo configurato, nessun fallback a pagamento.":b.hybrid?"Estrazione gratuita e verifica Gemini Decision API.":"Percorso Gemini precedente; modelli gratuiti da qualificare.";}
+let v18CostRevision=null,v18PriceRevision=null;
+function resetV18Costs(){resetV18Attempts();v18CostRevision=null;v18PriceRevision=null;$("v18-price-form").reset();$("v18-price-save").disabled=true;$("v18-price-status").textContent="";$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-audio").value="";$("v18-cost-confirm").checked=false;$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
+async function loadV18Costs(){const epoch=generation;const [c,b,p]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule"),call("v18_price_status")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;v18PriceRevision=p.revision;$("v18-prices").value=JSON.stringify(p.prices||{},null,2);$("v18-price-confirm").checked=false;$("v18-price-save").disabled=false;$("v18-price-status").textContent=p.source==="dashboard"?"Massimali salvati · routing economico con budget attivo.":"Massimali non ancora configurati dalla dashboard.";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-audio").value=c.configured?String(c.audio_reserved/1e6):"";$("v18-cost-confirm").checked=false;$("v18-cost-save").disabled=false;$("v18-cost-status").textContent=c.configured?"Residuo contabile stimato: $"+(c.remaining/1e6).toFixed(6)+" · "+(c.settled_attempts||0)+" costi riconciliati, "+((c.unknown_attempts||0)+(c.reserved_attempts||0))+" riserve non riconciliate. Riserva stimata, non fattura. Per le chiamate imposta un massimale per sessione e modello (live_session_bounded:MODELLO e voice_probe_bounded:MODELLO).":"Nessun budget configurato. Serve una configurazione prezzi verificata prima dell'attivazione."; $("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Bea studia le chat passate solo nella fascia scelta.":"Bea studia le chat passate quando è libera.";}
 function microUSD(value){if(!/^\d+(?:\.\d{1,6})?$/.test(value))throw Error("Importo non valido.");const [a,b=""]=value.split(".");const n=Number(a)*1e6+Number(b.padEnd(6,"0"));if(!Number.isSafeInteger(n)||n>1e12)throw Error("Importo non valido.");return n;}
 submit("v18-cost-form",async()=>{if(v18CostRevision===null||!$("v18-cost-confirm").checked)throw Error("Conferma il budget.");const total=microUSD($("v18-total").value),audio=microUSD($("v18-audio").value);if(audio>total)throw Error("Riserva superiore al budget.");await call("v18_cost_configure",{confirmed:true,total_micros:total,audio_micros:audio,expected_revision:v18CostRevision});await loadV18Costs();notice("Budget salvato.");});
 submit("v18-price-form",async()=>{if(v18PriceRevision===null||!$("v18-price-confirm").checked)throw Error("Conferma i massimali.");let prices;try{prices=JSON.parse($("v18-prices").value)}catch{throw Error("Tabella JSON non valida.")}await call("v18_price_configure",{confirmed:true,prices,expected_revision:v18PriceRevision});await loadV18Costs();notice("Massimali salvati.");});
-$("v18-free-hold-clear").onclick=()=>manage($("v18-free-hold-clear"),async()=>{if(!v18FreeHold||!window.confirm("Hai verificato il costo effettivo presso OpenRouter?"))return;await call("v18_free_hold_clear",{confirmed:true,expected:v18FreeHold});await loadV18Costs();});
-submit("v18-reactive-form",async()=>{if(v18ReactiveRevision===null||!$("v18-reactive-confirm").checked)throw Error("Conferma il routing.");await call("v18_free_reactive_save",{confirmed:true,expected_revision:v18ReactiveRevision,enabled:$("v18-reactive-enabled").checked,candidate:chosenFreeRun("v18-reactive-model"),chat_jids:$("v18-reactive-chats").value.split(/\s+/).filter(Boolean)},60000);await loadV18Costs();notice("Routing salvato.");});
-submit("v18-free-form",async()=>{if(v18FreeRevision===null||!$("v18-free-confirm").checked)throw Error("Autorizza il trattamento dei dati prima di attivare OpenRouter.");const mode=$("v18-free-mode").value;const candidates=readFreeCandidates();const extractor=mode==="off"?null:chosenFreeRun("v18-free-extractor"),reviewer=mode==="free"?chosenFreeRun("v18-free-reviewer"):null;if(mode!=="off"&&!extractor||mode==="free"&&!reviewer)throw Error("Seleziona le sessioni benchmark richieste.");await call("v18_free_models_save",{confirmed:true,expected_revision:v18FreeRevision,enabled:mode==="free",hybrid:mode==="hybrid",candidates,extractor,reviewer});await loadV18Costs();await loadV18Benchmarks();notice("Configurazione OpenRouter salvata.");});
 submit("v18-batch-form",async()=>{const window=$("v18-batch-enabled").checked?{start:$("v18-batch-start").value,end:$("v18-batch-end").value,timezone:"Europe/Rome",days:[1,2,3,4,5,6,7]}:null;await call("v18_memory_schedule_save",{confirmed:true,window});await loadV18Costs();notice("Fascia salvata.");});
 
 let v18ConnectionEpoch=0;
 function cancelV18Credential(){
-  for(const form of $("v18-connections-list").querySelectorAll("form"))form.reset();
+  for(const form of $("plugins-page").querySelectorAll(".connection-card-form"))form.reset();
 }
-function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("v18-connections-status").textContent="";}
+function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
 const connectionMeta={
-  GEMINI_API_KEY:{mark:"G",hint:"Risposte, decisioni e memoria",url:"https://aistudio.google.com/apikey"},
-  OPENROUTER_API_KEY:{mark:"O",hint:"Modelli alternativi e gratuiti",url:"https://openrouter.ai/keys"},
+  GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
+  OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
   WACOPILOT_BARK_DEVICE_KEY:{mark:"B",hint:"Notifiche sul tuo iPhone"},
+  RESEND:{mark:"@",hint:"Email per scegliere una nuova password se la dimentichi",url:"https://resend.com/api-keys"},
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
   ICLOUD_CONTACTS:{mark:"R",hint:"Rubrica in sola lettura"},
-  GOOGLE_OAUTH:{mark:"G",hint:"Autorizzazione Google Calendar"}
+  GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"},
+  CLAUDE_GUARDIAN:{mark:"C",hint:"Il guardian lo chiama solo quando non riesce a riparare da solo",url:"https://claude.ai/code/routines"}
 };
 function renderV18Connection(item,ready){
   const meta=connectionMeta[item.name]||{mark:"·",hint:"Servizio esterno"};
@@ -222,16 +103,16 @@ function renderV18Connection(item,ready){
   const form=node("form",null,"connection-card-form");form.autocomplete="off";
   let account=null;
   if(item.paired){
-    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":"Account iCloud");
-    account=node("input");account.type=item.name==="GOOGLE_OAUTH"?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";
+    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":item.name==="RESEND"?"Email del tuo account Resend":item.name==="CLAUDE_GUARDIAN"?"Indirizzo della chiamata":"Account iCloud");
+    account=node("input");account.type=["GOOGLE_OAUTH","CLAUDE_GUARDIAN"].includes(item.name)?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";
     label.append(account);form.append(label);
   }
-  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.paired?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
+  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.name==="CLAUDE_GUARDIAN"?"Token":item.paired&&item.name!=="RESEND"?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
   const secret=node("input");secret.type="password";secret.maxLength=4096;secret.required=true;secret.autocomplete="off";secret.spellcheck=false;secret.autocapitalize="off";
-  secret.placeholder=item.configured?"Inserisci una nuova chiave":item.name==="OPENROUTER_API_KEY"?"sk-or-v1-…":"Incolla la chiave";
+  secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
   const feedback=node("p","","connection-feedback");feedback.setAttribute("role","status");
-  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Sostituisci":"Collega","primary");
+  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Salva la nuova chiave":"Collega","primary");
   save.type="submit";save.disabled=!ready;actions.append(save);
   let busy=false;
   async function change(disable){
@@ -245,7 +126,7 @@ function renderV18Connection(item,ready){
       const result=await call("v18_connections_save",payload,50000);
       if(!authenticated||epoch!==generation||local!==v18ConnectionEpoch)return;
       await loadV18Connections();
-      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":"Connessione salvata.");
+      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":result.verification?.email_sent?"Resend collegato. Ti ho mandato un'email di prova: guarda anche nello spam.":result.verification?.claude_called?"Claude collegato. Si è aperto un thread di prova nel progetto.":"Connessione salvata.");
     }catch(e){if(authenticated&&epoch===generation&&local===v18ConnectionEpoch){feedback.textContent=e.message;feedback.classList.add("warn");}}
     finally{if("credential" in payload)payload.credential="";if("account" in payload)payload.account="";busy=false;save.disabled=!ready;if(off)off.disabled=!ready;}
   }
@@ -257,35 +138,112 @@ function renderV18Connection(item,ready){
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
   if(!ready){secret.disabled=true;if(account)account.disabled=true;}
-  card.append(form);return card;
+  if(!item.configured){card.append(form);return card}
+  const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
+}
+// A plugin is what Bea may use besides the chats. The server names it, its accounts and its
+// permissions; this page draws them all the same way. A server without plugins still shows accounts.
+const PLUGIN_CARDS=["calendar","gmail","contacts","notifications"];
+const PLUGIN_STATE={on:"Attivo",off:"Spento",missing:"Da collegare",attention:"Da controllare"};
+const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Bea legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
+let plugins=null;
+function plainPlugins(items){
+  return PLAIN_PLUGINS.map(([id,name,about,names])=>{
+    const accounts=items.filter(i=>names.includes(i.name)).map(i=>({id:i.name,name:i.label,connection:i.name}));
+    return {id,name,about,state:items.some(i=>names.includes(i.name)&&i.configured)?"on":"missing",accounts,permissions:[],people:null};
+  });
 }
 async function loadV18Connections(){
  const epoch=generation,local=++v18ConnectionEpoch;cancelV18Credential();
- const root=$("v18-connections-list");root.replaceChildren();
- $("v18-connections-status").textContent="Caricamento delle connessioni…";
+ $("v18-connections-status").textContent="Caricamento…";
  try{
-  const data=await call("v18_connections_status");
+  const [data,described]=await Promise.all([call("v18_connections_status"),call("plugins").catch(e=>{if(e.status===401)throw e;return null})]);
   if(!authenticated||epoch!==generation||local!==v18ConnectionEpoch)return;
-  const items=Array.isArray(data.services)?data.services:[];
-  $("v18-connections-status").textContent=data.vault_ready?items.filter(i=>i.configured).length+" di "+items.length+" servizi collegati · archivio cifrato":"Archivio cifrato non disponibile. Le modifiche sono bloccate.";
-  root.replaceChildren(...items.map(item=>renderV18Connection(item,data.vault_ready===true)));
-  if(!items.length)root.append(node("p","Nessun servizio disponibile.","muted"));
+  const items=Array.isArray(data.services)?data.services:[],ready=data.vault_ready===true;
+  plugins=Array.isArray(described?.plugins)?described.plugins:plainPlugins(items);
+  $("v18-connections-status").textContent=ready?"":"Archivio cifrato non disponibile. Le modifiche sono bloccate.";
+  $("plugins-intro").hidden=!Array.isArray(described?.plugins);
+  for(const el of $("plugins-page").querySelectorAll(".own-switch"))el.hidden=Array.isArray(described?.plugins);
+  $("plugins-list").replaceChildren();
+  for(const id of PLUGIN_CARDS)$("plugin-"+id).hidden=!plugins.some(p=>p.id===id);
+  for(const p of plugins){
+    let top=PLUGIN_CARDS.includes(p.id)?$("plugin-"+p.id).querySelector(".plugin-top"):null;
+    if(!top){const card=node("section",null,"plugin");top=node("div",null,"plugin-top");card.append(top);$("plugins-list").append(card)}
+    drawPlugin(top,p,items,ready);
+  }
+  const used=new Set(plugins.flatMap(p=>(p.accounts||[]).map(a=>a.connection)));
+  $("v18-connections-list").replaceChildren(...items.filter(i=>!used.has(i.name)||["GEMINI_API_KEY","OPENROUTER_API_KEY"].includes(i.name)).map(item=>renderV18Connection(item,ready)));
+  renderGoogle();
  }catch(e){if(epoch===generation&&local===v18ConnectionEpoch)$("v18-connections-status").textContent=e.message;}
 }
+async function loadPlugins(){await Promise.all([loadV18Connections(),refreshVoice(true)]);await refreshPair()}
+function drawPlugin(top,p,items,ready){
+  const head=node("div",null,"plugin-head"),name=node("div",null,"plugin-name"),state=node("span",PLUGIN_STATE[p.state]||"","plugin-state "+(p.state||""));
+  name.append(node("h2",p.name),node("p",p.about||"","muted"));head.append(name,state);
+  const save=async change=>{
+    const d=await call("plugins_save",{id:p.id,...change}),fresh=d.plugins?.find(x=>x.id===p.id);
+    if(!fresh)throw Error("Non salvato: ricarica la pagina.");
+    plugins=d.plugins;drawPlugin(top,fresh,items,ready);renderGoogle();
+  };
+  const lines=node("div",null,"lines");
+  for(const [n,perm] of (p.permissions||[]).entries()){
+    const line=node("div",null,"line"),label=node("label",perm.label),pick=node("select");
+    pick.id="permission-"+p.id+"-"+n;label.htmlFor=pick.id;
+    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing";
+    pick.onchange=()=>manage(pick,async()=>{try{await save({permissions:{[perm.key]:pick.value}})}catch(e){pick.value=perm.value;throw e}});
+    line.append(label,pick);lines.append(line);
+  }
+  const parts=[head];
+  if(lines.childElementCount)parts.push(lines);
+  if(p.people)parts.push(pluginPeople(p,save));
+  for(const account of p.accounts||[]){
+    const item=items.find(i=>i.name===account.connection);if(!item)continue;
+    const box=node("details",null,"fold"),sum=node("summary",account.name);
+    sum.append(node("span",account.state?PLUGIN_STATE[account.state]:item.configured?"Collegato":"Da collegare","plugin-state "+(account.state||(item.configured?"on":"missing"))));
+    box.append(sum);
+    if(item.name==="GOOGLE_OAUTH")box.append(node("div",null,"google-link"));
+    box.append(renderV18Connection(item,ready));parts.push(box);
+  }
+  top.replaceChildren(...parts);
+}
+// Who the permissions hold for: everyone Bea already writes to, or a list of names.
+function pluginPeople(p,save){
+  const box=node("div",null,"plugin-people"),chosen=Array.isArray(p.people.value)?p.people.value:null;
+  if(p.people.can_be_known){
+    const line=node("div",null,"line"),label=node("label","Con chi"),pick=node("select");pick.id="people-"+p.id;label.htmlFor=pick.id;
+    for(const [value,text] of [["known","Tutti quelli a cui Bea scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
+    pick.value=chosen?"list":"known";pick.onchange=()=>manage(pick,()=>save({people:pick.value==="known"?"known":[]}));
+    line.append(label,pick);box.append(line);
+  }
+  if(!chosen)return box;
+  const names=node("div",null,"chips"),find=node("input"),found=node("div",null,"voice-candidates");
+  names.append(...chosen.map(jid=>{const n=p.people.names?.[jid]||nameOf(jid),b=action(n+" ×",()=>save({people:chosen.filter(x=>x!==jid)}));b.setAttribute("aria-label","Togli "+n);return b}));
+  if(!chosen.length)names.append(node("p","Nessuno: per ora il plugin vale solo per te.","muted"));
+  find.placeholder="Aggiungi una persona";find.autocomplete="off";find.setAttribute("aria-label","Aggiungi una persona a "+p.name);
+  find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
+  box.append(names,find,found);return box;
+}
+// Google asks for its own consent after the client is saved.
+function renderGoogle(){
+  const g=voiceSettings?.google_calendar;
+  for(const box of $("plugins-page").querySelectorAll(".google-link")){
+    box.replaceChildren(node("p",googleSummary(g),"muted"));
+    if(!g?.configured)continue;
+    const linked=g.connected||g.mail,buttons=node("div",null,"actions");
+    if(!(g.connected&&g.mail)||g.mail_failing)buttons.append(action(linked?"Collega di nuovo Google":"Collega Google",async()=>{
+      const grant=await voiceCall("voice_google_connect");
+      if(grant.status!=="consent_required")throw Error("Configura prima OAuth Google.");
+      const url=new URL(grant.authorization_url);if(url.origin!=="https://accounts.google.com")throw Error("Indirizzo OAuth non valido");
+      window.location.assign(url.href);
+    }));
+    if(linked)buttons.append(action("Scollega Google",async()=>{
+      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      await voiceCall("voice_google_disconnect");await refreshVoice(false);
+    }));
+    box.append(buttons);
+  }
+}
 $("v18-connections-refresh").onclick=()=>manage($("v18-connections-refresh"),loadV18Connections);
-
-let v18BenchmarkEpoch=0,v18BenchmarkBusy=false,v18BenchmarkStopped=false;
-function resetV18Benchmark(){v18BenchmarkEpoch++;v18BenchmarkStopped=true;v18BenchmarkBusy=false;for(const id of ["v18-benchmark-model","v18-benchmark-run"]){$(id).replaceChildren();$(id).disabled=true;}for(const id of ["v18-benchmark-start","v18-benchmark-next","v18-benchmark-stop"])$(id).disabled=true;$("v18-benchmark-results").replaceChildren();$("v18-benchmark-status").textContent="";}
-function benchmarkOption(value,label){const el=node("option",label);el.value=value;return el;}
-function renderV18Benchmark(v){$("v18-benchmark-status").dataset.runId=v.run_id||"";$("v18-benchmark-status").textContent=(v.run_id?"Run "+v.run_id+" · ":"")+v.attempted+"/"+v.total+" casi · "+v.correct+" corretti · "+v.failures+" errori · "+v.uncertain+" incerti"+(v.complete?" · completato":"");$("v18-benchmark-results").replaceChildren(...v.results.map(x=>row("Caso "+(x.index+1),x.state==="uncertain"?"Esito incerto, non ripetuto":("Atteso: "+x.expected+" · ottenuto: "+(x.predicted||"errore")+" · "+x.latency_ms+" ms"))));$("v18-benchmark-next").disabled=v.attempted>=v.total;}
-async function loadV18Benchmarks(preferred){const epoch=generation,local=++v18BenchmarkEpoch;const [c,r]=await Promise.all([call("v18_benchmark_catalog"),call("v18_benchmark_runs")]);if(!authenticated||epoch!==generation||local!==v18BenchmarkEpoch)return;$("v18-benchmark-count").textContent=String(c.cases)+" casi sintetici";const m=$("v18-benchmark-model"),s=$("v18-benchmark-run");m.replaceChildren(...c.models.map(x=>benchmarkOption(x,x)));m.disabled=!c.models.length;$("v18-benchmark-start").disabled=m.disabled;s.replaceChildren(...r.runs.map(x=>benchmarkOption(x.run_id,x.model+" · "+new Date(x.created_ms).toLocaleString("it-IT"))));s.disabled=!r.runs.length;if(preferred)s.value=preferred;if(s.value)await loadV18BenchmarkProgress();else $("v18-benchmark-status").textContent="Nessuna valutazione registrata.";}
-async function loadV18BenchmarkProgress(){const id=$("v18-benchmark-run").value,epoch=generation,local=v18BenchmarkEpoch;if(!id)return;const v=await call("v18_benchmark_progress",{run_id:id});if(authenticated&&epoch===generation&&local===v18BenchmarkEpoch&&id===$("v18-benchmark-run").value)renderV18Benchmark(v);}
-$("v18-benchmark-refresh").onclick=()=>manage($("v18-benchmark-refresh"),()=>loadV18Benchmarks());
-$("v18-benchmark-start").onclick=()=>manage($("v18-benchmark-start"),async()=>{if(v18BenchmarkBusy)return;const r=await call("v18_benchmark_start",{model:$("v18-benchmark-model").value,confirmed:true});await loadV18Benchmarks(r.run_id);});
-$("v18-benchmark-run").onchange=()=>manage(null,loadV18BenchmarkProgress);
-$("v18-benchmark-stop").onclick=()=>{v18BenchmarkStopped=true;};
-$("v18-benchmark-next").onclick=()=>manage(null,async()=>{if(v18BenchmarkBusy)return;const id=$("v18-benchmark-run").value,epoch=generation,local=v18BenchmarkEpoch;if(!id)return;v18BenchmarkBusy=true;v18BenchmarkStopped=false;$("v18-benchmark-stop").disabled=false;$("v18-benchmark-start").disabled=true;$("v18-benchmark-run").disabled=true;$("v18-benchmark-refresh").disabled=true;$("v18-benchmark-next").disabled=true;try{for(let i=0;i<200&&!v18BenchmarkStopped&&authenticated&&epoch===generation&&local===v18BenchmarkEpoch;i++){const v=await call("v18_benchmark_advance",{run_id:id,confirmed:true},35000);if(epoch!==generation||local!==v18BenchmarkEpoch)return;renderV18Benchmark(v);$("v18-benchmark-next").disabled=true;if(v.attempted>=v.total||v.failures>0||v.uncertain>0)break;}}finally{if(epoch===generation&&local===v18BenchmarkEpoch){v18BenchmarkBusy=false;$("v18-benchmark-stop").disabled=true;$("v18-benchmark-start").disabled=false;$("v18-benchmark-run").disabled=false;$("v18-benchmark-refresh").disabled=false;await loadV18BenchmarkProgress();}}});
-
 
 let v18CalendarSelection=null;
 function resetV18CalendarSelection(){v18CalendarSelection=null;$("v18-calendar-selection").hidden=true;$("v18-calendar-options").replaceChildren();$("v18-calendar-selection-status").textContent="";}

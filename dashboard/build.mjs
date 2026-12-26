@@ -1,7 +1,7 @@
 import {readFileSync,writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 const root=new URL("./",import.meta.url);
-const modules=["core","messages","voice","integrations","modes","knowledge","today","lifecycle"];
+const modules=["core","people","voice","integrations","settings","knowledge","today","lifecycle"];
 const out=modules.map(n=>readFileSync(new URL("src/"+n+".js",root),"utf8")).join("");
 new Function(out);
 const target=fileURLToPath(new URL("dashboard.js",root));
