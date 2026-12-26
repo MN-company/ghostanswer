@@ -95,7 +95,6 @@ impl Store{
             .bind::<Text,_>(k).bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(q).bind::<Nullable<Text>,_>(q).bind::<Integer,_>(limit).load::<Record>(&mut *c)?;
         rows.iter().map(Record::value).collect()
     }
-    pub(crate) fn memory_review_page(&self,q:Option<&str>,chat:Option<&str>,filter:&str,page:i64)->Result<Value>{self.memory_review_group_page(q,chat,filter,page,None)}
     pub(crate) fn memory_review_group_page(&self,q:Option<&str>,chat:Option<&str>,filter:&str,page:i64,group:Option<&str>)->Result<Value>{
         ensure!(matches!(filter,"pending"|"confirmed"|"all"),"invalid memory filter");
         ensure!((0..=10000).contains(&page),"invalid memory page");
@@ -182,6 +181,36 @@ impl Store{
         let mut out=Vec::new();for row in rows.iter(){let v=row.value()?;if current(&v){out.push(v)}}
         Ok(out)
     }
+    // Everything Bea knows, for the owner only: no confirmation required and no
+    // window on how much can be remembered. Never use this for a contact.
+    pub(crate) fn owner_memory_candidates(&self,chat:Option<&str>)->Result<Vec<Value>>{
+        let mut c=self.read()?;
+        let rows=sql_query(format!("{SELECT} WHERE kind IN ('memory','correction') AND (? IS NULL OR chat=?) AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id"))
+            .bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(chat).load::<Record>(&mut *c)?;
+        let mut out=Vec::new();for row in rows.iter(){let v=row.value()?;if usable(&v){out.push(v)}}
+        Ok(out)
+    }
+    /// Close an outdated fact in favour of a newer one. Nothing is deleted: the
+    /// old text stays in the record and its history. A fact the owner confirmed
+    /// is never closed automatically. Returns false when nothing was changed.
+    pub(crate) fn supersede_memory(&self,old:&Value,newer:&Value)->Result<bool>{
+        ensure!(old["kind"]=="memory"&&newer["kind"]=="memory"&&old["record_id"]!=newer["record_id"]&&old["chat_jid"]==newer["chat_jid"],"invalid supersession");
+        let id=strarg(old,"record_id",128)?;let by=strarg(newer,"record_id",128)?;
+        let latest=self.record("memory",id)?;let next=self.record("memory",by)?;
+        if latest["updated_ms"]!=old["updated_ms"]||next["updated_ms"]!=newer["updated_ms"]||!usable(&latest)||!usable(&next)||latest["data"]["confirmed_by_user"]==true{return Ok(false)}
+        let from=timestamp_or(&latest["data"]["valid_from"]);
+        let until=next["data"]["source_timestamp_ms"].as_i64().unwrap_or(now()).min(now()).max(from+1000);
+        let until=chrono::DateTime::from_timestamp_millis(until).context("invalid supersession time")?.to_rfc3339();
+        self.save_record_checked("memory",Some(id),json!({"valid_until":until,"superseded_by":by}),Some((latest["updated_ms"].as_i64().context("revision")?,&latest["data"])))?;
+        Ok(true)
+    }
+    /// The owner corrected a fact in their own words: this closes even a confirmed one.
+    pub(crate) fn owner_replaces_memory(&self,id:&str,newer:&Value)->Result<()>{
+        ensure!(newer["data"]["confirmed_by_user"]==true&&newer["record_id"]!=id,"owner correction required");
+        let old=self.record("memory",id)?;ensure!(usable(&old),"memory already closed");
+        let until=chrono::DateTime::from_timestamp_millis(now().max(timestamp_or(&old["data"]["valid_from"])+1000)).context("invalid supersession time")?.to_rfc3339();
+        self.save_record_checked("memory",Some(id),json!({"valid_until":until,"superseded_by":newer["record_id"]}),Some((old["updated_ms"].as_i64().context("revision")?,&old["data"])))?;Ok(())
+    }
     // Only the reply path uses this union; owner searches and same-chat
     // learning retain their original scope. Global facts never import a chat.
     pub(crate) fn recipient_memory_candidates(&self,chat:&str)->Result<Vec<Value>>{
@@ -264,6 +293,7 @@ impl Store{
     }
     // Explicit owner grant for the existing exact-chat record only. This does
     // not reassign the source, approve an edit, or authorize an alias.
+    #[cfg(test)]
     pub(crate) fn memory_grant(&self,k:&str,id:&str,expected:&Value,permit:bool)->Result<Value>{
         self.memory_scope(k,id,expected,if permit{"chat"}else{"private"})
     }
@@ -323,7 +353,11 @@ impl Store{
     }
     fn activity(&self,limit:i32)->Result<Value>{let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;let rows=sql_query("SELECT seq,kind,record_id,state,created_ms FROM activity ORDER BY seq DESC LIMIT ?").bind::<Integer,_>(limit).load::<Activity>(&mut *c)?;Ok(json!({"events":rows.iter().map(|r|json!({"seq":r.seq,"kind":r.kind,"record_id":r.record_id,"state":r.state,"created_ms":r.created_ms})).collect::<Vec<_>>()}))}
 }
-pub(crate) fn current(v:&Value)->bool{let d=&v["data"];d["confirmed_by_user"]==true&&d["status"]=="active"&&(d["valid_from"].is_null()||timestamp(&d["valid_from"]).is_ok_and(|t|t<=now()))&&(d["valid_until"].is_null()||timestamp(&d["valid_until"]).is_ok_and(|t|t>now()))}
+fn timestamp_or(v:&Value)->i64{timestamp(v).unwrap_or(0)}
+/// Confirmed by the owner and in force: the minimum before a fact may reach a contact.
+pub(crate) fn current(v:&Value)->bool{v["data"]["confirmed_by_user"]==true&&usable(v)}
+/// In force today, whether or not the owner reviewed it. Enough for the owner's own use.
+pub(crate) fn usable(v:&Value)->bool{let d=&v["data"];d["status"]=="active"&&(d["valid_from"].is_null()||timestamp(&d["valid_from"]).is_ok_and(|t|t<=now()))&&(d["valid_until"].is_null()||timestamp(&d["valid_until"]).is_ok_and(|t|t>now()))}
 fn ics_text(s:&str)->String{s.replace('\\',"\\\\").replace('\r',"").replace('\n',"\\n").replace(';',"\\;").replace(',',"\\,")}
 fn ics_date(v:&Value)->Result<String>{Ok(chrono::DateTime::from_timestamp_millis(timestamp(v)?).context("invalid date")?.format("%Y%m%dT%H%M%SZ").to_string())}
 fn fold(line:&str)->String{let mut out=String::new();let mut size=0;for ch in line.chars(){if size+ch.len_utf8()>75{out.push_str("\r\n ");size=1;}out.push(ch);size+=ch.len_utf8();}out}
@@ -376,12 +410,12 @@ pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
         "memory_history"=>{let k=kind(strarg(&a,"kind",32)?)?;ensure!(matches!(k,"memory"|"correction"),"invalid history kind");st.history(k,strarg(&a,"record_id",128)?)}
         "memory_retrieve"=>{
             let q=strarg(&a,"query",256)?;let j=a["chat_jid"].as_str().map(exact_jid).transpose()?;let lim=limit(&a,10,30)?;
-            let mut candidates=st.memory_candidates(j.as_deref())?;let candidate_limit_reached=candidates.len()>2000;candidates.truncate(2000);let examined=candidates.len();
+            let candidates=st.owner_memory_candidates(j.as_deref())?;let examined=candidates.len();
             let rows=crate::semantic::lexical_rank(q,candidates,60);
             let (rows,search)=crate::semantic::retrieve(&s,q,j.as_deref(),lim as usize,rows).await;
             // Without explicit chat, never search across WhatsApp message content.
             let sources=if let Some(j)=j{st.query_messages(serde_json::from_value(json!({"chat_jid":j,"query":q,"limit":lim}))?)?}else{json!([])};
-            Ok(json!({"records":rows,"messages":sources,"search":search["mode"],"semantic":search,"private_not_permission_to_share":true,"memory_candidates_examined":examined,"memory_candidate_limit_reached":candidate_limit_reached,"history_complete":false}))
+            Ok(json!({"records":rows,"messages":sources,"search":search["mode"],"semantic":search,"private_not_permission_to_share":true,"memory_candidates_examined":examined,"memory_candidate_limit_reached":false,"history_complete":false}))
         }
         "knowledge_neighbors"=>{
             let r=st.record(kind(strarg(&a,"kind",32)?)?,strarg(&a,"record_id",128)?)?;let d=&r["data"];let mut edges=Vec::new();
@@ -393,8 +427,7 @@ pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
         "project_context"=>{
             let r=st.record("project",strarg(&a,"project_id",128)?)?;let mut conversations=Vec::new();let mut work=Vec::new();
             for j in r["data"]["chat_jids"].as_array().into_iter().flatten().take(20){if let Some(j)=j.as_str(){conversations.push(json!({"chat_jid":j,"messages":st.query_messages(serde_json::from_value(json!({"chat_jid":j,"limit":5}))?)?}));work.extend(st.records("work",None,Some(j),20)?.into_iter().filter(|v|v["data"]["project_id"]==r["record_id"]&&matches!(v["data"]["state"].as_str(),Some("open"|"waiting"|"snoozed"))));}}
-            let coordination=crate::coordination::snapshot(st,&r,chrono::Utc::now().timestamp_millis())?;
-            Ok(json!({"project":r,"conversations":conversations,"open_work":work,"coordination":coordination,"internal_only":true,"history_complete":false}))
+            Ok(json!({"project":r,"conversations":conversations,"open_work":work,"internal_only":true,"history_complete":false}))
         }
         "copilot_activity"=>{if a["analytics"].is_object(){return st.conversation_analytics(&a["analytics"])}st.activity(limit(&a,50,200)?)},
         "meeting_export"=>meeting(&st.record("meeting",strarg(&a,"meeting_id",128)?)?),

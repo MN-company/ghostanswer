@@ -7,7 +7,9 @@ use std::{sync::Arc,time::{Duration,Instant},collections::HashMap};
 use reqwest::Client;
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
 use diesel::sql_types::{Text,BigInt};
-const ROOT:&str="https://whatsapp-copilot-console.vercel.app/";
+/// The owner's own dashboard: a notification must never open somebody else's.
+fn root()->String{std::env::var("DASHBOARD_ORIGIN").ok().and_then(|v|v.split(',').map(str::trim).find(|x|!x.is_empty()).map(|x|format!("{}/",x.trim_end_matches('/')))).unwrap_or_default()}
+const MEMORY_NOTICE_MS:i64=6*60*60_000;
 fn key()->Option<String>{crate::credentials::var("WACOPILOT_BARK_DEVICE_KEY").ok().filter(|k|valid_key(k))}
 fn valid_key(k:&str)->bool{(8..=256).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn clip(s:&str,n:usize)->String{
@@ -20,7 +22,7 @@ impl Notice{
     fn payload(&self,key:&str)->Value{
         // Never put external/user-controlled content in title, group or URL.
         // Alarm Bridge matches its own ALARM_BRIDGE title, not this namespace.
-        json!({"device_key":key,"title":format!("WACOPILOT · {}",self.title),"subtitle":clip(&self.subtitle,80),"body":clip(&self.body,430),"group":format!("WaCopilot · {}",self.kind),"level":if self.urgent{"timeSensitive"}else{"active"},"sound":"minuet","url":format!("{ROOT}#{}",self.route),"isArchive":0})
+        json!({"device_key":key,"title":format!("WACOPILOT · {}",self.title),"subtitle":clip(&self.subtitle,80),"body":clip(&self.body,430),"group":format!("WaCopilot · {}",self.kind),"level":if self.urgent{"timeSensitive"}else{"active"},"sound":"minuet","url":format!("{}#{}",root(),self.route),"isArchive":0})
     }
 }
 fn reason_label(r:&str)->&'static str{match r{
@@ -37,8 +39,23 @@ fn auto_notice(name:&str,state:&str,reason:&str,media:&str,incoming:&str,reply:&
     };
     let mut body=body;
     if previews{
-        if !incoming.trim().is_empty(){body.push_str(&format!(" | Ricevuto: {}",clip(incoming,120)));}
-        if !reply.trim().is_empty(){body.push_str(&format!(" | {}: {}",if state=="accepted"{"Azione accettata"}else{"Proposta"},clip(reply,140)));}
+        // Make the outcome intelligible on the lock screen; never imply delivery
+        // from the provider's acceptance receipt. Previews remain owner-controlled.
+        if !reply.trim().is_empty(){
+            let excerpt=clip(reply,140);
+            if state=="accepted"{
+                body=format!("Risposta: «{excerpt}». WhatsApp ha accettato l’invio; consegna non verificata.");
+            }else if state=="draft_ready"{
+                body=format!("Bozza: «{excerpt}»; non ancora inviata.");
+            }else{
+                body.push_str(&format!(" | Proposta: {excerpt}"));
+            }
+        }
+        // The incoming message adds context when the owner must decide;
+        // repeating it on every successful send makes routine alerts noisy.
+        if !incoming.trim().is_empty()&&matches!(state,"draft_ready"|"needs_owner"){
+            body.push_str(&format!(" | Ricevuto: {}",clip(incoming,120)));
+        }
     }
     Notice{kind,title,subtitle:name.into(),body,route:"today",urgent:false}
 }
@@ -61,7 +78,7 @@ fn previews(st:&Store)->bool{st.dash_setting("bark_previews").is_ok_and(|v|v==tr
 pub(crate) fn init(c:&mut diesel::SqliteConnection)->Result<()>{
  sql_query("CREATE TABLE IF NOT EXISTS bark_delivery(seq INTEGER PRIMARY KEY,state TEXT NOT NULL,attempts INTEGER NOT NULL,next_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL)").execute(c)?;Ok(())
 }
-#[derive(QueryableByName)]struct Delivery{#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]attempts:i64,#[diesel(sql_type=BigInt)]next_ms:i64}
+#[derive(QueryableByName)]struct Delivery{#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]next_ms:i64}
 #[derive(QueryableByName)]struct DeliveryCount{#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]n:i64}
 pub fn status(st:&Store)->Value{json!({"configured":key().is_some(),"enabled":enabled(st),"previews":previews(st),"namespace":"WACOPILOT","alarm_bridge_title":"ALARM_BRIDGE","last_result":st.dash_setting("bark_last_result").unwrap_or(Value::Null),"journal":st.bark_journal().unwrap_or(Value::Null),"device_delivery_verified":false})}
 pub async fn invoke(s:&App,action:&str,a:&Value)->Result<Value>{
@@ -87,7 +104,7 @@ impl Store{
         let seq=self.bark_cursor()?;self.bark_checkpoint(seq)?;Ok(seq)
     }
     fn bark_checkpoint(&self,seq:i64)->Result<()>{self.dash_save("bark_delivery_cursor",&json!(seq))?;Ok(())}
-    fn bark_events(&self,after:i64)->Result<Vec<Event>>{let mut c=self.read()?;Ok(sql_query("SELECT seq,kind,record_id,state FROM activity WHERE seq>? AND (created_ms>? OR (kind='memory' AND state='observation_pending_review')) AND (kind IN ('bark_auto','bark_call','bark_proposal','bark_guardian') OR kind='notification' AND state IN ('reminder_ready','daily_digest_ready') OR kind='memory' AND state='observation_pending_review' OR kind='work' AND state='proposal_pending_review') ORDER BY seq LIMIT 20").bind::<BigInt,_>(after).bind::<BigInt,_>(chrono::Utc::now().timestamp_millis()-600_000).load::<Event>(&mut *c)?)}
+    fn bark_events(&self,after:i64)->Result<Vec<Event>>{let mut c=self.read()?;Ok(sql_query("SELECT seq,kind,record_id,state FROM activity WHERE seq>? AND (created_ms>? OR (kind='memory' AND state='observation_pending_review')) AND (kind IN ('bark_auto','bark_call','bark_proposal','bark_guardian') OR kind='notification' AND state IN ('reminder_ready','companion_message') OR kind='memory' AND state='observation_pending_review' OR kind='work' AND state='proposal_pending_review') ORDER BY seq LIMIT 20").bind::<BigInt,_>(after).bind::<BigInt,_>(chrono::Utc::now().timestamp_millis()-600_000).load::<Event>(&mut *c)?)}
     fn bark_journal(&self)->Result<Value>{
         let mut c=self.read()?;let rows=sql_query("SELECT state,COUNT(*) AS n FROM bark_delivery GROUP BY state ORDER BY state").load::<DeliveryCount>(&mut *c)?;
         Ok(json!({"durable_outcomes":rows.into_iter().map(|r|(r.state,json!(r.n))).collect::<serde_json::Map<String,Value>>(),"unknown_retry":false}))
@@ -98,6 +115,16 @@ impl Store{
     }
     fn bark_delivery(&self,seq:i64)->Result<Option<Delivery>>{
         let mut c=self.read()?;Ok(sql_query("SELECT state,attempts,next_ms FROM bark_delivery WHERE seq=?").bind::<BigInt,_>(seq).load::<Delivery>(&mut *c)?.pop())
+    }
+    // Memory acquisition is unlimited, so its notices are grouped: only the
+    // newest event of a burst, and at most one every six hours.
+    fn memory_notice_due(&self,seq:i64,now:i64)->Result<bool>{
+        let mut c=self.read()?;
+        Ok(sql_query("SELECT (SELECT COUNT(*) FROM activity WHERE seq>? AND kind='memory' AND state='observation_pending_review')+(SELECT COUNT(*) FROM bark_delivery b JOIN activity a ON a.seq=b.seq WHERE a.kind='memory' AND b.seq<>? AND b.state IN ('accepted','unknown') AND b.updated_ms>?) AS value")
+            .bind::<BigInt,_>(seq).bind::<BigInt,_>(seq).bind::<BigInt,_>(now-MEMORY_NOTICE_MS).get_result::<Number>(&mut *c)?.value==0)
+    }
+    fn unreviewed_memories(&self)->Result<i64>{
+        let mut c=self.read()?;Ok(sql_query("SELECT COUNT(*) AS value FROM records WHERE kind='memory' AND json_extract(payload,'$.confirmed_by_user')=0 AND json_extract(payload,'$.status')='active'").get_result::<Number>(&mut *c)?.value)
     }
     fn bark_claim(&self,seq:i64,now:i64)->Result<Option<i64>>{
         let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
@@ -120,7 +147,7 @@ impl Store{
         let n=match e.kind.as_str(){
             "bark_guardian"=>{
                 let component=match e.record_id.as_str(){
-                    "runtime"=>"Runtime Bea","group_directory"=>"Directory gruppi","backup_local"=>"Backup locale","backup_external"=>"Backup esterno","icloud_contacts"=>"Rubrica iCloud","calendar_availability"=>"Calendario iCloud","memory_backfill"=>"Memoria storica","memory_consolidation"=>"Consolidamento memorie","semantic_index"=>"Indice semantico","style_training"=>"Profilo di scrittura","adaptive_feedback"=>"Apprendimento","learning_queue"=>"Coda apprendimento","functional:autopilot_job_errors"=>"Errori Autopilot","functional:autopilot_jobs_dropped"=>"Job Autopilot persi","functional:autopilot_queue_expired"=>"Scadenze coda Autopilot",_=>return Ok(None)
+                    "runtime"=>"Runtime Bea","queue_repair"=>"Riparazione coda","efficiency"=>"Prestazioni","operational_log"=>"Registro operativo","calendar_adapter_health"=>"Adattatore calendario","external_recovery_point"=>"Ripristino esterno","proactive_shadow"=>"Messaggi di Bea","group_directory"=>"Directory gruppi","backup_local"=>"Backup locale","backup_external"=>"Backup esterno","icloud_contacts"=>"Rubrica iCloud","calendar_availability"=>"Calendario iCloud","memory_backfill"=>"Memoria storica","memory_consolidation"=>"Consolidamento memorie","semantic_index"=>"Indice semantico","style_training"=>"Profilo di scrittura","adaptive_feedback"=>"Apprendimento","learning_queue"=>"Coda apprendimento","functional:autopilot_job_errors"=>"Errori Autopilot","functional:autopilot_jobs_dropped"=>"Job Autopilot persi","functional:autopilot_queue_expired"=>"Scadenze coda Autopilot",_=>return Ok(None)
                 };
                 match e.state.as_str(){
                     "attention"=>Notice{kind:"Guardian",title:"Anomalia rilevata",subtitle:component.into(),body:"Guardian sta verificando o tentando il recupero. Apri Bea per lo stato effettivo.".into(),route:"today",urgent:true},
@@ -158,7 +185,9 @@ impl Store{
                 let r=self.record(&e.kind,&e.record_id)?;let d=&r["data"];let name=self.bark_name(r["chat_jid"].as_str().unwrap_or(""));
                 if e.state=="observation_pending_review"{
                     if d["confirmed_by_user"]==true||d["status"]!="active"{return Ok(None)}
-                    let mut body=if d["profile_section"]=="communication_rules"{"Nuova osservazione sul tuo stile, da confermare."}else{"Nuova memoria proposta, da confermare."}.to_owned();
+                    let now=chrono::Utc::now().timestamp_millis();
+                    if !self.memory_notice_due(e.seq,now)?{return Ok(None)}
+                    let mut body=match self.unreviewed_memories()?{1=>"1 nuova memoria da rivedere.".to_owned(),n=>format!("{n} nuove memorie da rivedere.")};
                     if preview{if let Some(t)=d["text"].as_str(){body.push_str(&format!(" | {}",clip(t,180)));}}
                     Notice{kind:"Memoria",title:"Nuova osservazione",subtitle:name,body,route:"memory",urgent:false}
                 }else if e.state=="proposal_pending_review"{
@@ -172,7 +201,7 @@ impl Store{
                     if let Some(t)=d["due_at"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok()){body.push_str(&format!(" Scadenza: {}.",t.format("%d/%m %H:%M")));}
                     if preview{if let Some(t)=d["title"].as_str(){body.push_str(&format!(" | {}",clip(t,180)));}}
                     Notice{kind:"Promemoria",title:"Promemoria",subtitle:name,body,route:"today",urgent:true}
-                }else{Notice{kind:"Riepiloghi",title:"Riepilogo quotidiano",subtitle:d["local_day"].as_str().unwrap_or("").into(),body:"Il riepilogo delle attività di Bea è disponibile nella dashboard.".into(),route:"today",urgent:false}}
+                }else{Notice{kind:"Bea",title:"Bea ti ha scritto",subtitle:"La tua chat".into(),body:if preview{clip(d["title"].as_str().unwrap_or(""),300)}else{"Apri la chat con te stesso su WhatsApp.".into()},route:"today",urgent:false}}
             }
             _=>return Ok(None)
         };Ok(Some(n))
@@ -228,7 +257,7 @@ pub async fn run(s:Arc<App>){
 #[cfg(test)]mod tests{use super::*;
  #[test]fn separated_namespace_and_preview_control(){
     let n=auto_notice("ALARM_BRIDGE","accepted","","image","private incoming","private reply",false);
-    let v=n.payload("fixture_key");assert_eq!(v["title"],"WACOPILOT · Risposta accettata");assert!(!v["title"].as_str().unwrap().contains("ALARM_BRIDGE"));assert!(!v["body"].as_str().unwrap().contains("private"));assert_eq!(v["url"],format!("{ROOT}#today"));assert_eq!(v["level"],"active");assert!(v.get("autoCopy").is_none());assert!(v.get("call").is_none());
+    let v=n.payload("fixture_key");assert_eq!(v["title"],"WACOPILOT · Risposta accettata");assert!(!v["title"].as_str().unwrap().contains("ALARM_BRIDGE"));assert!(!v["body"].as_str().unwrap().contains("private"));assert_eq!(v["url"],format!("{}#today",root()));assert_eq!(v["level"],"active");assert!(v.get("autoCopy").is_none());assert!(v.get("call").is_none());
     let p=auto_notice("Test","draft_ready","","audio","private incoming","private reply",true).payload("fixture_key");assert!(p["body"].as_str().unwrap().contains("private reply"));assert!(p["body"].as_str().unwrap().contains("non ancora inviata"));assert!(!accepted(200,&json!({"code":400})));assert!(accepted(200,&json!({"code":200})));
  }
  #[test]fn exact_source_event_does_not_mix_chats(){
@@ -245,6 +274,38 @@ pub async fn run(s:Arc<App>){
     let events=st.bark_events(before).unwrap();assert_eq!(events.len(),1);
     let p=st.bark_notice(&events[0],true).unwrap().unwrap().payload("fixture_key");assert_eq!(p["subtitle"],"Primo");assert!(p["body"].as_str().unwrap().contains("prima risposta"));assert!(!p["body"].as_str().unwrap().contains("seconda risposta"));
     assert!(st.bark_events(events[0].seq).unwrap().is_empty());
+ }
+ #[test]fn successful_send_prioritizes_useful_reply_and_never_claims_delivery(){
+    let n=auto_notice("Contatto","accepted","","","messaggio sensibile","Va bene, ci vediamo alle 19",true).payload("fixture_key");
+    let b=n["body"].as_str().unwrap();
+    assert!(b.starts_with("Risposta: «Va bene, ci vediamo alle 19»"));
+    assert!(b.contains("consegna non verificata"));
+    assert!(!b.contains("messaggio sensibile"));
+    let hidden=auto_notice("Contatto","accepted","","","messaggio sensibile","risposta sensibile",false).payload("fixture_key");
+    assert!(!hidden["body"].as_str().unwrap().contains("sensibile"));
+    let review=auto_notice("Contatto","needs_owner","review_support_unverified","","richiesta verificabile","bozza",true).payload("fixture_key");
+    assert!(review["body"].as_str().unwrap().contains("Risposta non sufficientemente verificata"));
+    assert!(review["body"].as_str().unwrap().contains("richiesta verificabile"));
+ }
+ #[test]fn v20_guardian_alerts_are_not_silently_discarded(){
+    let st=Store::open(std::path::Path::new(":memory:")).unwrap();
+    for (component,label) in [
+        ("queue_repair","Riparazione coda"),
+        ("efficiency","Prestazioni"),
+        ("operational_log","Registro operativo"),
+        ("calendar_adapter_health","Adattatore calendario"),
+        ("external_recovery_point","Ripristino esterno"),
+        ("proactive_shadow","Messaggi di Bea"),
+    ]{
+        let event=Event{seq:1,kind:"bark_guardian".into(),record_id:component.into(),state:"attention".into()};
+        let notice=st.bark_notice(&event,false).unwrap().expect("Guardian incident must reach owner");
+        let p=notice.payload("fixture_key");
+        assert_eq!(p["subtitle"],label);
+        assert_eq!(p["level"],"timeSensitive");
+        assert!(!p["body"].as_str().unwrap().contains('@'));
+    }
+    let unknown=Event{seq:2,kind:"bark_guardian".into(),record_id:"unregistered".into(),state:"attention".into()};
+    assert!(st.bark_notice(&unknown,false).unwrap().is_none());
  }
  #[test]fn technical_failure_never_claims_delivery(){
     let v=auto_notice("Test","failed_no_retry","provider_timeout","video","","",false).payload("fixture_key");assert!(v["body"].as_str().unwrap().contains("Gemini non ha risposto"));assert!(!v["title"].as_str().unwrap().contains("accettata"));
@@ -281,5 +342,15 @@ pub async fn run(s:Arc<App>){
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();
   {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO activity(kind,record_id,state,created_ms) VALUES('memory','fixture','observation_pending_review',1),('bark_call','fixture','ended',1)").execute(&mut *c).unwrap();}
   let events=st.bark_events(0).unwrap();assert_eq!(events.len(),1);assert_eq!(events[0].kind,"memory");
+ }
+ #[test]fn memory_notices_are_grouped_and_spaced(){
+  let st=Store::open(std::path::Path::new(":memory:")).unwrap();let now=chrono::Utc::now().timestamp_millis();
+  {let mut c=st.0.lock().unwrap();for i in 0..3{sql_query("INSERT INTO activity(kind,record_id,state,created_ms) VALUES('memory',?,'observation_pending_review',?)").bind::<Text,_>(format!("m{i}")).bind::<BigInt,_>(now).execute(&mut *c).unwrap();}}
+  let seqs=st.bark_events(0).unwrap().into_iter().map(|e|e.seq).collect::<Vec<_>>();
+  assert!(!st.memory_notice_due(seqs[0],now).unwrap());assert!(st.memory_notice_due(seqs[2],now).unwrap());
+  st.bark_claim(seqs[2],now).unwrap();st.bark_finish(seqs[2],"accepted",now).unwrap();
+  {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO activity(kind,record_id,state,created_ms) VALUES('memory','m3','observation_pending_review',?)").bind::<BigInt,_>(now).execute(&mut *c).unwrap();}
+  let next=st.bark_events(seqs[2]).unwrap()[0].seq;
+  assert!(!st.memory_notice_due(next,now+1000).unwrap());assert!(st.memory_notice_due(next,now+MEMORY_NOTICE_MS+1).unwrap());
  }
 }

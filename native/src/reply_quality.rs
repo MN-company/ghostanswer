@@ -18,7 +18,7 @@ pub fn text_parts(x:&Value)->anyhow::Result<Vec<String>>{
     ensure!(!text.trim().is_empty()&&text.len()<=1000,"provider_invalid_decision");
     Ok(parts)
 }
-fn lower_opening(text:&str)->String{
+pub(crate) fn lower_opening(text:&str)->String{
     // Do not lowercase acronyms, initialisms, URLs, quoted strings, code, or obvious proper names.
     let t=text.trim();let mut chars=t.char_indices();
     let Some((_,first))=chars.next()else{return String::new()};

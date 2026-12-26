@@ -10,14 +10,6 @@ pub(crate) fn bearer(headers:&HeaderMap)->Option<&str>{
     Some(token)
 }
 
-pub(crate) fn origin_matches(headers:&HeaderMap,expected:&str,required:bool)->bool{
-    let mut values=headers.get_all(header::ORIGIN).iter();
-    match values.next(){
-        None=>!required,
-        Some(value)=>values.next().is_none()&&value.to_str().ok()==Some(expected),
-    }
-}
-
 pub(crate) fn named_cookie<'a>(headers:&'a HeaderMap,name:&str)->Option<&'a str>{
     let mut found=None;
     for raw in headers.get_all(header::COOKIE).iter(){
@@ -47,14 +39,8 @@ mod tests{
         h.insert(header::AUTHORIZATION,HeaderValue::from_static("Bearer "));
         assert_eq!(bearer(&h),None);
     }
-    #[test]fn origin_and_device_cookie_fail_closed(){
+    #[test]fn device_cookie_fails_closed(){
         let mut h=HeaderMap::new();
-        assert!(origin_matches(&h,"https://owner.example",false));
-        assert!(!origin_matches(&h,"https://owner.example",true));
-        h.insert(header::ORIGIN,HeaderValue::from_static("https://owner.example"));
-        assert!(origin_matches(&h,"https://owner.example",true));
-        h.append(header::ORIGIN,HeaderValue::from_static("https://other.example"));
-        assert!(!origin_matches(&h,"https://owner.example",false));
         h.insert(header::COOKIE,HeaderValue::from_static("device=fixture; other=ok"));
         assert_eq!(named_cookie(&h,"device"),Some("fixture"));
         h.append(header::COOKIE,HeaderValue::from_static("device=second"));

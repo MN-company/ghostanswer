@@ -238,7 +238,7 @@ async fn invoke_inner(s:Arc<App>,n:&str,a:Value,guard:Option<AutoReactionGuard>)
         "call_result"=>{let id=bounded(&a,"call_id",256)?;let rows=s.store.calls(Some(id),1)?;let proposals=s.store.call_proposals(id)?;let t=s.store.transcript(id)?;return Ok(json!({"call":rows.first(),"proposals":proposals,"transcript":t["segments"],"summary":t["summary"],"transcript_available":t["segments"].as_array().is_some_and(|a|!a.is_empty()),"summary_available":t["summary"].is_object(),"transcription_unverified":true,"bridge_metrics":s.store.dash_setting(&format!("voice_stats:{id}"))?,"media_verified":rows.first().is_some_and(|c|c.media_connected!=0)}));}
         "voice_diagnostics"|"voice_preflight"=>{
             let connected=s.connected.load(Ordering::Acquire);
-            let configured=std::env::var("V12_ENABLE_GEMINI").as_deref()==Ok("1")&&std::env::var_os("GEMINI_API_KEY").is_some();
+            let configured=crate::config::google("V12_ENABLE_GEMINI");
             let paused=s.store.pause()?||!s.writes;
             let probe=if n=="voice_preflight"&&configured{
                 let mut cfg=s.store.voice_config()?;

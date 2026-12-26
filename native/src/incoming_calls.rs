@@ -16,7 +16,7 @@ fn auto_answer_config()->(String,std::collections::HashSet<String>,String){
     (mode,allowed,objective)
 }
 fn auto_answer_configured(s:&App,mode:&str,allowed:&std::collections::HashSet<String>,objective:&str)->bool{
-    std::env::var("V12_AUTO_ANSWER").as_deref()==Ok("1")&&std::env::var("V12_ENABLE_GEMINI").as_deref()==Ok("1")&&s.writes
+    crate::config::allowed("V12_AUTO_ANSWER")&&crate::config::google("V12_ENABLE_GEMINI")&&s.writes
     &&(mode=="all"||(mode=="allowlist"&&!allowed.is_empty()))&&!objective.trim().is_empty()&&objective.len()<=1500
 }
 pub(super) fn routing_settings(store:&Store)->Result<Value>{

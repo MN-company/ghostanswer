@@ -1,13 +1,14 @@
-async function openTranscript(id){showPage("voice");showVoiceTab("calls");await refreshVoice(false);selectLive(id)}
+async function openTranscript(id){showPage("voice");await refreshVoice(false);selectLive(id)}
 $("nav-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("nav-memory").onclick=()=>manage($("nav-memory"),async()=>{showPage("memory");await loadMemory()});
+$("open-memory").onclick=()=>manage($("open-memory"),async()=>{memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
+$("memory-back").onclick=()=>{showPage("people")};
 document.addEventListener("keydown",e=>{if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
 submit("universal-form",async()=>{
  const q=$("universal-query").value.trim();const d=await call("universal_search",{query:q});
  const root=$("universal-results");root.replaceChildren();
  const section=(title,rows)=>{root.append(node("h3",title));if(!rows.length)root.append(node("p","Nessun risultato.","muted"));else root.append(...rows)};
- section("Contatti",(d.contacts||[]).map(c=>row(c.name,contactMatchLabel(c),action("Apri",async()=>{showPage("messages");await choose({...c,jid:c.preferred_chat_jid||c.jid})}))));
- section("Messaggi",(d.messages||[]).map(m=>row(m.content||"Allegato",m.timestamp||"",action("Apri chat",async()=>{showPage("messages");await choose({jid:m.chat_jid,name:m.chat_jid})}))));
+ section("Contatti",(d.contacts||[]).map(c=>row(c.name,contactMatchLabel(c),action("Apri",()=>openPerson({...c,jid:c.preferred_chat_jid||c.jid})))));
+ section("Messaggi",(d.messages||[]).map(m=>row(m.content||"Allegato",m.timestamp||"",action("Apri chat",()=>openPerson({jid:m.chat_jid,name:m.chat_jid})))));
  section("Trascrizioni",(d.transcripts||[]).map(t=>row(t.text,fmt(t.at_ms/1000),action("Apri telefonata",()=>openTranscript(t.call_id)))));
  section("Memorie",(d.memory||[]).map(m=>row(m.data?.text||"",m.data?.confirmed_by_user?"Confermata":"Da rivedere")));
  const media=d.media?.items||d.media?.results||d.media?.media||[];section("Allegati",Array.isArray(media)?media.map(m=>row(m.filename||m.caption||m.media_type||"Allegato",m.timestamp||"")):[]);

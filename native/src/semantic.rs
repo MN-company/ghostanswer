@@ -2,20 +2,20 @@
 use crate::{App,store::Store};
 use anyhow::{Result,Context,ensure};
 use serde_json::{Value,json};
-use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
+use diesel::{RunQueryDsl,sql_query,QueryableByName};
 use diesel::sql_types::{Text,Binary,BigInt};
 use sha2::{Sha256,Digest};
 use std::time::Duration;
-const DIM:usize=768;
-pub(crate) const MODEL:&str="gemini-embedding-2";
+pub(crate) const MODEL:&str="cohere/embed-5-fast";
+fn plausible(n:usize)->bool{(64..=4096).contains(&n)}
 static QUERY_CACHE:std::sync::LazyLock<tokio::sync::Mutex<std::collections::VecDeque<(String,std::time::Instant,Vec<f32>)>>>=std::sync::LazyLock::new(||tokio::sync::Mutex::new(std::collections::VecDeque::new()));
 #[derive(QueryableByName)]struct VecRow{#[diesel(sql_type=Binary)]vector:Vec<u8>}
-#[derive(QueryableByName)]struct Count{#[diesel(sql_type=BigInt)]n:i64}
 fn fingerprint(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
-pub(crate) fn normalize(v:Vec<f32>)->Result<Vec<f32>>{ensure!(v.len()==DIM&&v.iter().all(|x|x.is_finite()),"invalid embedding");let norm=v.iter().map(|x|(*x as f64).powi(2)).sum::<f64>().sqrt();ensure!(norm>0.0&&norm.is_finite(),"zero vector");Ok(v.into_iter().map(|x|(x as f64/norm)as f32).collect())}
+pub(crate) fn normalize(v:Vec<f32>)->Result<Vec<f32>>{ensure!(plausible(v.len())&&v.iter().all(|x|x.is_finite()),"invalid embedding");let norm=v.iter().map(|x|(*x as f64).powi(2)).sum::<f64>().sqrt();ensure!(norm>0.0&&norm.is_finite(),"zero vector");Ok(v.into_iter().map(|x|(x as f64/norm)as f32).collect())}
 pub(crate) fn pack(v:&[f32])->Vec<u8>{v.iter().flat_map(|x|x.to_le_bytes()).collect()}
-pub(crate) fn unpack(v:&[u8])->Result<Vec<f32>>{ensure!(v.len()==DIM*4,"vector length");normalize(v.chunks_exact(4).map(|p|f32::from_le_bytes(p.try_into().unwrap())).collect())}
-pub(crate) fn similarity(a:&[f32],b:&[f32])->f32{a.iter().zip(b).map(|(x,y)|x*y).sum()}
+pub(crate) fn unpack(v:&[u8])->Result<Vec<f32>>{ensure!(v.len()%4==0,"vector length");normalize(v.chunks_exact(4).map(|p|f32::from_le_bytes(p.try_into().unwrap())).collect())}
+/// Vectors of different length come from different models: no resemblance.
+pub(crate) fn similarity(a:&[f32],b:&[f32])->f32{if a.len()!=b.len(){return 0.0}a.iter().zip(b).map(|(x,y)|x*y).sum()}
 impl Store{
     fn vector(&self,k:&str,id:&str,hash:&str)->Result<Option<Vec<f32>>>{
         let mut c=self.read()?;
@@ -32,32 +32,25 @@ impl Store{
     }
 
 }
-pub(crate) async fn embed(store:&Store,client:&reqwest::Client,key:&str,text:&str,query:bool,budget_kind:&str)->Result<Vec<f32>>{
-    ensure!(!crate::memory_backfill::credential_hint(text),"credential_like_embedding_input");
-    let prompt=if query{format!("task: search result | query: {text}")}else{format!("title: none | text: {text}")};
-    let request=client.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:embedContent")).header("x-goog-api-key",key).timeout(Duration::from_secs(5)).json(&json!({"model":format!("models/{MODEL}"),"content":{"parts":[{"text":prompt}]},"outputDimensionality":DIM}));
-    let v=super::provider_http::budgeted_json(store,MODEL,budget_kind,request).await?;
-    normalize(v.pointer("/embedding/values").and_then(Value::as_array).context("missing vector")?.iter().map(|x|x.as_f64().map(|v|v as f32).context("invalid vector")).collect::<Result<Vec<_>>>()?)
+/// `parts` is text, and for a sticker its picture too.
+fn request(parts:&Value,query:bool)->Result<Value>{
+    ensure!(!parts.as_array().into_iter().flatten().filter_map(|p|p["text"].as_str()).any(crate::memory_backfill::credential_hint),"credential_like_embedding_input");
+    Ok(json!({"model":MODEL,"input":[{"content":parts}],"input_type":if query{"search_query"}else{"search_document"},"encoding_format":"float","provider":super::provider_http::private_hosts()}))
 }
+fn vector(v:&Value)->Result<Vec<f32>>{
+    normalize(v.pointer("/data/0/embedding").and_then(Value::as_array).context("provider_invalid_json")?.iter().map(|x|x.as_f64().map(|v|v as f32).context("provider_invalid_json")).collect::<Result<Vec<_>>>()?).map_err(|_|anyhow::anyhow!("provider_invalid_json"))
+}
+pub(crate) async fn embed(store:&Store,parts:Value,query:bool,budget_kind:&str)->Result<Vec<f32>>{
+    vector(&super::provider_http::embedding(store,budget_kind,&request(&parts,query)?,Duration::from_secs(8)).await?)
+}
+fn words(text:&str)->Value{json!([{"type":"text","text":text}])}
 // Synthetic embedding recovery is independent of private message or memory data.
 pub(crate) async fn guardian_probe(st:&Store)->Result<Value>{
     use crate::provider_circuit::{Permit,Outcome};
     let permit=Permit::acquire_recovery(MODEL)?;
-    let started=std::time::Instant::now();
     let result:Result<Value>=async{
-        let key=crate::credentials::var("GEMINI_API_KEY").context("provider_configuration")?;
-        let client=crate::provider_http::client()?;
-        let attempt=st.provider_reserve_model("guardian_provider_probe",Some(MODEL),1).context("provider_budget")?;
-        let received:Result<Value>=async{
-            let response=client.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:embedContent")).header("x-goog-api-key",key).timeout(Duration::from_secs(5)).json(&json!({"model":format!("models/{MODEL}"),"content":{"parts":[{"text":"synthetic health probe: a blue square"}]},"outputDimensionality":DIM})).send().await.map_err(|e|anyhow::anyhow!(crate::provider_http::request_reason(&e)))?;
-            crate::provider_http::bounded_json(response).await
-        }.await;
-        crate::cost_ledger::reconcile(st,attempt.as_deref(),None)?;
-        let v=received?;
-        crate::provider_budget::record(st,MODEL,"guardian_provider_probe",Some(&v),started.elapsed().as_millis() as u64);
-        let values=v.pointer("/embedding/values").and_then(Value::as_array).context("provider_invalid_json")?;
-        let vector=values.iter().map(|x|x.as_f64().map(|v|v as f32).context("provider_invalid_json")).collect::<Result<Vec<_>>>()?;
-        normalize(vector).map_err(|_|anyhow::anyhow!("provider_invalid_json"))?;
+        let body=request(&words("synthetic health probe: a blue square"),false)?;
+        self::vector(&crate::provider_http::counted(st,MODEL,"guardian_provider_probe",crate::provider_http::post("embeddings",&body,Duration::from_secs(8))).await?)?;
         Ok(json!({"ok":true,"model":MODEL,"synthetic":true}))
     }.await;
     permit.finish(match &result{Ok(_)=>Outcome::Success,Err(e)=>crate::provider_circuit::classify(&e.to_string())});
@@ -66,7 +59,7 @@ pub(crate) async fn guardian_probe(st:&Store)->Result<Value>{
 // Both memory and sticker search use the identical query prompt and bounded cache.
 static INFLIGHT:std::sync::LazyLock<tokio::sync::Mutex<std::collections::HashMap<String,std::sync::Weak<tokio::sync::Mutex<()>>>>>=std::sync::LazyLock::new(||tokio::sync::Mutex::new(std::collections::HashMap::new()));
 async fn cached(k:&str)->Option<Vec<f32>>{let mut c=QUERY_CACHE.lock().await;c.retain(|(_,t,_)|t.elapsed()<Duration::from_secs(3600));c.iter().find(|(key,_,_)|key==k).map(|(_,_,v)|v.clone())}
-pub(crate) async fn query_cached(store:&Store,client:&reqwest::Client,key:&str,q:&str,budget_kind:&str)->Result<(Vec<f32>,bool)>{
+pub(crate) async fn query_cached(store:&Store,q:&str,budget_kind:&str)->Result<(Vec<f32>,bool)>{
     ensure!(!crate::memory_backfill::credential_hint(q),"credential_like_embedding_input");
     let cache_key=fingerprint(&format!("{MODEL}\0{q}"));
     if let Some(v)=cached(&cache_key).await{return Ok((v,true))}
@@ -75,11 +68,11 @@ pub(crate) async fn query_cached(store:&Store,client:&reqwest::Client,key:&str,q
     };
     let _guard=gate.lock().await;
     if let Some(v)=cached(&cache_key).await{return Ok((v,true))}
-    let v=embed(store,client,key,q,true,budget_kind).await?;
+    let v=embed(store,words(q),true,budget_kind).await?;
     {let mut cache=QUERY_CACHE.lock().await;if cache.len()>=128{cache.pop_front();}cache.push_back((cache_key,std::time::Instant::now(),v.clone()));}
     Ok((v,false))
 }
-// BM25 is lexical, independent of Gemini's embedding model. This bounded index
+// BM25 is lexical, independent of the embedding model. This bounded index
 // is built only over authorized, current records; no vector conversion or reindex.
 fn terms(s:&str)->Vec<String>{s.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>1).map(str::to_owned).collect()}
 pub(crate) fn lexical_rank(q:&str,rows:Vec<Value>,limit:usize)->Vec<Value>{
@@ -119,10 +112,11 @@ fn fuse(lexical:&[Value],semantic:Vec<(f32,Value)>,limit:usize)->Vec<Value>{
 }
 // Both lexical and semantic paths must re-check the authoritative record at
 // return time. A cached candidate is evidence, never authority.
+/// Owner-side search results. Contacts only ever go through `context_engine`.
 fn current_results(st:&Store,rows:Vec<Value>,chat:Option<&str>)->Vec<Value>{
     rows.into_iter().filter(|r|{
         let (Some(k),Some(id))=(r["kind"].as_str(),r["record_id"].as_str())else{return false};
-        st.record(k,id).is_ok_and(|latest|crate::workspace::current(&latest)&&latest["data"]==r["data"]&&latest["updated_ms"]==r["updated_ms"]&&latest["chat_jid"]==r["chat_jid"]&&chat.is_none_or(|j|latest["chat_jid"].as_str()==Some(j)))
+        st.record(k,id).is_ok_and(|latest|crate::workspace::usable(&latest)&&latest["data"]==r["data"]&&latest["updated_ms"]==r["updated_ms"]&&latest["chat_jid"]==r["chat_jid"]&&chat.is_none_or(|j|latest["chat_jid"].as_str()==Some(j)))
     }).collect()
 }
 fn cached_vector(st:&Store,r:&Value)->Option<Vec<f32>>{
@@ -141,21 +135,19 @@ fn retain_best(ranked:&mut Vec<(f32,Value)>,score:f32,row:Value,capacity:usize){
 /// precomputed document vectors, and one shared cached query. No background
 /// embedding work is performed in the response path.
 pub(crate) async fn rank_cached_subset(s:&App,q:&str,rows:Vec<Value>,limit:usize,prefer_local:bool)->Vec<Value>{
-    let mut rows=rows;rows.truncate(2000);
-    let lexical=lexical_rank(q,rows.clone(),limit.saturating_mul(3).min(120));
-    if std::env::var("V12_ENABLE_SEMANTIC").as_deref()!=Ok("1")||crate::free_provider::free_only_for(&s.store).unwrap_or(true){return fuse(&lexical,vec![],limit)}
-    if prefer_local&&std::env::var("V17_SELECTIVE_LEXICAL").as_deref()==Ok("1")&&crate::gemini_decisions::enabled()&&lexical.len()>=limit&&lexical[0]["lexical_score"].as_f64().unwrap_or(0.0)>=2.0{return fuse(&lexical,vec![],limit)}
+        let lexical=lexical_rank(q,rows.clone(),limit.saturating_mul(3).min(120));
+    if !crate::config::ai("V12_ENABLE_SEMANTIC"){return fuse(&lexical,vec![],limit)}
+    if prefer_local&&crate::config::on("V17_SELECTIVE_LEXICAL")&&crate::gemini_decisions::enabled()&&lexical.len()>=limit&&lexical[0]["lexical_score"].as_f64().unwrap_or(0.0)>=2.0{return fuse(&lexical,vec![],limit)}
     // A cold index must not spend an embedding request. Check for a usable
     // vector without retaining the entire index in process memory.
     let st=s.store.clone();
     let scanned=tokio::task::spawn_blocking(move||{
-        let rows=rows.into_iter().take(2000).collect::<Vec<_>>();
+        let rows=rows.into_iter().collect::<Vec<_>>();
         let has_vector=rows.iter().any(|r|cached_vector(&st,r).is_some());
         (rows,has_vector)
     }).await;
     let Ok((rows,true))=scanned else{return fuse(&lexical,vec![],limit)};
-    let (Ok(key),Ok(client))=(crate::credentials::var("GEMINI_API_KEY"),super::provider_http::client())else{return fuse(&lexical,vec![],limit)};
-    let Ok(Ok((query,_)))=tokio::time::timeout(Duration::from_secs(2),query_cached(&s.store,&client,&key,q,"embedding_query")).await else{return fuse(&lexical,vec![],limit)};
+    let Ok(Ok((query,_)))=tokio::time::timeout(Duration::from_secs(2),query_cached(&s.store,q,"embedding_query")).await else{return fuse(&lexical,vec![],limit)};
     let st=s.store.clone();
     let ranked=tokio::task::spawn_blocking(move||{
         let mut ranked=Vec::new();
@@ -172,24 +164,22 @@ pub(crate) async fn rank_cached_subset(s:&App,q:&str,rows:Vec<Value>,limit:usize
 }
 pub async fn retrieve(s:&App,q:&str,chat:Option<&str>,limit:usize,lexical:Vec<Value>)->(Vec<Value>,Value){
     let fallback=|| (current_results(&s.store,fuse(&lexical,Vec::new(),limit),chat),json!({"mode":"lexical","lexical_ranker":"bm25","semantic_verified":false}));
-    if std::env::var("V12_ENABLE_SEMANTIC").as_deref()!=Ok("1")||crate::free_provider::free_only_for(&s.store).unwrap_or(true){return fallback()}
-    let Ok(key)=crate::credentials::var("GEMINI_API_KEY")else{return fallback()};
+    if !crate::config::ai("V12_ENABLE_SEMANTIC"){return fallback()}
     let result=tokio::time::timeout(Duration::from_secs(22),async{
-        let mut candidates=s.store.memory_candidates(chat)?;candidates.truncate(2000);
+        let candidates=s.store.owner_memory_candidates(chat)?;
         if candidates.is_empty(){return Ok::<_,anyhow::Error>((Vec::new(),0usize,None))}
-        let client=super::provider_http::client()?;
-        let (query,cache_hit)=query_cached(&s.store,&client,&key,q,"embedding_query").await?;
+        let (query,cache_hit)=query_cached(&s.store,q,"embedding_query").await?;
         let mut ranked=Vec::new();let mut created=0;
         for r in candidates{
             let k=r["kind"].as_str().context("kind")?;let id=r["record_id"].as_str().context("record id")?;
             let text=r["data"]["text"].as_str().context("memory text")?;if crate::memory_backfill::credential_hint(text){continue}let hash=fingerprint(text);
             let vector=if let Some(v)=s.store.vector(k,id,&hash)?{v}else{
                 if created>=3{continue}
-                let v=embed(&s.store,&client,&key,&text.chars().take(1800).collect::<String>(),false,"embedding_document").await?;
+                let v=embed(&s.store,words(&text.chars().take(1800).collect::<String>()),false,"embedding_document").await?;
                 s.store.save_vector(k,id,&hash,r["updated_ms"].as_i64().unwrap_or(0),&v)?;created+=1;v
             };
             // Source must still be active and unchanged; vectors are never authorization.
-            let latest=s.store.record(k,id).ok().filter(crate::workspace::current);
+            let latest=s.store.record(k,id).ok().filter(crate::workspace::usable);
             if latest.as_ref().is_none_or(|x|x["updated_ms"]!=r["updated_ms"]||x["data"]!=r["data"]){continue}
             let score=similarity(&query,&vector);if score>=0.35{ranked.push((score,r));}
         }
@@ -198,25 +188,24 @@ pub async fn retrieve(s:&App,q:&str,chat:Option<&str>,limit:usize,lexical:Vec<Va
     }).await;
     match result{Ok(Ok((rows,n,Some(hit))))=>(current_results(&s.store,rows,chat),json!({"mode":"hybrid","lexical_ranker":"bm25","fusion":"reciprocal_rank","semantic_verified":true,"matches":n,"bounded_lazy_index":true,"model":MODEL,"query_cache_hit":hit})),Ok(Ok((_rows,_,None)))=>(current_results(&s.store,fuse(&lexical,Vec::new(),limit),chat),json!({"mode":"lexical","semantic_verified":false,"reason":"no_candidates","model":MODEL})),_=>fallback()}
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn compact_cosine(){let mut a=vec![0.0;DIM];a[0]=1.0;let a=normalize(a).unwrap();assert_eq!(pack(&a).len(),3072);assert!((similarity(&a,&unpack(&pack(&a)).unwrap())-1.0).abs()<0.0001);assert!(normalize(vec![0.0;DIM]).is_err());}#[test]fn budget_and_usage(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.provider_reserve("test",1).unwrap();assert_eq!(s.provider_usage().unwrap()["reserved_provider_requests"],1);}}
+#[cfg(test)]mod tests{use super::*;const DIM:usize=768;#[test]fn compact_cosine(){let mut a=vec![0.0;DIM];a[0]=1.0;let a=normalize(a).unwrap();assert_eq!(pack(&a).len(),3072);assert!((similarity(&a,&unpack(&pack(&a)).unwrap())-1.0).abs()<0.0001);assert!(normalize(vec![0.0;DIM]).is_err());assert_eq!(similarity(&a,&vec![1.0;256]),0.0);}#[test]fn requests_stay_private_and_answers_are_checked(){let r=request(&words("Ciao"),true).unwrap();assert_eq!(r["provider"]["zdr"],true);assert_eq!(r["input_type"],"search_query");assert_eq!(r["input"][0]["content"][0]["text"],"Ciao");assert_eq!(vector(&json!({"data":[{"embedding":vec![1.0;256]}]})).unwrap().len(),256);assert!(vector(&json!({"data":[]})).is_err());}#[test]fn budget_and_usage(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.provider_reserve("test",1).unwrap();assert_eq!(s.provider_usage().unwrap()["reserved_provider_requests"],1);}}
 
 #[cfg(test)]mod shared_query_cache_tests{use super::*;
 #[tokio::test]async fn cache_hit_does_not_spend_provider_budget(){
     let store=Store::open(std::path::Path::new(":memory:")).unwrap();
     let q="wa-copilot-cache-test-fixture";let cache_key=fingerprint(&format!("{MODEL}\0{q}"));
-    let mut v=vec![0.0;DIM];v[0]=1.0;
+    let mut v=vec![0.0;768];v[0]=1.0;
     {let mut c=QUERY_CACHE.lock().await;c.push_back((cache_key,std::time::Instant::now(),v.clone()));}
-    let client=reqwest::Client::new();
-    let (a,hit)=query_cached(&store,&client,"not-a-real-key",q,"sticker_query").await.unwrap();
+    let (a,hit)=query_cached(&store,q,"sticker_query").await.unwrap();
     assert!(hit);assert_eq!(a,v);assert_eq!(store.provider_usage().unwrap()["reserved_provider_requests"],0);
 }}
 
 #[cfg(test)]mod v13_hybrid_tests{use super::*;
 fn row(id:&str,text:&str,chat:&str)->Value{json!({"kind":"memory","record_id":id,"chat_jid":chat,"data":{"text":text,"confirmed_by_user":true,"status":"active"},"updated_ms":1})}
-#[test]fn bm25_multiple_words_and_gemini_fusion(){
+#[test]fn bm25_multiple_words_and_semantic_fusion(){
  let a=row("a","pranzo domani a Venezia","1@s.whatsapp.net");let b=row("b","riunione università Venezia","1@s.whatsapp.net");let c=row("c","domani piove","1@s.whatsapp.net");
  let l=lexical_rank("pranzo Venezia",vec![a.clone(),b,c.clone()],8);assert_eq!(l[0]["record_id"],"a");
- let out=fuse(&l,vec![(0.9,c),(0.7,a)],3);assert_eq!(out[0]["record_id"],"a");assert_eq!(MODEL,"gemini-embedding-2");
+ let out=fuse(&l,vec![(0.9,c),(0.7,a)],3);assert_eq!(out[0]["record_id"],"a");
 }
 #[test]fn exact_duplicate_only_no_cross_scope_merge(){
  let a=row("a","test","1@s.whatsapp.net");let b=row("b","test","1@s.whatsapp.net");let c=row("c","test","2@s.whatsapp.net");
@@ -228,22 +217,21 @@ fn row(id:&str,text:&str,chat:&str)->Value{json!({"kind":"memory","record_id":id
 /// The existing semantic opt-in and provider budget remain authoritative.
 async fn index_cycle(s:&App)->Result<crate::guardian::Outcome>{
     use crate::guardian::Outcome;
-    if !s.guardian.maintenance_allowed()||std::env::var("V12_ENABLE_SEMANTIC").as_deref()!=Ok("1")||s.store.pause()?||crate::free_provider::free_only_for(&s.store)?{return Ok(Outcome::Skipped)}
-    let rows=s.store.memory_candidates(None)?;
-    if rows.is_empty(){return Ok(Outcome::Skipped)}
-    let mut made=0;
-    for r in rows.into_iter().take(2000){
-        if made>=2{break}
+    if !s.guardian.maintenance_allowed()||!crate::config::ai("V12_ENABLE_SEMANTIC")||s.store.pause()?{return Ok(Outcome::Skipped)}
+    // One sticker that cannot be read must not stop the memories.
+    let mut made=crate::stickers::refresh(s,1).await.unwrap_or(0);
+    let rows=s.store.owner_memory_candidates(None)?;
+    if rows.is_empty(){return Ok(if made>0{Outcome::Healthy}else{Outcome::Skipped})}
+    for r in rows{
+        if made>=12{break}
         if s.store.pause()?{return Ok(Outcome::Skipped)}
         let(Some(k),Some(id),Some(text))=(r["kind"].as_str(),r["record_id"].as_str(),r["data"]["text"].as_str())else{continue};
         if crate::memory_backfill::credential_hint(text){continue}
         let hash=fingerprint(text);
         if s.store.vector(k,id,&hash)?.is_some(){continue}
         let latest=s.store.record(k,id)?;
-        if !crate::workspace::current(&latest)||latest["updated_ms"]!=r["updated_ms"]||latest["data"]!=r["data"]{continue}
-        let key=crate::credentials::var("GEMINI_API_KEY").context("embedding provider not configured")?;
-        let client=super::provider_http::client()?;
-        let v=embed(&s.store,&client,&key,&text.chars().take(1800).collect::<String>(),false,"embedding_index").await?;
+        if !crate::workspace::usable(&latest)||latest["updated_ms"]!=r["updated_ms"]||latest["data"]!=r["data"]{continue}
+        let v=embed(&s.store,words(&text.chars().take(1800).collect::<String>()),false,"embedding_index").await?;
         s.store.save_vector(k,id,&hash,r["updated_ms"].as_i64().unwrap_or(0),&v)?;
         made+=1;
     }
@@ -286,7 +274,7 @@ pub async fn index_worker(s:std::sync::Arc<App>){
         }
         assert!(st.vector("memory",id,&hash).unwrap().is_none());
         assert_eq!(st.record("memory",id).unwrap()["data"]["text"],"fixture fact");
-        let mut v=vec![0.0;DIM];v[0]=1.0;
+        let mut v=vec![0.0;768];v[0]=1.0;
         st.save_vector("memory",id,&hash,r["updated_ms"].as_i64().unwrap(),&v).unwrap();
         assert!(st.vector("memory",id,&hash).unwrap().is_some());
     }
@@ -300,9 +288,8 @@ pub async fn index_worker(s:std::sync::Arc<App>){
  use super::*;
  #[tokio::test]async fn blocked_credential_does_not_consume_quota(){
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();
-  let client=reqwest::Client::new();
-  assert_eq!(embed(&st,&client,"fixture","password fixture",true,"embedding_query").await.unwrap_err().to_string(),"credential_like_embedding_input");
-  assert!(query_cached(&st,&client,"fixture","password fixture","embedding_query").await.is_err());
+  assert_eq!(embed(&st,words("password fixture"),true,"embedding_query").await.unwrap_err().to_string(),"credential_like_embedding_input");
+  assert!(query_cached(&st,"password fixture","embedding_query").await.is_err());
   assert_eq!(st.provider_usage().unwrap()["reserved_provider_requests"],0);
  }
 }

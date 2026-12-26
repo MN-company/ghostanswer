@@ -1,6 +1,6 @@
 //! Bounded streaming history materialization. No historical event can trigger autopilot.
 use crate::store::{Store,Message};
-use anyhow::{Result,ensure,Context};
+use anyhow::{Result,ensure};
 use diesel::{RunQueryDsl,sql_query,QueryableByName};
 use diesel::sql_types::{Text,BigInt};
 use serde_json::{Value,json};

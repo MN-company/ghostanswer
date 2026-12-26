@@ -7,7 +7,7 @@ use sha2::{Sha256,Digest};
 use std::{path::{Path,PathBuf},fs::{self,OpenOptions},io::Write,os::unix::fs::{OpenOptionsExt,PermissionsExt},time::Duration};
 
 const MAGIC:&[u8]=b"WACOPILOT-ENC1";
-const MAX:usize=64*1024*1024;
+const MAX:usize=128*1024*1024;
 const FILES:[&str;2]=["copilot-rust.db","whatsapp-rust.db"];
 const SLOTS:[&str;2]=["v12/snapshot-a.enc","v12/snapshot-b.enc"];
 
@@ -92,7 +92,7 @@ fn restore_archive(b:&[u8],dest:&Path)->Result<Value>{
     let result=(||->Result<Value>{
         for (i,n) in FILES.iter().enumerate(){let p=dest.join(n);write_private(&p,files[i])?;backup::verify(&p)?;}
         let drill=dest.join("schema-drill.db");fs::copy(dest.join(FILES[0]),&drill)?;
-        let restored=crate::store::Store::open(&drill)?;let (messages,chats)=restored.counts()?;let _=restored.v18_cost_status()?;let _=restored.v18_price_status()?;let _=crate::command_engine::extension_status(&restored)?;let _=crate::coordination::list(&restored)?;drop(restored);backup::verify(&drill)?;
+        let restored=crate::store::Store::open(&drill)?;let (messages,chats)=restored.counts()?;let _=restored.v18_cost_status()?;let _=restored.v18_price_status()?;drop(restored);backup::verify(&drill)?;
         for suffix in ["","-wal","-shm"]{let _=fs::remove_file(dest.join(format!("schema-drill.db{suffix}")));}
         Ok(json!({"snapshot":meta["snapshot"],"created_at":meta["created_at"],"restored_messages":messages,"restored_chats":chats,"application_restore_tested":true,"session_database_integrity_verified":true,"session_connected":false}))
     })();

@@ -47,7 +47,6 @@ pub fn save(st:&Store,a:&Value)->Result<Value>{
     };
     st.dash_save("global_mode",&v)?;status(st)
 }
-pub fn permits(st:&Store,kind:&str)->bool{status(st).is_ok_and(|v|v[kind]==true)}
 #[cfg(test)]mod tests{use super::*;#[test]fn modes_only_restrict(){for mode in ["studio","meeting","night","manual","vacation"]{let v=effective(&json!({"mode":mode,"until":100}),10);assert_eq!(v["messages"],mode=="vacation");assert_eq!(v["calls"],matches!(mode,"studio"|"meeting"|"vacation"));assert_eq!(effective(&json!({"mode":mode,"until":100}),100)["mode"],"normal");}assert_eq!(effective(&Value::Null,0)["messages"],true);}}
 
 #[cfg(test)]mod custom_tests{use super::*;#[test]fn selected_mode_restricts_exact_chat(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();save_profile(&st,&json!({"mode":"studio","messages":"selected","calls":"none","message_jids":["111@lid"],"call_jids":[],"confirmed_by_user":true})).unwrap();save(&st,&json!({"mode":"studio","minutes":30})).unwrap();assert!(permits_chat(&st,"messages","111@lid"));assert!(!permits_chat(&st,"messages","222@lid"));assert!(!permits_chat(&st,"calls","111@lid"));}}

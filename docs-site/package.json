@@ -1,7 +1,6 @@
 {
-  "name": "whatsapp-copilot-docs",
+  "name": "bea-site",
   "private": true,
-  "version": "18.0.0-alpha.1",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",

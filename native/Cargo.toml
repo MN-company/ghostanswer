@@ -1,34 +1,16 @@
 [package]
 name = "wacopilot-native"
-version = "18.0.0-alpha.1"
+version = "20.0.1-alpha.1"
 edition = "2024"
 rust-version = "1.95"
 publish = false
 
-[features]
-default = []
-heap-profile = ["dep:dhat"]
-allocator-mimalloc = ["dep:mimalloc"]
-allocator-jemalloc = ["dep:tikv-jemallocator"]
-tokio-console = ["dep:console-subscriber", "tokio/tracing"]
-cache-experiment = ["dep:moka"]
-otel-metrics = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
-
 [dependencies]
 webauthn-rs = "=0.5.5"
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "f326af669b36263a23ecbf682ab64580098b1faa", features = ["voip-mlow", "voip-libopus", "voip-relay-native"] }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "f326af669b36263a23ecbf682ab64580098b1faa", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-native", "ureq-client", "voip-mlow", "voip-libopus", "voip-relay-native"] }
 anyhow = "1"
 axum = "0.8"
-utoipa = "5"
 tower = { version = "0.5", features = ["limit", "load-shed"] }
-dhat = { version = "0.3", optional = true }
-mimalloc = { version = "0.1", optional = true, default-features = false }
-tikv-jemallocator = { version = "0.7", optional = true }
-console-subscriber = { version = "0.5", optional = true }
-moka = { version = "0.12", optional = true, features = ["sync"], default-features = false }
-opentelemetry = { version = "0.32", optional = true, default-features = false, features = ["metrics"] }
-opentelemetry_sdk = { version = "0.32.1", optional = true, default-features = false, features = ["metrics"] }
-opentelemetry-otlp = { version = "0.32", optional = true, default-features = false, features = ["metrics", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,7 +23,6 @@ chrono-tz = "0.10"
 rrule = "=0.14.0"
 sha2 = "0.10"
 ring = "0.17"
-p256 = { version = "=0.14.0", features = ["ecdsa"] }
 lopdf = { version = "=0.44.0", default-features = false }
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
@@ -50,15 +31,16 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 subtle = "2.6"
 base64 = "0.22.1"
 futures-util = { version = "0.3", features = ["sink"] }
-tempfile = "3"
 tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
+tempfile = "3"
 webauthn-authenticator-rs = { version = "=0.5.5", default-features = false, features = ["softpasskey"] }
 
 [profile.release]
 lto = "thin"
 codegen-units = 4
 strip = "symbols"
-panic = "abort"
+# Guardian catches panics in repeatable local tasks.
+panic = "unwind"

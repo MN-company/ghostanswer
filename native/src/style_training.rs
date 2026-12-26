@@ -3,7 +3,7 @@ use crate::store::Store;
 use anyhow::{Result,ensure,Context};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt,Integer}};
 use serde_json::{Value,json};
-use std::{collections::{BTreeMap,HashSet},sync::{Arc,Mutex},time::Duration};
+use std::{collections::HashSet,sync::{Arc,Mutex}};
 
 const KEY:&str="historical_style_v1";
 const ENABLED:&str="historical_style_enabled";
@@ -51,7 +51,6 @@ impl Stats{
 }
 #[derive(QueryableByName)]struct CorpusRow{
     #[diesel(sql_type=BigInt)] rid:i64,
-    #[diesel(sql_type=Text)] chat:String,
     #[diesel(sql_type=Text)] content:String,
 }
 fn enabled(st:&Store)->Result<bool>{Ok(st.dash_setting(ENABLED)?!=json!(false))}
@@ -146,24 +145,29 @@ pub fn profile(st:&Store,chat:Option<&str>)->Result<Value>{
     #[diesel(sql_type=Integer)] previous_own:i32,
 }
 fn words(t:&str)->HashSet<String>{t.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>=3&&!matches!(*w,"che"|"per"|"come"|"sono"|"della"|"delle"|"quello"|"questa"|"questo"|"anche"|"allora"|"cosa"|"quando"|"the"|"and"|"you")).map(str::to_owned).collect()}
-pub fn examples(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Value>>{
+pub fn examples(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Value>>{pairs(st,chat,ctx,3,false)}
+/// Real answers of the owner to this person: those on similar messages first, then the latest.
+pub fn reply_pairs(st:&Store,chat:&str,ctx:&Value,limit:usize)->Result<Vec<Value>>{pairs(st,chat,ctx,limit,true)}
+fn pairs(st:&Store,chat:&str,ctx:&Value,limit:usize,any:bool)->Result<Vec<Value>>{
     if !enabled(st)?||ctx["chat_jid"].as_str()!=Some(chat)||!crate::autopilot::private_chat(chat){return Ok(vec![])}
     let latest=ctx["messages"][0]["content"].as_str().unwrap_or("");
-    let q=words(latest);if q.is_empty(){return Ok(vec![])}
+    let q=words(latest);if q.is_empty()&&!any{return Ok(vec![])}
+    // Never look past the message being answered: a replay must not see the real answer.
+    let before=ctx["messages"][0]["timestamp_ms"].as_i64().or_else(||ctx["messages"][0]["timestamp_ms"].as_str()?.parse::<i64>().ok()).map(|t|if t<100_000_000_000{t*1000}else{t}).filter(|t|*t>0).unwrap_or(i64::MAX);
     let existing=ctx["messages"].as_array().into_iter().flatten().filter_map(|r|r["id"].as_str()).collect::<HashSet<_>>();
     let rows={
         let mut db=st.read()?;
-        sql_query("WITH recent AS (SELECT m.id,CASE WHEN length(CAST(m.text AS BLOB))<=400 THEN m.text ELSE '' END AS text,m.own,m.rowid AS rid,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ts,COALESCE(x.media_type,'') AS media FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.rowid DESC LIMIT 2000), paired AS (SELECT *,LAG(text,1,'') OVER(ORDER BY ts,rid) AS previous,LAG(own,1,1) OVER(ORDER BY ts,rid) AS previous_own FROM recent) SELECT id,text AS content,previous,previous_own FROM paired p WHERE own=1 AND media='' AND previous_own=0 AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=p.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=? AND a.remote=p.id AND a.remote<>'') ORDER BY ts DESC,rid DESC LIMIT 500")
-        .bind::<Text,_>(chat).bind::<Text,_>(chat).load::<PairRow>(&mut *db)?
+        sql_query("WITH recent AS (SELECT m.id,CASE WHEN length(CAST(m.text AS BLOB))<=400 THEN m.text ELSE '' END AS text,m.own,m.rowid AS rid,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ts,COALESCE(x.media_type,'') AS media FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)<? ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.rowid DESC LIMIT 2000), paired AS (SELECT *,LAG(text,1,'') OVER(ORDER BY ts,rid) AS previous,LAG(own,1,1) OVER(ORDER BY ts,rid) AS previous_own FROM recent) SELECT id,text AS content,previous,previous_own FROM paired p WHERE own=1 AND media='' AND previous_own=0 AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=p.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=? AND a.remote=p.id AND a.remote<>'') ORDER BY ts DESC,rid DESC LIMIT 500")
+        .bind::<Text,_>(chat).bind::<BigInt,_>(before).bind::<Text,_>(chat).load::<PairRow>(&mut *db)?
     };
     let mut ranked=rows.into_iter().filter_map(|r|{
         if r.previous_own!=0||existing.contains(r.id.as_str())||!safe_sample(&r.content)||!safe_sample(&r.previous)||r.content.len()>400||r.previous.len()>400{return None}
-        let n=words(&r.previous).intersection(&q).count();if n==0{return None}
+        let n=words(&r.previous).intersection(&q).count();if n==0&&!any{return None}
         Some((n,r))
     }).collect::<Vec<_>>();
     ranked.sort_by_key(|(score,_)|std::cmp::Reverse(*score));
     let mut distinct=HashSet::new();
-    Ok(ranked.into_iter().filter(|(_,r)|distinct.insert(r.content.to_lowercase())).take(3).map(|(_,r)|json!({"past_contact_message":r.previous,"past_manual_reply":r.content,"source":"same_chat_historical_style_example","not_current_facts":true})).collect())
+    Ok(ranked.into_iter().filter(|(_,r)|distinct.insert(r.content.to_lowercase())).take(limit).map(|(_,r)|json!({"past_contact_message":r.previous,"past_manual_reply":r.content,"source":"same_chat_historical_style_example","not_current_facts":true})).collect())
 }
 pub async fn run(s:Arc<crate::App>){
     use crate::guardian::Outcome;

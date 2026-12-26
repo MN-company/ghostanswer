@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Install and run your own Bea.
+
+  ./bea install          first installation: keys, containers, first-login link
+  ./bea update           newest version, same data
+  ./bea status           is it running, and where
+  ./bea link             a new first-login link (one hour)
+  ./bea reset-password   a link to choose a new password (one hour, one use)
+  ./bea sending on|off   let Bea send messages, or stop it
+  ./bea logs             follow the log
+  ./bea code reset|setup only print a code, for a server not managed by this command
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parent
+ENV = ROOT / "deploy/selfhost/.env"
+COMPOSE = ROOT / "deploy/selfhost/compose.yaml"
+REGISTRY = "ghcr.io/mn-company/whatsapp-copilot"
+LOCAL_IMAGE = "bea:local"
+SETUP, RESET = "WACOPILOT_OWNER_SETUP_SHA256", "WACOPILOT_OWNER_RECOVERY_SHA256"
+
+
+def domain_valid(domain):
+    return domain == "localhost" or len(domain) <= 253 and "." in domain and all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+        for label in domain.split(".")
+    )
+
+
+def grant(now=None):
+    """A one-hour code for the owner, and the only thing the server keeps of it."""
+    code = secrets.token_urlsafe(32)
+    expires = int(time.time() if now is None else now) + 3600
+    return code, f"{hashlib.sha256(code.encode()).hexdigest()}:{expires}"
+
+
+def configuration(domain):
+    if not domain_valid(domain):
+        raise ValueError("Use a hostname such as bea.example.com, without https:// or a path")
+    return {
+        "BEA_DOMAIN": domain,
+        "DASHBOARD_ORIGIN": "https://" + domain,
+        "V12_GOOGLE_OAUTH_REDIRECT_URI": f"https://{domain}/oauth/google/callback",
+        "V12_OPERATOR_TOKEN": secrets.token_urlsafe(48),
+        "COPILOT_MCP_TOKEN": secrets.token_urlsafe(48),
+        "V12_STATE_DIR": "/data/v12",
+        "V12_REMOTE_INGRESS": "1",
+        "V12_PORT": "8092",
+        "V12_ENABLE_WRITES": "0",
+        "V12_ENABLE_AUTOPILOT": "0",
+        "V12_AUTO_ANSWER": "0",
+        "V17_MEMORY_RETROSPECTIVE_PROVIDER": "0",
+        "V18_VAULT_KEY": secrets.token_hex(32),
+        "V12_BACKUP_KEY": secrets.token_hex(32),
+        "WACOPILOT_PASSKEYS": "1",
+    }
+
+
+def read(path=None):
+    path = path or ENV
+    if not path.is_file():
+        raise SystemExit("Bea is not installed here yet. Run ./bea install")
+    lines = path.read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+
+
+def write(values, path=None):
+    """Owner-only file, replaced in one step: a crash never leaves half of it."""
+    path = path or ENV
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".env-")
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.writelines(f"{key}={value}\n" for key, value in values.items())
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def published_image():
+    """The image built from exactly these sources. None in a development checkout."""
+    marker = ROOT / "SOURCE-REVISION"
+    revision = marker.read_text().strip() if marker.is_file() else ""
+    return f"{REGISTRY}:{revision}" if re.fullmatch(r"[0-9a-f]{40}", revision) else None
+
+
+def compose(*args, **options):
+    command = ["docker", "compose", "--env-file", str(ENV), "-f", str(COMPOSE), *args]
+    return subprocess.run(command, cwd=ROOT, check=True, **options)
+
+
+def prepare(values):
+    """Download the ready-made image, or compile when there is none for this version."""
+    image = published_image()
+    if image and subprocess.run(["docker", "pull", image]).returncode == 0:
+        write(dict(values, BEA_IMAGE=image))
+        return
+    print("No ready-made image for this version: compiling it here. It can take more than half an hour.")
+    write(dict(values, BEA_IMAGE=LOCAL_IMAGE))
+    compose("build", "bea")
+
+
+def answers(domain, tries=1):
+    """What Bea says of itself through the public address. None when it does not answer."""
+    context = ssl.create_default_context()
+    if domain == "localhost":
+        # Caddy signs localhost with its own authority, unknown to Python.
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(2)
+        try:
+            with opener.open(f"https://{domain}/api/operator", timeout=5) as reply:
+                return json.loads(reply.read(65536))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def start(values):
+    compose("up", "-d", "--no-build", "--remove-orphans")
+    if answers(values["BEA_DOMAIN"], tries=60) is None:
+        print(f"The containers are up but https://{values['BEA_DOMAIN']} does not answer yet.")
+        if values["BEA_DOMAIN"] != "localhost":
+            print("Check that the name points to this machine and that ports 80 and 443 are open.")
+        print("See ./bea logs")
+        raise SystemExit(1)
+
+
+def issue(name, fragment):
+    """Save a fresh code, restart Bea and print the private link."""
+    code, digest = grant()
+    write(dict(read(), **{name: digest}))
+    values = read()
+    start(values)
+    print(f"\nOpen this link within one hour and keep it private:\n  https://{values['BEA_DOMAIN']}/#{fragment}={code}\n")
+    if values["BEA_DOMAIN"] == "localhost":
+        print("The browser warns about the certificate, because it was made on this computer: go on.\n")
+
+
+def install(args):
+    if ENV.exists():
+        raise SystemExit("Bea is already installed here. Use ./bea update, ./bea link or ./bea status.")
+    domain = args.domain
+    if domain is None:
+        domain = input("Hostname that points to this machine (Enter = only on this computer): ")
+    domain = domain.strip().lower() or "localhost"
+    try:
+        values = configuration(domain)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    try:
+        subprocess.run(["docker", "compose", "version"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        raise SystemExit("Install and start Docker with Compose v2 first: https://docs.docker.com/get-docker/")
+    write(values)
+    resume(args)
+
+
+def resume(args):
+    prepare(read())
+    issue(SETUP, "setup")
+    print("Choose a password, then scan the QR code with WhatsApp, Linked devices.")
+    print("Bea reads and prepares, but sends nothing until you run ./bea sending on")
+
+
+def update(args):
+    saved = read()
+    # Settings that older installations do not have yet; saved ones always win.
+    values = {**configuration(saved["BEA_DOMAIN"]), **saved}
+    if (ROOT / ".git").exists():
+        subprocess.run(["git", "pull", "--ff-only"], cwd=ROOT, check=True)
+    prepare(values)
+    start(read())
+    print("Updated.")
+
+
+def status(args):
+    values = read()
+    compose("ps")
+    domain = values["BEA_DOMAIN"]
+    state = answers(domain)
+    sending = values.get("V12_ENABLE_WRITES") == "1"
+    print(f"\nDashboard  https://{domain}  {'answers' if state is not None else 'DOES NOT ANSWER'}")
+    if state is not None and state.get("password_configured") is False:
+        print("First login still to do: ./bea link")
+    print(f"MCP        https://{domain}/mcp  (token: COPILOT_MCP_TOKEN in {ENV.relative_to(ROOT)})")
+    print(f"Sending    {'on' if sending else 'off'}")
+    if state is None:
+        raise SystemExit(1)
+
+
+def sending(args):
+    value = "1" if args.state == "on" else "0"
+    write(dict(read(), V12_ENABLE_WRITES=value, V12_ENABLE_AUTOPILOT=value))
+    start(read())
+    print("Bea can send, only in the chats you allow in the dashboard." if value == "1" else "Bea sends nothing.")
+
+
+def code(args):
+    secret, digest = grant()
+    print(f"On the server set {RESET if args.kind == 'reset' else SETUP}={digest} and restart it.")
+    print(f"Then open, within one hour: https://YOUR-DASHBOARD/#{args.kind}={secret}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    actions = parser.add_subparsers(dest="action", required=True, metavar="command")
+    command = actions.add_parser("install")
+    command.add_argument("--domain")
+    command.set_defaults(run=install)
+    for name, run in (("update", update), ("status", status),
+                      ("link", resume), ("reset-password", lambda a: issue(RESET, "reset")),
+                      ("logs", lambda a: compose("logs", "-f", "--tail", "100"))):
+        actions.add_parser(name).set_defaults(run=run)
+    command = actions.add_parser("sending")
+    command.add_argument("state", choices=("on", "off"))
+    command.set_defaults(run=sending)
+    command = actions.add_parser("code")
+    command.add_argument("kind", choices=("reset", "setup"))
+    command.set_defaults(run=code)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"This step failed: {' '.join(map(str, error.cmd[:4]))}. Your configuration is kept; run ./bea link to resume.")
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+
+
+if __name__ == "__main__":
+    main()

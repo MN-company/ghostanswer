@@ -8,25 +8,23 @@ const node = (tag, text, cls) => {
   return el;
 };
 const fmt = stamp => stamp ? new Date(stamp * 1000).toLocaleString("it-IT", {timeZone:"Europe/Rome", dateStyle:"short", timeStyle:"short"}) : "—";
-const labels = {sent:"Inviato",queued:"In coda",analyzing:"In elaborazione",dispatching:"Invio in corso",unknown_no_retry:"Invio da verificare",exception:"Errore",expired:"Scaduto",superseded:"Superato da un messaggio successivo",covered:"Gestito nella stessa risposta",handled_outgoing:"Già risposto",media_failed:"Media non elaborato",media_ready:"Media analizzato",cancelled_policy_changed:"Interrotto da impostazioni",stale:"Contesto cambiato",no_reply:"Nessuna risposta necessaria",needs_owner:"Risposta non automatizzata",blocked:"Fuori dalle autorizzazioni"};
+const labels = {sent:"Inviato",queued:"In coda",analyzing:"In elaborazione",dispatching:"Invio in corso",unknown_no_retry:"Non so se è partito",exception:"Errore",expired:"Scaduto",superseded:"Superato da un messaggio successivo",covered:"Gestito nella stessa risposta",handled_outgoing:"Già risposto",media_failed:"Media non elaborato",media_ready:"Media analizzato",cancelled_policy_changed:"Interrotto da impostazioni",stale:"Contesto cambiato",no_reply:"Nessuna risposta necessaria",needs_owner:"Aspetta te",blocked:"Fuori dalle autorizzazioni",blocked_before_dispatch:"Fermato prima dell’invio",failed:"Non riuscito",failed_no_retry:"Non riuscito"};
 const label = value => labels[value] || value || "—";
-function decisionReason(r){return ({owner_active:"Stai rispondendo tu: Bea in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Autenticazione Gemini non valida",provider_rate_limit:"Limite richieste Gemini",provider_configuration:"Configurazione o modello Gemini non valido",provider_unavailable:"Gemini temporaneamente indisponibile",provider_timeout:"Gemini non ha risposto in tempo",provider_transport:"Errore connessione Gemini",provider_output_limit:"Risposta Gemini troncata",provider_empty_output:"Risposta Gemini vuota",provider_invalid_json:"Formato Gemini non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza Gemini",provider_incomplete:"Risposta Gemini incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP Gemini",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda"})[r]||r||""}
+function decisionReason(r){return ({owner_active:"Stai rispondendo tu: Bea in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Chiave del modello AI non valida",provider_rate_limit:"Limite richieste del modello AI",provider_configuration:"Configurazione o modello AI non valido",provider_unavailable:"Modello AI temporaneamente indisponibile",provider_timeout:"Il modello AI non ha risposto in tempo",provider_transport:"Errore di connessione al modello AI",provider_output_limit:"Risposta del modello AI troncata",provider_empty_output:"Risposta del modello AI vuota",provider_invalid_json:"Formato del modello AI non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza del modello AI",provider_incomplete:"Risposta del modello AI incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP del modello AI",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda",dispatch_not_verified:"WhatsApp non ha confermato",outgoing_message:"Risposta già inviata dalla chat",newer_incoming:"Arrivato un nuovo messaggio",context_changed:"La conversazione è cambiata",deadline:"Tempo massimo superato",worker_restart:"Servizio riavviato",worker_shutdown:"Servizio in riavvio",bridge_offline:"Recuperato dopo una disconnessione",bridge_ack_reconciled:"Invio confermato dal bridge"})[r]||r||""}
 let authenticated = false;
 function oldAccess(){try{return sessionStorage.getItem("copilot_access")||""}catch{return ""}}
 function forgetOldAccess(){try{sessionStorage.removeItem("copilot_access")}catch{}}
-let selected, state, generation = 0, currentTab="activity", refreshing=false, renderingIssues=false;
-let policySnapshot=null;
+let selected, state, generation = 0, refreshing=false;
 function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
 function clearSession() {
-  generation++;authenticated=false;resetV18Release();resetV18Projects();resetV18Extensions();resetKnowledge();resetV18Contact();resetV18Costs();resetV18Connections();resetV18Benchmark();resetV18Initiatives();favorites=[];modeDirty=false;
-  stopEvents();resetApiKeys();editingProposal=null;resetVoice();resetWorkEditor();resetBeaTest();$("bea-test-panel").hidden=true;organizerDirty=false;
-  for(const id of ["today-activity","today-review","today-inbox","today-work","today-decisions","today-proposals","today-favorites","today-call-list","today-integrations","today-real-replies","profile-message-list","profile-call-list"])$(id).replaceChildren();
-  document.documentElement.classList.remove("privacy-shield-active"); $("lock-app").hidden=true; selected = state = null; policySnapshot=null;$("policy-fields").disabled=true;forgetOldAccess();
-  $("access").value = "";$("login-password").value="";$("current-password").value="";$("new-password").value="";$("confirm-password").value="";$("passkey-current-password").value="";for(const id of ["recovery-code","recovery-password","recovery-confirm"])$(id).value="";clearRecoveryKey();$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");$("nav-search").hidden=true;$("chat-workspace").classList.remove("chat-open");refreshLoginMode().catch(()=>{});
-  for (const id of ["contacts","results","issues","events","history-results","metrics","system-metrics","native-notice-list"]) $(id).replaceChildren();
-  for (const id of ["name","scope","memory","source","example","history-query","before","policy-stop-phrases"]) $(id).value="";
-  $("connection").hidden=true; $("empty-chat").hidden=false; $("issues-panel").hidden=true; $("show-issues").setAttribute("aria-expanded","false");
-  $("app").hidden = $("details").hidden = $("logout").hidden = true; $("login").hidden = false;
+  generation++;authenticated=false;resetKnowledge();resetPerson();levelFilter="";resetV18Costs();resetV18Connections();favorites=[];modeDirty=false;
+  stopEvents();editingProposal=null;resetVoice();resetWorkEditor();organizerDirty=false;
+  for(const id of ["today-waiting","today-review","today-work","open-loop-list","today-decisions","today-proposals","today-call-list","today-integrations","today-real-replies","profile-message-list","profile-call-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list"])$(id).replaceChildren();
+  for(const id of ["name","history-query","before"])$(id).value="";
+  document.documentElement.classList.remove("privacy-shield-active");selected=state=null;forgetOldAccess();
+  $("access").value = "";$("login-password").value="";$("current-password").value="";$("new-password").value="";$("confirm-password").value="";$("passkey-current-password").value="";for(const id of ["recovery-code","recovery-password","recovery-confirm"])$(id).value="";clearRecoveryKey();$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");refreshLoginMode().catch(()=>{});
+  $("chat-workspace").classList.remove("chat-open");$("empty-chat").hidden=false;$("issues-panel").hidden=true;
+  $("app").hidden=$("details").hidden=$("logout").hidden=$("lock-app").hidden=$("nav-search").hidden=$("connection").hidden=true;$("login").hidden=false;
 }
 async function call(action, extra = {}, timeout = 30000, access = "") {
   const version = generation;
@@ -62,38 +60,54 @@ function metric(title,value,level) {
   const item = node("div",null,"metric"); item.append(node("small",title),node("strong",value,level)); return item;
 }
 function contactMatchLabel(c){const labels={confirmed_alias:"Soprannome confermato",exact_name:"Nome esatto",exact_id:"Identità esatta",nickname_expansion:"Diminutivo compatibile",name_token:"Nome compatibile",name_prefix:"Nome parziale",substring:"Corrispondenza testuale"};const e=c.relationship_evidence||{};return [labels[c.match_reason]||"Corrispondenza",e.last_interaction_ms?"Ultima interazione "+fmt(e.last_interaction_ms/1000):"Nessuna interazione osservata",e.messages_30d?e.messages_30d+" messaggi negli ultimi 30 giorni":""].filter(Boolean).join(" · ")}
+const LEVELS={
+  osserva:["Osserva","Legge e impara. Rispondi tu."],
+  propone:["Propone","Prepara la risposta. Parte solo se dici di sì."],
+  risponde:["Risponde","Scrive come te. Se non è sicura chiede a te."]
+};
+const TROUBLE=["unknown_no_retry","exception","blocked","blocked_before_dispatch","failed","failed_no_retry","media_failed","expired","needs_owner"];
+const isFavorite=jid=>favorites.some(f=>f.jid===jid);
+function ownerIsWriting(c){return c.level==="risponde"&&Number(c.owner_active_until||0)>Date.now()/1000}
+function chatStatus(c){
+  if(state?.paused&&c.level!=="osserva")return "Bea è in pausa ovunque";
+  if(ownerIsWriting(c))return "Stai rispondendo tu, Bea aspetta";
+  return (LEVELS[c.level]||LEVELS.osserva)[0];
+}
 function contactButton(c) {
   const b=node("button",null,"contact");b.type="button";
   if(selected?.jid===c.jid) {b.classList.add("selected");b.setAttribute("aria-current","true");}
   const name=c.name||"Contatto", avatar=node("span",name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"C","avatar");
   avatar.setAttribute("aria-hidden","true");
-  const ownerActive=c.mode==="automatic"&&!c.paused&&Number(c.owner_active_until||0)>Date.now()/1000;
-  const active=c.mode==="automatic"&&!c.paused&&!state?.paused&&!ownerActive;
-  const trouble=["unknown_no_retry","exception","media_failed","expired","needs_owner","blocked"].includes(c.latest?.state);
-  const info=node("div");info.append(node("strong",name),node("small",c.match_reason?contactMatchLabel(c):ownerActive?"Stai rispondendo tu · Bea in attesa":trouble?label(c.latest.state):active?"Bea risponde":c.mode==="draft"?"Bea prepara bozze":c.paused?"In pausa":"Solo tu"));
+  const trouble=TROUBLE.includes(c.latest?.state),active=c.level==="risponde"&&!state?.paused&&!ownerIsWriting(c);
+  const info=node("div");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):chatStatus(c)));
   b.append(avatar,info,node("span",null,"dot "+(trouble?"warn":active?"good":"")));
   b.onclick=()=>manage(b,()=>choose(c));return b;
 }
+let levelFilter="";
+function renderFilter(){
+  $("level-filter").replaceChildren(...[["","Tutte"],...Object.entries(LEVELS).map(([k,v])=>[k,v[0]])].map(([key,text])=>{
+    const b=node("button",text,"tab"+(key===levelFilter?" active":""));b.type="button";b.setAttribute("aria-pressed",String(key===levelFilter));
+    b.onclick=()=>{levelFilter=key;renderContacts()};return b;
+  }));
+}
+function renderContacts(){
+  renderFilter();
+  const recent=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
+  const list=(state?.contacts||[]).filter(c=>!levelFilter||c.level===levelFilter).sort((a,b)=>isFavorite(b.jid)-isFavorite(a.jid)||recent(b)-recent(a));
+  $("contacts").replaceChildren(...list.map(contactButton));
+  if(!list.length)$("contacts").append(node("p",levelFilter?"Nessuna chat a questo livello.":"Le chat compaiono qui appena arrivano i primi messaggi.","muted"));
+}
 function showStatus(d) {
   state=d;
-  if(selected){const latest=d.contacts.find(c=>c.jid===selected.jid);if(latest){Object.assign(selected,latest);showChatState();}}
-  $("app").hidden=$("logout").hidden=$("connection").hidden=$("nav-search").hidden=false;$("login").hidden=true;
-  $("updated").textContent="Aggiornato "+fmt(Date.now()/1000);
-  $("connection").textContent=d.whatsapp?"WhatsApp connesso":"WhatsApp offline";
-  $("connection").className="connection "+(d.whatsapp?"good":"warn");
-  $("pause").textContent=d.paused?"Riprendi automazione":"Pausa automazione";
-  const active=d.contacts.filter(c=>c.mode==="automatic"&&!c.paused).length;
-  $("metrics").replaceChildren(metric("Automazione",d.paused?"In pausa":d.autopilot?.live_event_gate_ready===false?"Sincronizzazione bloccata":"Attiva",d.paused||d.autopilot?.live_event_gate_ready===false?"warn":"good"),metric("Chat automatiche",String(d.paused?0:active),""));
-  $("issue-count").textContent=String(d.issues?.length||0);$("issue-count").className=d.issues?.length?"warn":"";
-  $("chat-count").textContent=String(d.contacts.length);
-  renderNativeNotices(d.notifications||[]);
+  if(selected){const latest=(d.contacts||[]).find(c=>c.jid===selected.jid);if(latest){selected.latest=latest.latest;selected.owner_active_until=latest.owner_active_until;if(!person)selected.level=latest.level;showChatState();}}
+  $("connection").textContent=d.whatsapp?"WhatsApp connesso":"WhatsApp non connesso";
+  $("connection").className="connection "+(d.whatsapp?"good":"warn");$("connection").hidden=false;
+  $("pause").textContent=d.paused?"Riattiva Bea":"Metti in pausa";$("pause").classList.toggle("primary",d.paused===true);
+  renderNativeNotices(d.notifications||[]);renderIssues(d.issues||[]);
   const gemini=d.gemini,backup=d.backup;
   $("system-state").textContent=(!d.whatsapp||gemini?.ok===false||backup?.ok===false)?"Da verificare":"";
-  $("system-metrics").replaceChildren(metric("WhatsApp",d.whatsapp?"Connesso":"Disconnesso",d.whatsapp?"good":"warn"),metric("Gemini",gemini?(gemini.ok?"Ultimo test OK":"Errore"):"Non verificato",gemini?.ok?"good":"warn"),metric("Backup",backup?(backup.ok?fmt(backup.at):"Errore"):"Non verificato",backup?.ok?"good":"warn"));
-  if(!d.whatsapp)notice("WhatsApp è disconnesso. Le risposte automatiche potrebbero non partire.");
-  const sorted=[...d.contacts].sort((a,b)=>Math.max(b.last_interaction||0,b.latest?.at||0)-Math.max(a.last_interaction||0,a.latest?.at||0));
-  $("contacts").replaceChildren(...sorted.map(contactButton));
-  if(!sorted.length)$("contacts").append(node("p","Cerca un contatto per iniziare.","muted"));
+  $("system-metrics").replaceChildren(metric("WhatsApp",d.whatsapp?"Connesso":"Non connesso",d.whatsapp?"good":"warn"),metric("Modello AI",gemini?(gemini.ok?"Ultima prova riuscita":"Errore"):"Non verificato",gemini?.ok?"good":"warn"),metric("Backup",backup?(backup.ok?fmt(backup.at):"Errore"):"Non verificato",backup?.ok?"good":"warn"));
+  renderContacts();
 }
 function renderNativeNotices(items){
   const list=$("native-notice-list");list.replaceChildren();
@@ -105,69 +119,10 @@ function renderNativeNotices(items){
   }
   if(!items.length)list.append(node("p","Nessuna nuova attività.","muted"));
 }
-function pushKeyBytes(s){
-  const padded=s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4);
-  return Uint8Array.from(atob(padded),c=>c.charCodeAt(0));
-}
-async function pushRegistration(){
-  if(!("serviceWorker" in navigator)||!("PushManager" in window)||!("Notification" in window))throw new Error("Su iPhone aggiungi Copilot alla schermata Home, poi aprilo da lì.");
-  return Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>setTimeout(()=>reject(new Error("Service worker non pronto: riapri Copilot dalla schermata Home e riprova.")),8000))]);
-}
-$("push-on").onclick=()=>manage($("push-on"),async()=>{
-  if(!("Notification" in window)||!("PushManager" in window))throw new Error("Apri Copilot dalla schermata Home del dispositivo.");
-  if(await Notification.requestPermission()!=="granted")throw new Error("Permesso notifiche non concesso.");
-  const reg=await pushRegistration(),key=await call("push_key");
-  let sub=await reg.pushManager.getSubscription();
-  const newKey=pushKeyBytes(key.application_server_key);
-  if(sub&&sub.options?.applicationServerKey){
-    const oldKey=new Uint8Array(sub.options.applicationServerKey);
-    if(oldKey.length!==newKey.length||oldKey.some((x,i)=>x!==newKey[i])){try{await call("push_remove",{endpoint:sub.endpoint});}catch{}await sub.unsubscribe();sub=null;}
-  }
-  if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:newKey});
-  await call("push_register",{endpoint:sub.endpoint});
-  notice("Notifiche attivate su questo dispositivo. Puoi inviare una prova.");
-});
-$("push-off").onclick=()=>manage($("push-off"),async()=>{
-  const reg=await pushRegistration(),sub=await reg.pushManager.getSubscription();
-  if(sub){await call("push_remove",{endpoint:sub.endpoint});await sub.unsubscribe();}
-  notice("Notifiche disattivate su questo dispositivo.");
-});
-$("push-test").onclick=()=>manage($("push-test"),async()=>{
-  const reg=await pushRegistration(),sub=await reg.pushManager.getSubscription();
-  if(!sub)throw new Error("Attiva prima le notifiche.");
-  const device=await call("push_device_status",{endpoint:sub.endpoint});if(!device.registered)throw new Error("Dispositivo non registrato: premi Attiva notifiche e riprova.");
-  const result=await call("push_test",{endpoint:sub.endpoint});
-  notice(result.status==="accepted_by_provider"?"Notifica accettata dal servizio push; verifica la ricezione sul dispositivo.":"Test non confermato: "+result.status);
-});
-function showChatState(){
-  if(!selected)return;
-  const active=selected.mode==="automatic"&&!selected.paused&&!state?.paused;
-  $("chat-state").textContent=active?"Automazione attiva":selected.mode?"In pausa o manuale":"Da configurare";
-  $("chat-state").className="eyebrow "+(active?"good":"");
-  $("pause-chat").hidden=!(selected.mode==="automatic"&&!selected.paused);
-}
-function showTab(tab){
-  currentTab=tab;
-  for(const name of ["activity","settings","history"]){
-    $(name+"-view").hidden=name!==tab;
-    $("tab-"+name).classList.toggle("active",name===tab);
-    $("tab-"+name).setAttribute("aria-pressed",String(name===tab));
-  }
-}
-const reasons = {
-  outgoing_message:"Risposta già inviata dalla chat",
-  newer_incoming:"Arrivato un nuovo messaggio",
-  context_changed:"La conversazione è cambiata",
-  deadline:"Tempo massimo superato",
-  worker_restart:"Servizio riavviato",
-  worker_shutdown:"Servizio in riavvio",
-  bridge_offline:"Recuperato dopo una disconnessione",
-  bridge_ack_reconciled:"Invio confermato dal bridge"
-};
 function replyRow(item, heading, button) {
   const last = item.events.at(-1);
   const received = item.message ? fmt(Date.parse(item.message.timestamp)/1000) : fmt(item.events[0]?.at);
-  const reason = reasons[last?.reason] || decisionReason(last?.reason);
+  const reason = decisionReason(last?.reason);
   const card = node("article", null, "reply");
   card.append(row(heading || label(item.state),
     [heading && label(item.state), received, reason].filter(Boolean).join(" · "), button));
@@ -189,12 +144,6 @@ function replyRow(item, heading, button) {
       (item.format === "reaction" ? " · Reaction" : item.format === "sticker" ? " · Sticker" : ""),stage === 3 ? "read" : ""));
   }
   if (item.sources?.length) {const sources=node("details");sources.append(node("summary","Contesto utilizzato"),node("small",item.sources.map(s=>s.preview).join(" · ")));card.append(sources);}
-  if (["expired","exception","media_failed","needs_owner","blocked"].includes(item.state)) {
-    card.append(action("Prepara bozza", async () => {
-      const r = await call("recovery_draft",{jid:item.jid,mid:item.mid},90000);
-      const draft=node("div",null,"attachment");draft.append(node("strong",r.draft?"Bozza · non inviata":"Nessuna bozza disponibile"),node("p",r.draft||"Serve una decisione o un'informazione del proprietario."));card.append(draft);
-    }));
-  }
   if (item.events?.length) {
     const detail = node("details");
     detail.append(node("summary", "Mostra i passaggi"));
@@ -208,115 +157,131 @@ function replyRow(item, heading, button) {
   }
   return card;
 }
-async function loadIssues() {
-  if($("issues-panel").hidden||renderingIssues)return;
-  renderingIssues=true;
-  let list;try{list=await call("reply_feed");}finally{renderingIssues=false;}
-  const container = $("issues");
+function renderIssues(list){
+  const container=$("issues");
   // Keep an open timeline in place while background polling runs.
-  if (container.querySelector("details[open]")) return;
-  container.replaceChildren(...list.map(item => {
-    const contact = state.contacts.find(c => c.jid === item.jid);
-    const button = item.state === "unknown_no_retry" ? action("Verifica invio", async () => {
-      const result = await call("reconcile", {jid:item.jid,mid:item.mid});
-      container.querySelectorAll("details[open]").forEach(detail => {detail.open = false;});
-      await refresh();
-      notice(result.state === "sent" ? "WhatsApp ha confermato l’invio." : "Esito ancora incerto.");
-    }) : contact ? action("Apri chat", () => choose(contact)) : null;
-    return replyRow(item, contact?.name || "Chat •" + item.jid.split("@")[0].slice(-4), button);
+  if(container.querySelector("details[open]"))return;
+  $("issues-panel").hidden=!list.length;
+  container.replaceChildren(...list.map(item=>{
+    const contact=state.contacts.find(c=>c.jid===item.jid);
+    return replyRow(item,contact?.name||"Chat •"+item.jid.split("@")[0].slice(-4),item.state==="unknown_no_retry"?action("Verifica invio",async()=>{
+      const result=await call("reconcile",{jid:item.jid,mid:item.mid});await refresh();
+      notice(result.state==="sent"?"WhatsApp ha confermato l’invio.":"Non è ancora certo. Controlla la chat sul telefono.");
+    }):action("Apri",()=>openPerson(contact||{jid:item.jid,name:"Chat"})));
   }));
-  if (!list.length) container.append(node("p", "Nessun messaggio da controllare.", "muted"));
 }
 async function refresh() {
   if(refreshing)return;
   refreshing=true;
-  try{showStatus(await call("status"));if(!$("issues-panel").hidden)await loadIssues();if(selected&&currentTab==="activity"&&!$("messages-page").hidden)await events();}
+  try{showStatus(await call("status"));if(selected&&$("activity-view").open&&!$("people-page").hidden)await events();}
   finally{refreshing=false;}
 }
+// One person: level, instructions and knowledge arrive together; the rest on request.
+let person=null,policySnapshot=null;
+function resetPerson(){
+  person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();
+  $("level-confirm").hidden=true;$("level-note").textContent="";$("scope").value="";$("policy-stop-phrases").value="";$("person-save").disabled=true;$("policy-fields").disabled=true;$("person-profile").hidden=true;
+  for(const id of ["activity-view","history-view","person-advanced"])$(id).open=false;
+}
+async function openPerson(c){showPage("people");await choose(c)}
 async function choose(c) {
-  $("chat-workspace").classList.add("chat-open");selected=c;policySnapshot=null;$("policy-fields").disabled=true;$("policy-status").textContent="Caricamento autorizzazioni…";
-  $("details").hidden=false; $("empty-chat").hidden=true;
-  $("detail-title").textContent=c.name||"Contatto";showChatState();showTab(c.mode?"activity":"settings");
-  $("contacts").querySelectorAll(".contact").forEach(b=>b.classList.remove("selected"));
-  if(state)showStatus(state);
-  $("scope").value=c.scope || "";
-  $("message-mode").value=c.mode||"on_request";
-  $("message-window").checked=false;$("person-profile").hidden=true;$("person-alias").value="";resetV18Contact();
-  loadPolicy(c).catch(e=>{if(selected===c)$("policy-status").textContent=e.message;});
-  loadV18Delegations(c).catch(e=>{if(selected===c)$("v18-delegation-status").textContent=e.message;});
-  if(/^[0-9]+@(lid|s\.whatsapp\.net)$/.test(c.jid)){loadPerson(c).catch(()=>{});loadV18Contact(c).catch(e=>{if(selected===c)$("v18-card-status").textContent=e.message;});}
-  $("media").checked=!!c.media;
-  $("example").value="";
-  $("history-results").replaceChildren();
-  $("events").replaceChildren();
+  $("chat-workspace").classList.add("chat-open");resetPerson();selected={...c};
+  $("details").hidden=false;$("empty-chat").hidden=true;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
+  const group=c.jid.endsWith("@g.us");
+  $("person-favorite").hidden=$("person-call").hidden=$("brain-panel").hidden=$("person-form").hidden=group;
+  $("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";
+  $("history-results").replaceChildren();$("events").replaceChildren();
+  if(state)renderContacts();
   if(window.matchMedia?.("(max-width:799px)").matches)window.scrollTo?.(0,0);
-  $("agent-prefs").hidden=true;
-  const prefs = await call("agent_preferences",{jid:c.jid});
-  if (selected !== c) return;
-  $("memory").value=prefs.memory?.text || ""; $("source").value=prefs.memory?.source || "";
-  $("expressive").checked=prefs.expressive; c.test=prefs.test; $("agent-prefs").hidden=false;
-  await events();
+  const mine=selected,v=await call("person",{jid:c.jid});
+  if(selected===mine)renderPerson(v,true);
 }
+function showChatState(){if(selected){$("chat-state").textContent=chatStatus(selected);$("chat-state").className="muted"+(selected.level==="risponde"&&!state?.paused?" good":"")}}
+function renderPerson(v,fill){
+  person=v;selected.level=v.level;if(v.name)$("detail-title").textContent=selected.name=v.name;
+  const listed=state?.contacts?.find(c=>c.jid===v.jid);if(listed)listed.level=v.level;
+  showChatState();if(state)renderContacts();
+  $("level-confirm").hidden=true;
+  $("level-options").replaceChildren(...v.levels.map(key=>{
+    const b=node("button",null,"level"+(key===v.level?" active":""));b.type="button";b.setAttribute("aria-pressed",String(key===v.level));
+    b.append(node("strong",LEVELS[key][0]),node("small",LEVELS[key][1]));
+    b.onclick=()=>{
+      if(key===v.level&&!v.fixed_replies)return;
+      if(key!=="risponde")return manage(b,()=>saveLevel(key));
+      $("level-question").textContent="Bea scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
+    };return b;
+  }));
+  $("level-note").textContent=v.group?"Nei gruppi Bea non scrive mai da sola: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarla scrivere liberamente.":"";
+  if(fill)$("scope").value=v.instructions;$("person-save").disabled=false;
+  $("person-facts").replaceChildren(...v.memories.slice(0,6).map(m=>node("p",m.text+(m.confirmed?"":" (da confermare)"))));
+  if(!v.memories.length)$("person-facts").append(node("p","Ancora niente. Impara leggendo la chat.","muted"));
+  else if(v.memories.length>6)$("person-facts").append(node("p","E altre "+(v.memories.length-6)+".","muted"));
+  $("person-work").replaceChildren(...(v.work.length?[node("h3","In sospeso"),...v.work.map(w=>row(w.title,w.due_at?"Entro "+fmt(new Date(w.due_at)/1000):""))]:[]));
+}
+async function saveLevel(level){
+  const mine=selected,v=await call("person_level",{jid:mine.jid,level,expected_revision:person.revision,confirmed:true});
+  if(selected!==mine)return;renderPerson(v,false);if(policySnapshot)await loadPolicy(mine);
+  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in Oggi.",risponde:"Da ora Bea risponde qui come te."}[level]);
+}
+$("level-yes").onclick=()=>manage($("level-yes"),()=>saveLevel("risponde"));
+$("level-no").onclick=()=>{$("level-confirm").hidden=true};
+async function savePersonSettings(changes){
+  const mine=selected,p=await call("settings",{jid:mine.jid,expected_revision:person.revision,confirmed:true,changes});
+  if(selected!==mine)return;
+  const v=await call("person",{jid:mine.jid});
+  if(selected===mine){renderPerson(v,"scope" in changes);fillPolicy(mine,p);notice("Salvato per "+mine.name+".")}
+}
+submit("person-form",()=>savePersonSettings({scope:$("scope").value.trim()}));
+$("person-memory").onclick=()=>manage($("person-memory"),async()=>{const c=selected;if(!c)return;showPage("memory");$("memory-state").value="all";memoryPage=0;memoryGroup={key:c.jid,name:c.name};await loadMemory()});
+$("person-call").onclick=()=>manage($("person-call"),async()=>{const c=selected;if(!c)return;showPage("voice");await refreshVoice(true);selectCandidate({chat_jid:c.jid,name:c.name});$("voice-objective").focus()});
+$("person-favorite").onclick=()=>manage($("person-favorite"),async()=>{const c=selected;if(!c)return;favorites=await call("favorite_save",{jid:c.jid,name:c.name,enabled:!isFavorite(c.jid)});if(selected===c)$("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";renderContacts()});
 async function events() {
-  const c = selected;
-  if(!c)return;const list = await call("reply_feed", {jid:c.jid});
-  if(selected!==c)return;
-  const container = $("events");
-  const testItems = c.test ? list.filter(i=>i.message&&Date.parse(i.message.timestamp)/1000>=c.test&&Date.parse(i.message.timestamp)/1000<c.test+900) : [];
-  if (selected === c) {
-    $("test-status").textContent = !c.test ? "Nessuna prova avviata." :
-      (Date.now()/1000 < c.test+900 ? "In corso. " : "Terminata. ") +
-      [["Testo",""],["Foto","image"],["Vocale","audio"]].map(([name,type]) => {
-        const match=testItems.find(i => i.message && Date.parse(i.message.timestamp)/1000>=c.test &&
-          Date.parse(i.message.timestamp)/1000<c.test+900 && (i.message.media_type||"").replace(/^(ptt|voice)$/,"audio")===type);
-        return name+" · "+(!match?"in attesa":match.receipt?.stage===3?"letto":match.receipt?.stage===2?"consegnato":label(match.state));
-      }).join(" / ");
-  }
-  if (selected !== c || container.querySelector("details[open]") || container.querySelector(".attachment strong")?.textContent==="Bozza · non inviata") return;
-  container.replaceChildren(...list.map(item => replyRow(item)));
-  if (!list.length) container.append(node("p", "Nessun messaggio nel registro.", "muted"));
+  const c=selected;if(!c)return;
+  const list=await call("reply_feed",{jid:c.jid}),container=$("events");
+  if(selected!==c||container.querySelector("details[open]"))return;
+  container.replaceChildren(...list.map(item=>replyRow(item)));
+  if(!list.length)container.append(node("p","Bea non ha ancora gestito messaggi qui.","muted"));
 }
+$("activity-view").addEventListener("toggle",()=>{if($("activity-view").open&&selected)manage(null,events)});
+$("person-advanced").addEventListener("toggle",()=>{const c=selected;if(!$("person-advanced").open||!c)return;
+  loadPolicy(c).catch(e=>{if(selected===c)$("policy-status").textContent=e.message});
+  if(!c.jid.endsWith("@g.us"))loadPerson(c).catch(e=>notice(e.message));
+});
 function submit(id, callback) {
   $(id).onsubmit=e=>{e.preventDefault(); return manage(e.submitter||$(id).querySelector("button[type=submit],button"),callback);};
 }
 submit("login-form",async()=>{
   await signIn($("login-password").value,$("access").value.trim());
 });
-$("logout").onclick=()=>manage($("logout"),async()=>{if("serviceWorker" in navigator&&"PushManager" in window){const reg=await navigator.serviceWorker.getRegistration();const sub=await reg?.pushManager.getSubscription();if(sub){try{await call("push_remove",{endpoint:sub.endpoint});}catch{}finally{await sub.unsubscribe().catch(()=>{});}}}await call("session_logout");clearSession();notice("");});
-$("show-issues").onclick=()=>manage($("show-issues"),async()=>{const show=$("issues-panel").hidden;$("issues-panel").hidden=!show;$("show-issues").setAttribute("aria-expanded",String(show));if(show)await loadIssues();});
-$("close-issues").onclick=()=>{$("issues-panel").hidden=true;$("show-issues").setAttribute("aria-expanded","false");};
-for(const tab of ["activity","settings","history"]){$("tab-"+tab).onclick=()=>manage($("tab-"+tab),async()=>{showTab(tab);if(tab==="activity"&&selected)await events();});}
-$("refresh-chat").onclick=()=>manage($("refresh-chat"),events);
-$("pause").onclick=()=>manage($("pause"),async()=>{await call("pause_all",{paused:!state.paused});await refresh();});
+$("logout").onclick=()=>manage($("logout"),async()=>{await call("session_logout");clearSession();notice("");});
+$("pause").onclick=()=>manage($("pause"),async()=>{await call("pause_all",{paused:!state?.paused});await refresh();await refreshToday()});
 submit("find",async()=>{
   const d=await call("contacts",{query:$("name").value});
-  const matches=[...(d.matches||[]),...(d.suggestions||[])];
-  const unique=[...new Map(matches.map(x=>[x.chat_jid,x])).values()];
+  const unique=[...new Map([...(d.matches||[]),...(d.suggestions||[])].map(x=>[x.chat_jid,x])).values()];
   $("results").replaceChildren(...unique.map(x=>{
-    const c=state.contacts.find(c=>c.jid===x.chat_jid)||{jid:x.chat_jid,name:x.name||x.whatsapp_name};
-    return contactButton({...c,...x,jid:x.chat_jid,name:x.name||c.name||"Contatto"});
+    const c=state?.contacts?.find(c=>c.jid===x.chat_jid)||{level:"osserva"};
+    return contactButton({...c,...x,jid:x.chat_jid,name:x.name||x.whatsapp_name||c.name||"Contatto"});
   }));
-  if (!unique.length) $("results").append(node("p","Nessun contatto trovato.","muted"));
+  if(!unique.length)$("results").append(node("p","Nessun contatto trovato.","muted"));
 });
+$("name").oninput=()=>{if(!$("name").value.trim())$("results").replaceChildren()};
 function policyDays(){return Array.from($("policy-days").querySelectorAll('input[type="checkbox"]'))}
 function fillPolicy(c,p){
-  if(selected!==c)return;
-  policySnapshot={jid:c.jid,data:p};
-  $("message-mode").value=p.mode||"on_request";$("scope").value=p.scope||"";
-  $("media").checked=p.media_enabled??(p.media_default===true);$("policy-paused").checked=p.paused===true;$("policy-freeform").checked=p.allow_freeform===true;$("policy-learn-memory").checked=p.learn_memory===true;$("policy-learn-style").checked=p.learn_persona===true;$("policy-organize").checked=p.organize_commitments===true;
-  const group=c.jid.endsWith("@g.us");$("group-calendar-label").hidden=!group;$("policy-group-calendar").checked=group&&p.group_calendar===true;
-  for(const id of ["media","policy-learn-style","policy-organize"]){$(id).disabled=group;if(group)$(id).checked=false;}
+  if(selected?.jid!==c.jid)return;
+  policySnapshot={jid:c.jid,data:p};const group=c.jid.endsWith("@g.us");
+  $("media").checked=p.media_enabled??(p.media_default===true);$("policy-stickers").checked=p.stickers_enabled!==false;$("policy-learn-memory").checked=p.learn_memory===true;$("policy-learn-style").checked=p.learn_persona===true;$("policy-organize").checked=p.organize_commitments===true;
+  $("group-calendar-label").hidden=!group;$("policy-group-calendar").checked=group&&p.group_calendar===true;
+  for(const id of ["media","policy-stickers","policy-learn-style","policy-organize"]){$(id).disabled=group;if(group)$(id).checked=false;}
   $("policy-stop-phrases").value=(p.stop_phrases||[]).join("\n");
   $("message-window").checked=!!p.active_window;
   $("message-start").value=p.active_window?.start||"09:00";$("message-end").value=p.active_window?.end||"18:00";$("policy-timezone").value=p.active_window?.timezone||"Europe/Rome";
   for(const d of policyDays())d.checked=(p.active_window?.days||[1,2,3,4,5,6,7]).includes(Number(d.value));
-  $("policy-confirm").checked=false;$("policy-fields").disabled=false;
-  $("policy-status").textContent=p.paused?"Automazione sospesa. Le modifiche non la riattivano.":"Le impostazioni riguardano soltanto questa chat.";
+  $("policy-fields").disabled=false;$("policy-status").textContent="Valgono solo per questa chat.";
 }
 async function loadPolicy(c){const p=await call("conversation_policy",{jid:c.jid});fillPolicy(c,p)}
 function buildPolicyPatch(p,form){
   const changes={};
-  for(const k of ["mode","scope","paused","allow_freeform","media_enabled","learn_memory","learn_persona","organize_commitments","group_calendar"]){const prior=p[k]??(k==="scope"?"":k==="mode"?"on_request":k==="media_enabled"?p.media_default===true:false);if(Object.hasOwn(form,k)&&form[k]!==prior)changes[k]=form[k]}
+  for(const k of ["mode","scope","paused","allow_freeform","media_enabled","learn_memory","learn_persona","organize_commitments","group_calendar","stickers_enabled"]){const prior=p[k]??(k==="scope"?"":k==="mode"?"on_request":k==="media_enabled"?p.media_default===true:k==="stickers_enabled");if(Object.hasOwn(form,k)&&form[k]!==prior)changes[k]=form[k]}
   if(Object.hasOwn(form,"stop_phrases")&&JSON.stringify(p.stop_phrases||[])!==JSON.stringify(form.stop_phrases))changes.stop_phrases=form.stop_phrases;
   const w=p.active_window||null;const f=form.active_window;
   if(JSON.stringify(w?{start:w.start,end:w.end,timezone:w.timezone,days:[...w.days].sort()}:null)!==JSON.stringify(f))changes.active_window=f;
@@ -324,35 +289,27 @@ function buildPolicyPatch(p,form){
 }
 submit("settings",async()=>{
   const c=selected,p=policySnapshot;if(!c||!p||p.jid!==c.jid)throw Error("Carica prima le impostazioni.");
-  const mode=$("message-mode").value,scope=$("scope").value;
-  if(mode!=="on_request"&&!scope.trim())throw Error("Indica l’ambito delle risposte.");
+  const group=c.jid.endsWith("@g.us");
   const window=$("message-window").checked?{start:$("message-start").value,end:$("message-end").value,timezone:$("policy-timezone").value.trim(),days:policyDays().filter(d=>d.checked).map(d=>Number(d.value)).sort()}:null;
   if(window&&(!window.days.length||!window.timezone||window.start===window.end))throw Error("Controlla giorni, fuso e orari.");
   const stop_phrases=$("policy-stop-phrases").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   if(stop_phrases.length>20||stop_phrases.some(x=>new TextEncoder().encode(x).length>120))throw Error("Massimo 20 frasi, 120 byte ciascuna.");
-  const changes=buildPolicyPatch(p.data,{mode,scope,stop_phrases,paused:$("policy-paused").checked,allow_freeform:$("policy-freeform").checked,media_enabled:$("media").checked,learn_memory:$("policy-learn-memory").checked,learn_persona:$("policy-learn-style").checked,organize_commitments:$("policy-organize").checked,group_calendar:c.jid.endsWith("@g.us")&&$("policy-group-calendar").checked,active_window:window});
-  if(p.data.mode==="on_request"&&mode!=="on_request"&&p.data.media_default===true)changes.media_enabled=$("media").checked;
+  const form={stop_phrases,learn_memory:$("policy-learn-memory").checked,active_window:window};
+  if(group)form.group_calendar=$("policy-group-calendar").checked;
+  else Object.assign(form,{media_enabled:$("media").checked,stickers_enabled:$("policy-stickers").checked,learn_persona:$("policy-learn-style").checked,organize_commitments:$("policy-organize").checked});
+  const changes=buildPolicyPatch(p.data,form);
   if(!Object.keys(changes).length){notice("Nessuna modifica.");return}
-  if(!$("policy-confirm").checked)throw Error("Conferma esplicitamente le modifiche.");
-  if(changes.stop_phrases!==undefined||changes.mode==="automatic"||changes.mode==="draft"||changes.allow_freeform===true||changes.media_enabled===true||changes.learn_memory===true||changes.learn_persona===true||changes.organize_commitments===true||changes.group_calendar===true||changes.paused===false||p.data.mode!=="on_request")changes.confirmed_by_user=true;
-  const r=await call("settings",{jid:c.jid,expected_revision:p.data.revision,changes});
-  if(selected!==c)return;fillPolicy(c,r);await refresh();notice("Impostazioni salvate per "+c.name+".");
+  await savePersonSettings(changes);
 });
-$("pause-chat").onclick=()=>manage($("pause-chat"),async()=>{const c=selected;if(!c)return;const p=await call("conversation_policy",{jid:c.jid});if(selected!==c)return;const r=await call("settings",{jid:c.jid,expected_revision:p.revision,changes:{paused:true}});if(selected===c)fillPolicy(c,r);await refresh();});
 async function loadPerson(c){
-  $("person-favorite").textContent=favorites.some(f=>f.jid===c.jid)?"Rimuovi dai preferiti":"Aggiungi ai preferiti";
   const p=await call("person_profile",{jid:c.jid});if(selected!==c)return;
   $("person-profile").hidden=false;$("person-identity").textContent=p.identity_verified?"Identità WhatsApp verificata":p.person?"Identità collegata in precedenza · verifica attuale non disponibile":"Identità da verificare";
   $("person-alias-save").disabled=!p.identity_verified;
   $("person-call-rule").value=p.call_rule===null?"":String(p.call_rule);
   $("person-alias-list").textContent=(p.records||[]).flatMap(r=>r.data?.aliases||[]).join(" · ");
-  // Exact-chat policy has a separate revision-aware form. Person metadata never overwrites it.
 }
 submit("person-rule-form",async()=>{const c=selected;if(!c)return;const value=$("person-call-rule").value;await call("person_call_rule",{jid:c.jid,rule:value===""?null:value==="manual"?"manual":Number(value)});await loadPerson(c);notice("Regola chiamate salvata.")});
 submit("person-alias-form",async()=>{const c=selected;if(!c)return;await call("person_alias",{jid:c.jid,name:c.name,alias:$("person-alias").value});$("person-alias").value="";await loadPerson(c);notice("Alias salvato.")});
-submit("agent-prefs",async()=>{await call("save_agent_preferences",{jid:selected.jid,memory:$("memory").value,source:$("source").value,expressive:$("expressive").checked});notice("Preferenze salvate.");});
-$("start-test").onclick=()=>manage($("start-test"),async()=>{const c=selected;await call("start_test",{jid:c.jid});await choose(c);});
-submit("style",async()=>{await call("style",{jid:selected.jid,example:$("example").value});notice("Esempio salvato.");});
 let historyPage=0,historySelection=null;
 async function renderHistory(page){
   const c=selected;if(!c)return;
@@ -377,68 +334,29 @@ $("history-request").onclick=()=>manage($("history-request"),async()=>{
   $("history-status").textContent="Richiesta: "+(r.state||"ricevuta")+". La disponibilità dei messaggi dipende dal telefono. Non ripetere automaticamente.";
 });
 
-$("probe").onclick=()=>manage($("probe"),async()=>{const r=await call("probe");await refresh();notice(r.ok?"Gemini ha risposto.":r.error||"Verifica già in corso.");});
-$("backup").onclick=()=>manage($("backup"),async()=>{const r=await call("backup",{},90000);await refresh();notice(r.ok?"Backup verificato: "+r.databases+" database.":r.error||"Backup già in corso.");});
+$("chat-back").onclick=()=>{$("chat-workspace").classList.remove("chat-open");selected=null;resetPerson();$("details").hidden=true;$("empty-chat").hidden=false;window.scrollTo?.(0,0);if(state)renderContacts()};
 
-
-$("chat-back").onclick=()=>{$("chat-workspace").classList.remove("chat-open");selected=null;policySnapshot=null;$("details").hidden=true;$("empty-chat").hidden=false;window.scrollTo?.(0,0);if(state)showStatus(state);};
-
-let v18ContactSnapshot=null,v18ContactRequest=0;
-function resetV18Contact(){v18ContactRequest++;resetV18Delegations();v18ContactSnapshot=null;$("v18-contact-card").hidden=true;$("v18-card-content").replaceChildren();$("v18-card-status").textContent="";$("v18-instructions").value="";$("v18-priority").value="0";}
-async function loadV18Contact(c){
- const request=++v18ContactRequest,version=generation;
- const p=await call("v18_contact_card",{jid:c.jid});
- if(selected!==c||generation!==version||request!==v18ContactRequest)return;
- v18ContactSnapshot={jid:c.jid,revision:p.settings.revision};
- $("v18-contact-card").hidden=false;$("v18-priority").value=String(p.settings.priority);$("v18-instructions").value=p.settings.instructions||"";
- $("v18-card-status").textContent="Solo owner · storico locale, potenzialmente incompleto. Istruzioni salvate, non ancora operative.";
- const root=$("v18-card-content");root.replaceChildren();
- const section=(title,items,render)=>{const box=node("section");box.append(node("h4",title));for(const v of (items||[]))box.append(render(v));if(!(items||[]).length)box.append(node("p","Nessun dato locale.","muted"));root.append(box);};
- const memory=r=>row(r.data?.text||"Memoria",r.data?.status==="retracted"?"Ritirata":r.data?.confirmed_by_user?"Confermata":"Da verificare");
- section("Relazione",p.relationship,memory);section("Preferenze",p.preferences,memory);section("Memorie",p.memories,memory);
- section("Progetti",p.projects,r=>row(r.name||"Progetto","Collegato alla chat"));
- section("Impegni",p.commitments,r=>row(r.data?.title||"Impegno",r.data?.state||""));
- section("Follow-up",p.follow_up,r=>row(r.data?.title||"Attività",r.data?.state||""));
- section("Documenti scambiati",p.documents,r=>row(r.filename||"Documento","ID "+r.message_id));
- section("Attività di Bea",p.activity?.events,r=>row(r.state||"Decisione",r.reason||""));
-}
-submit("v18-contact-form",async()=>{const c=selected,p=v18ContactSnapshot;if(!c||!p||p.jid!==c.jid)throw Error("Ricarica la scheda.");await call("v18_contact_save",{jid:c.jid,confirmed:true,priority:Number($("v18-priority").value),instructions:$("v18-instructions").value,expected_revision:p.revision});if(selected===c)await loadV18Contact(c);notice("Scheda salvata.");});
-
-const V18_GRANTS=["spontaneous","follow_up","calendar_create","calendar_update","document_share"];
-let v18DelegationSnapshot=null,v18DelegationRequest=0;
-function resetV18Delegations(){$("v18-replay-cases").replaceChildren();$("v18-replay-confirm").checked=false;v18DelegationRequest++;v18DelegationSnapshot=null;$("v18-permission-result").textContent="";$("v18-delegation-fields").disabled=true;$("v18-delegation-confirm").checked=false;$("v18-delegation-status").textContent="Carica i permessi.";for(const k of V18_GRANTS)$("v18-grant-"+k).checked=false;$("v18-group-mode").value="contextual";$("v18-group-mode-wrap").hidden=true;}
-async function loadV18Delegations(c){
- const req=++v18DelegationRequest,epoch=generation;const p=await call("v18_permissions",{jid:c.jid});
- if(selected!==c||req!==v18DelegationRequest||generation!==epoch)return;
- v18DelegationSnapshot={jid:c.jid,revision:p.revision};
- for(const k of V18_GRANTS)$("v18-grant-"+k).checked=p.delegations?.[k]===true;
- $("v18-group-mode-wrap").hidden=!c.jid.endsWith("@g.us");$("v18-group-mode").value=p.delegations?.group_mode||"contextual";
- $("v18-delegation-confirm").checked=false;$("v18-delegation-fields").disabled=false;
- $("v18-delegation-status").textContent="Deleghe persistenti · esecuzione autonoma non ancora abilitata. Nuovi impegni, posizione e informazioni private richiedono approvazione separata.";
-}
-submit("v18-delegation-form",async()=>{const c=selected,p=v18DelegationSnapshot;if(!c||!p||p.jid!==c.jid)throw Error("Ricarica le deleghe.");if(!$("v18-delegation-confirm").checked)throw Error("Conferma le deleghe.");const delegations=Object.fromEntries(V18_GRANTS.map(k=>[k,$("v18-grant-"+k).checked]));delegations.group_mode=c.jid.endsWith("@g.us")?$("v18-group-mode").value:"contextual";await call("v18_permissions_save",{jid:c.jid,expected_revision:p.revision,confirmed:true,delegations});if(selected===c){await loadV18Delegations(c);await loadPolicy(c);}notice("Deleghe salvate.");});
-
-$("v18-permission-preview").addEventListener("click",async()=>{const c=selected,p=v18DelegationSnapshot,epoch=generation;if(!c||!p||p.jid!==c.jid)return;const delegations=Object.fromEntries(V18_GRANTS.map(k=>[k,$("v18-grant-"+k).checked]));delegations.group_mode=c.jid.endsWith("@g.us")?$("v18-group-mode").value:"contextual";const result=$("v18-permission-result");result.textContent="Simulazione in corso…";try{const v=await call("v18_permissions_preview",{jid:c.jid,expected_revision:p.revision,delegations});if(selected!==c||generation!==epoch||v18DelegationSnapshot!==p)return;const enabled=v.actions.filter(a=>a.proposed).map(a=>a.capability);result.textContent="Simulazione: "+(enabled.join(", ")||"nessuna capacità disponibile")+". Nessuna azione eseguita; i permessi non sono stati salvati.";}catch(e){if(selected===c&&generation===epoch)result.textContent=e.message;}});
-
-$("v18-replay-load").onclick=()=>manage($("v18-replay-load"),async()=>{
- const c=selected,p=v18DelegationSnapshot,epoch=generation;if(!c||!p||p.jid!==c.jid||c.jid.endsWith("@g.us"))throw Error("Seleziona una chat privata.");
- const data=await call("v18_replay_cases",{jid:c.jid,limit:8});
- if(selected!==c||generation!==epoch||v18DelegationSnapshot!==p)return;
- const root=$("v18-replay-cases");root.replaceChildren();
- for(const x of data.cases||[]){
-  const result=node("p","","muted");const card=row(x.incoming,new Date(x.at_ms).toLocaleString("it-IT"));
-  card.append(action("Simula",async()=>{
-   if(! $("v18-replay-confirm").checked||selected!==c||v18DelegationSnapshot!==p)throw Error("Conferma la simulazione della chat selezionata.");
-   const delegations=Object.fromEntries(V18_GRANTS.map(k=>[k,$("v18-grant-"+k).checked]));delegations.group_mode="contextual";
-   const v=await call("v18_replay_evaluate",{confirmed:true,jid:c.jid,mid:x.mid,revision:x.revision,expected_revision:p.revision,delegations},45000);
-   if(selected!==c||generation!==epoch||v18DelegationSnapshot!==p)return;
-   const grants=v.proposed_capabilities.filter(a=>a.proposed).map(a=>a.capability).join(", ");
-   result.textContent=(v.hypothetical_reply||"Decisione: "+v.decision)+" · Deleghe disponibili: "+(grants||"nessuna")+" · Nessuna azione eseguita.";
-  }),result);root.append(card);
+const BRAINS={classic:"Attuale",single:"Nuovo"};
+const brainSays=v=>v.decision==="skip"?"nessuna risposta":v.decision==="needs_owner"?`chiede a te: ${v.question||"cosa rispondo?"}${v.text?` (bozza: «${v.text}»)`:""}`:v.decision==="error"?"non riuscito":v.text||v.decision;
+$("brain-compare").onclick=()=>manage($("brain-compare"),async()=>{
+ const c=selected,epoch=generation;if(!c||c.jid.endsWith("@g.us"))throw Error("Seleziona una chat privata.");
+ const root=$("brain-results"),total=node("p","","muted");root.replaceChildren(total);
+ const data=await call("brain_cases",{jid:c.jid,limit:10});
+ if(selected!==c||generation!==epoch)return;
+ if(!data.cases.length){total.textContent="In questa chat non ci sono ancora abbastanza risposte tue da confrontare.";return}
+ const sum={classic:{same:0,like:0,n:0},single:{same:0,like:0,n:0}};let done=0;
+ for(const x of data.cases){
+  total.textContent=`Confronto ${done+1} di ${data.cases.length}…`;
+  const v=await call("brain_compare",{confirmed:true,jid:c.jid,mid:x.mid},90000);
+  if(selected!==c||generation!==epoch)return;
+  done++;const card=node("article",null,"brain-case");
+  card.append(node("p",x.incoming),node("p","Tu: "+(x.owner.join(" / ")||"nessuna risposta"),"muted"));
+  for(const k in BRAINS){const r=v[k];card.append(node("p",BRAINS[k]+": "+brainSays(r)));if(r.outcome==="same")sum[k].same++;if(Number.isFinite(r.likeness)){sum[k].like+=r.likeness;sum[k].n++}}
+  root.append(card);
  }
- if(!data.cases?.length)root.append(node("p","Nessun caso testuale idoneo.","muted"));
+ total.textContent=Object.keys(BRAINS).map(k=>`${BRAINS[k]}: stessa scelta tua in ${sum[k].same} casi su ${done}${sum[k].n?`, somiglianza ${(sum[k].like/sum[k].n).toFixed(1)} su 4`:""}`).join(" · ");
 });
-let voiceSettings=null, voiceView="calls", voiceBusy=false, voiceLoading=false, pairLoading=false, qrUrl=null, voicePending=null, voiceChosen=null;
+let voiceSettings=null, voiceBusy=false, voiceLoading=false, pairLoading=false, qrUrl=null, voicePending=null, voiceChosen=null;
 let routing=null,routeChosen=null,incomingBusy=false,incomingSignature="",lastPairRefresh=0,liveSelected=null,liveDismissed=null,liveBusy=false,liveSignature="",liveHistorySignature="";
 const voiceLabels={offer_sent:"Offerta inviata",accepted:"Accettata · connessione",media_ready:"Audio collegato",duration_limit:"Limite raggiunto",queued:"In coda",initializing:"Connessione",dialing:"Chiamata in avvio",ringing:"Squilla",connected:"In corso",completed:"Completata",ended:"Terminata",failed:"Errore",no_answer:"Nessuna risposta",rejected:"Rifiutata",cancelled:"Interrotta",unknown_no_retry:"Esito incerto"};
 const voiceActive=new Set(["offer_sent","accepted","media_ready","queued","initializing","dialing","ringing","connected"]);
@@ -457,7 +375,7 @@ function clearQr(){
   $("voice-qr").removeAttribute("src");$("voice-qr-area").hidden=true;
 }
 function resetVoice(){
-  for(const id of ["today-real-replies","gemini-model-results","today-inbox","today-call-list","today-proposals","today-integrations","today-review","today-work","today-decisions","today-favorites","universal-results","memory-review-list","calendar-results"])$(id).replaceChildren();$("universal-query").value="";$("memory-new-text").value="";favorites=[];$("person-alias").value="";$("person-alias-list").textContent="";$("person-profile").hidden=true;
+  $("gemini-model-results").replaceChildren();$("calendar-results").replaceChildren();
   geminiModelSelection=null;for(const [r] of GEMINI_ROLES){$("gemini-"+r).replaceChildren();$("gemini-"+r).disabled=true;$("gemini-test-"+r).disabled=true}$("gemini-model-save").disabled=true;$("gemini-model-status").textContent="Carica le impostazioni del provider.";
   routing=null;routeChosen=null;incomingSignature="";$("voice-incoming").hidden=true;$("voice-incoming-list").replaceChildren();$("voice-route-list").replaceChildren();$("voice-route-results").replaceChildren();$("voice-route-rule").hidden=true;
   clearQr();voiceSettings=null;voicePending=null;voiceChosen=null;voiceBusy=false;liveSelected=null;liveDismissed=null;liveSignature="";liveHistorySignature="";$("voice-live-panel").hidden=true;$("voice-live-transcript").replaceChildren();$("voice-live-summary").replaceChildren();
@@ -465,25 +383,20 @@ function resetVoice(){
   $("voice-confirm").checked=false;
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
-  $("chat-workspace").classList.remove("chat-open");showPage("messages");
 }
-const PAGE_NAMES=["today","messages","voice","search","memory","settings"];
+// Three areas; calls, search and memory are rooms inside them.
+const PAGES={today:"today",voice:"today",search:"today",people:"people",memory:"people",settings:"settings"};
 function showPage(name,settingsArea=null){
-  const available=PAGE_NAMES.filter(n=>$(n+"-page")&&$("nav-"+n));
-  const next=available.includes(name)?name:available.includes("today")?"today":available[0];
-  if(!next){notice("Interfaccia non aggiornata. Ricarica la pagina.");return false;}
-  for(const n of available){const active=n===next;$(n+"-page").hidden=!active;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active));}
-  if(next==="messages"&&!selected)$("chat-workspace").classList.remove("chat-open");if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential();$("nav-connections").classList.remove("active");$("nav-connections").setAttribute("aria-pressed","false");}window.scrollTo?.(0,0);
-  return next===name;
+  const next=PAGES[name]?name:"today";
+  for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
+  for(const n of new Set(Object.values(PAGES))){const active=PAGES[next]===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
+  if(next==="people"&&!selected)$("chat-workspace").classList.remove("chat-open");
+  if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+  window.scrollTo?.(0,0);
 }
-// Call history remains a single screen; all configuration is in Settings.
 function voiceSettingsVisible(){return !$("settings-page").hidden&&!$("setting-voice").hidden}
 function connectionSettingsVisible(){return !$("settings-page").hidden&&!$("setting-links").hidden}
 function voiceContextVisible(){return !$("voice-page").hidden||voiceSettingsVisible()||connectionSettingsVisible()}
-function showVoiceTab(tab){
-  voiceView="calls";$("voice-calls").hidden=false;
-  if(tab!=="calls"){showPage("settings");showSettingsArea(tab==="connection"?"links":"voice").catch(e=>notice(e.message))}
-}
 function renderVoiceSettings(s,fill){
   voiceSettings=s;
   $("voice-release").textContent=s.backend_release?`Runtime ${s.backend_release} · ${s.incoming_auto_answer?.mode==="all"?"Risposta automatica attiva":"Assistente vocale"}`:"Versione runtime non comunicata";
@@ -514,14 +427,18 @@ function renderVoiceSettings(s,fill){
     row("Motore VoIP",s.paired?"Pronto · verificato":s.pairing_active?"Verifica: "+(s.voip_stage||"avvio"):s.voip_reason?failureLabel(s.voip_reason):s.worker_installed?"Installato · da verificare":"Non disponibile"),
     row("Gemini Live",s.gemini?.ok?s.model+" · audio sintetico verificato":s.gemini?.status==="checking"?"Verifica audio in corso":s.key_configured?s.model+" · "+failureLabel(s.gemini?.reason):"Chiave non configurata"),
     row("Chiamate reali",s.live_call_verified?"Collaudate":"Da collaudare"),
-    row("Google Calendar · sola disponibilità",s.google_calendar?.connected?"Autorizzato":s.google_calendar?.configured?"Da autorizzare":"OAuth da configurare"));
-  if(s.google_calendar?.configured){
-    $("voice-connections").append(action(s.google_calendar.connected?"Scollega Google Calendar":"Autorizza Google Calendar",async()=>{
-      if(s.google_calendar.connected){if(!window.confirm("Rimuovere l’autorizzazione locale Google Calendar?"))return;await voiceCall("voice_google_disconnect");await refreshVoice(false);return;}
+    row("Google · agenda e posta",googleSummary(s.google_calendar)));
+  const google=s.google_calendar||{},linked=google.connected||google.mail;
+  if(google.configured){
+    if(!(google.connected&&google.mail)||google.mail_failing)$("voice-connections").append(action(linked?"Collega di nuovo Google":"Collega Google",async()=>{
       const grant=await voiceCall("voice_google_connect");
       if(grant.status!=="consent_required")throw Error("Configura prima OAuth Google.");
       const url=new URL(grant.authorization_url);if(url.origin!=="https://accounts.google.com")throw Error("Indirizzo OAuth non valido");
       window.location.assign(url.href);
+    }));
+    if(linked)$("voice-connections").append(action("Scollega Google",async()=>{
+      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      await voiceCall("voice_google_disconnect");await refreshVoice(false);
     }));
   }
   const usage=(title,reserved,max)=>{
@@ -544,7 +461,7 @@ async function refreshIncoming(){
       const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Bea risponderà tra "+o.auto_in+" s","muted"));
       const buttons=node("div",null,"voice-live-actions");
       for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Bea","delegate"]]){
-        const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");showVoiceTab("calls");await refreshVoice(false)}});buttons.append(b);
+        const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");await refreshVoice(false)}});buttons.append(b);
       }wrap.append(buttons);return wrap;
     }));
   }finally{incomingBusy=false}
@@ -597,18 +514,18 @@ function renderLiveDetail(d,c){
   $("voice-live-sync").textContent=(isActive(c)?"Aggiornato "+new Date().toLocaleTimeString("it-IT")+" · ":"")+"Trascrizione automatica, non verificata. Nessun audio grezzo conservato.";
 }
 async function refreshLive(){
-  if(liveBusy||!authenticated||$("voice-page").hidden||voiceView!=="calls"||document.hidden)return;
+  if(liveBusy||!authenticated||$("voice-page").hidden||document.hidden)return;
   liveBusy=true;const epoch=generation;
   try{
     const data=await voiceCall("voice_live");
-    if(epoch!==generation||!authenticated||$("voice-page").hidden||voiceView!=="calls")return;
+    if(epoch!==generation||!authenticated||$("voice-page").hidden)return;
     renderCalls(data.calls||[]);
     const current=(data.calls||[]).find(c=>isActive(c));
     if(current&&current.id!==liveDismissed&&current.id!==liveSelected){liveSelected=current.id;liveSignature="";$("voice-live-panel").hidden=false}
     const selected=(data.calls||[]).find(c=>c.id===liveSelected);
     if(!selected)return;
     const id=selected.id,detail=await voiceCall("voice_detail",{call_id:id});
-    if(epoch===generation&&authenticated&&liveSelected===id&&!$("voice-page").hidden&&voiceView==="calls"){ $("voice-live-panel").hidden=false;renderLiveDetail(detail,selected)}
+    if(epoch===generation&&authenticated&&liveSelected===id&&!$("voice-page").hidden){ $("voice-live-panel").hidden=false;renderLiveDetail(detail,selected)}
   }finally{liveBusy=false}
 }
 function renderCalls(calls){
@@ -632,6 +549,12 @@ function renderCalls(calls){
   parent.replaceChildren(...items);
   $("voice-dial").disabled=voiceBusy||!voiceReady(voiceSettings)||calls.some(isActive);
   if(!items.length){const empty=node("div",null,"voice-empty");empty.append(node("h3","Nessuna chiamata"),node("p","Gli esiti delle chiamate compariranno qui.","muted"));parent.append(empty)}
+}
+function googleSummary(g){
+  if(!g?.configured)return "Da configurare qui sopra, in Google OAuth";
+  if(!g.connected&&!g.mail)return "Da collegare. Bea legge soltanto: non invia e non cancella email.";
+  if(g.mail&&g.mail_failing)return "La posta non risponde: collega di nuovo Google";
+  return g.connected&&g.mail?"Agenda e posta collegate, sola lettura":g.mail?"Collegata solo la posta":"Collegata solo l’agenda";
 }
 async function refreshVoice(fill=false){
   if(voiceLoading)return;
@@ -675,6 +598,51 @@ async function refreshPair(){
     await refreshVoice(false);
   }finally{pairLoading=false}
 }
+$("voice-refresh").onclick=()=>manage($("voice-refresh"),()=>refreshVoice(false));
+$("voice-check").onclick=()=>manage($("voice-check"),async()=>{await voiceCall("voice_preflight");await refreshVoice(true);await refreshPair()});
+$("voice-pair").onclick=()=>manage($("voice-pair"),async()=>{renderPair(await voiceCall("voice_pair"));await refreshPair()});
+$("voice-enabled").onchange=()=>manage($("voice-enabled"),async()=>{
+  try{const s=await voiceCall("voice_save",{changes:{enabled:$("voice-enabled").checked}});renderVoiceSettings(s,true);voiceNotice(s.enabled?"Chiamate abilitate.":"Chiamate disabilitate.")}
+  catch(e){$("voice-enabled").checked=!!voiceSettings?.enabled;throw e}
+});
+submit("voice-budget-form",async()=>{
+  const changes={max_seconds:Number($("voice-max").value),ring_seconds:Number($("voice-ring").value),max_daily_seconds:Number($("voice-day").value)*60,max_monthly_seconds:Number($("voice-month").value)*60};
+  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Limiti salvati.");
+});
+submit("voice-agent-form",async()=>{
+  const model=$("voice-model").value.trim();
+  const changes={language:$("voice-language").value,voice:$("voice-name").value,instructions:$("voice-instructions").value,live_model:model===voiceSettings?.model?(voiceSettings?.live_model||""):model};
+  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Preferenze salvate.");
+});
+$("voice-recipient").addEventListener("input",()=>{voiceChosen=null;$("voice-candidates").replaceChildren()});
+submit("voice-call-form",async()=>{
+  if(voiceBusy||!voiceReady(voiceSettings))return;
+  if(!$("voice-confirm").checked)throw Error("Autorizza questa chiamata.");
+  voiceBusy=true;
+  const args={recipient:voiceChosen||$("voice-recipient").value.trim(),objective:$("voice-objective").value.trim(),max_duration_seconds:Number($("voice-duration").value),confirmed:true};
+  const fingerprint=JSON.stringify(args);
+  if(voicePending&&voicePending.fingerprint!==fingerprint){voiceBusy=false;throw Error("L’esito della richiesta precedente è incerto. Controlla lo storico prima di modificare l’incarico.")}
+  if(!voicePending)voicePending={fingerprint,id:crypto.randomUUID()};
+  try{
+    const d=await voiceCall("voice_start",{...args,request_id:voicePending.id});
+    voicePending=null;
+    if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
+    $("voice-confirm").checked=false;$("voice-objective").value="";$("voice-candidates").replaceChildren();
+    voiceNotice("Richiesta ricevuta. Controlla lo stato nello storico.");
+    await refreshVoice(false);
+  }catch(e){
+    // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
+    if(e.noCall){voicePending=null;voiceNotice(e.message);return}
+    voiceNotice("Richiesta non confermata: "+e.message+". Controlla lo storico; un nuovo tentativo identico non duplica la richiesta.");
+    const id=voicePending?.id;
+    try{
+      const data=await voiceCall("voice_overview");
+      if(data.calls.some(c=>c.id===id)){voicePending=null;$("voice-confirm").checked=false}
+      renderVoiceSettings(data.settings,false);renderCalls(data.calls);
+    }catch{}
+  }finally{voiceBusy=false;await refreshVoice(false).catch(()=>{})}
+});
+
 function renderIntegrations(b,c){
   $("bark-status").textContent=b.configured?(b.last_result?.provider_accepted?"Ultima richiesta accettata da Bark · consegna da verificare":"Pronto · prova consigliata"):"Configura la chiave Bark in Impostazioni · Connessioni";
   $("bark-previews").checked=!!b.previews;$("bark-previews").disabled=!b.configured;$("bark-enabled").checked=!!b.enabled;$("bark-enabled").disabled=!b.configured;$("bark-test").disabled=!b.configured;
@@ -690,7 +658,7 @@ $("bark-test").onclick=()=>manage($("bark-test"),async()=>{const r=await voiceCa
 $("icloud-contacts-enabled").onchange=()=>manage($("icloud-contacts-enabled"),async()=>{await voiceCall("icloud_contacts_save",{enabled:$("icloud-contacts-enabled").checked});await refreshIntegrations()});
 $("icloud-contacts-sync").onclick=()=>manage($("icloud-contacts-sync"),async()=>{await voiceCall("icloud_contacts_sync");voiceNotice("Sincronizzazione richiesta. Lo stato si aggiorna automaticamente.");await refreshIntegrations()});
 
-const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Fallback automatico"],["media","Foto, vocali, video e documenti"],["learning","Memoria e stile"],["reasoning","Ragionamento durante le chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
+const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Bea e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
 let geminiModelSelection=null,geminiModelBusy=false;
 function renderModelSettings(d){
   geminiModelSelection=d.selection||null;
@@ -747,133 +715,12 @@ submit("gemini-model-form",()=>modelOperation(async epoch=>{
   if(result.tests?.length)$("gemini-model-results").replaceChildren(...result.tests.map(r=>modelResult(GEMINI_ROLES.find(([id])=>id===r.role)?.[1]||r.role,r)));
 }));
 
-function clearIssuedApiKey(){
-  $("api-key-token").value="";
-  $("api-key-issued").hidden=true;clearWebhookSecret();
-}
-function resetApiKeys(){
-  clearIssuedApiKey();$("api-keys-list").replaceChildren();
-  $("api-key-form").reset();$("webhook-form").reset();$("webhook-list").replaceChildren();$("webhook-id").replaceChildren();$("api-keys-panel").open=false;
-  $("api-keys-status").textContent="Apri per consultare le chiavi.";
-}
-function showIssuedApiKey(result){
-  if(!authenticated||!result.token)return;
-  $("api-key-token").value=result.token;
-  $("api-key-issued").hidden=false;
-  $("api-key-token").focus();$("api-key-token").select();
-}
-async function loadApiKeys(){
-  const epoch=generation;
-  const data=await call("integrator_list");
-  if(!authenticated||epoch!==generation)return;
-  $("api-keys-status").textContent=data.configured?"API configurate":"Chiavi gestibili; REST integratori non ancora attive sul backend.";
-  $("api-keys-list").replaceChildren(...(data.items||[]).map(item=>{
-    const active=item.enabled&&!item.expired;
-    const actions=node("div",null,"actions");
-    if(active)actions.append(action("Ruota",async()=>{
-      if(!window.confirm("Sostituire la chiave "+item.id+"? La precedente non sarà più valida."))return;
-      clearIssuedApiKey();const r=await call("integrator_rotate",{id:item.id,confirmed:true});showIssuedApiKey(r);await loadApiKeys();
-    }),action("Revoca",async()=>{
-      if(!window.confirm("Revocare definitivamente questa chiave?"))return;
-      clearIssuedApiKey();await call("integrator_revoke",{id:item.id,confirmed:true});await loadApiKeys();
-    }));
-    return row(item.id,(active?"Attiva":item.expired?"Scaduta":"Revocata")+" · "+item.daily_limit+" richieste/giorno · "+item.chats.length+" chat · "+item.scopes.join(", "),actions);
-  }));
-  await loadWebhooks(data.items||[],epoch);
-}
-$("api-keys-panel").addEventListener("toggle",()=>{
-  if(!authenticated||!$("api-keys-panel").open){clearIssuedApiKey();return}
-  manage(null,loadApiKeys);
-});
-$("api-keys-refresh").onclick=()=>manage($("api-keys-refresh"),loadApiKeys);
-$("api-key-hide").onclick=clearIssuedApiKey;
-submit("api-key-form",async()=>{
-  if(!$("api-key-confirm").checked)throw Error("Conferma i permessi.");
-  const scopes=[...$("api-key-form").querySelectorAll('input[name="api-scope"]:checked')].map(e=>e.value);
-  const chats=[...new Set($("api-key-chats").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
-  if(!scopes.length||chats.length>100)throw Error("Seleziona almeno un permesso e non più di 100 chat.");
-  if(scopes.some(s=>s.startsWith("messages:")||s.startsWith("media:"))&&!chats.length)throw Error("Indica le chat autorizzate.");
-  clearIssuedApiKey();
-  const r=await call("integrator_create",{scopes,chats,daily_limit:Number($("api-key-limit").value),days:Number($("api-key-days").value),confirmed:true});
-  $("api-key-form").reset();showIssuedApiKey(r);await loadApiKeys();
-});
-
-function clearWebhookSecret(){$("webhook-secret").value="";$("webhook-issued").hidden=true;}
-$("webhook-hide").onclick=clearWebhookSecret;
-async function loadWebhooks(keys,epoch){
-  const eligible=keys.filter(k=>k.enabled&&!k.expired&&k.scopes.includes("messages:read")&&k.scopes.includes("webhooks:status")&&k.chats.length);
-  const selection=$("webhook-id").value;
-  $("webhook-id").replaceChildren(...eligible.map(k=>{const o=node("option",k.id);o.value=k.id;return o}));
-  if(eligible.some(k=>k.id===selection))$("webhook-id").value=selection;
-  const result=await call("integrator_webhook_list");
-  if(!authenticated||epoch!==generation)return;
-  $("webhook-status").textContent=result.enabled?"Webhook abilitati":"Configurazione disponibile; attivazione backend necessaria.";
-  $("webhook-list").replaceChildren(...(result.items||[]).map(w=>row(w.id,w.url+" · "+w.chats.length+" chat · "+(w.active&&result.enabled?"attivo":"non attivo"),action("Rimuovi",async()=>{
-    if(!window.confirm("Rimuovere questo webhook e annullare le consegne in attesa?"))return;
-    clearWebhookSecret();await call("integrator_webhook_remove",{id:w.id,confirmed:true});await loadApiKeys();
-  }))));
-}
-submit("webhook-form",async()=>{
-  const epoch=generation,id=$("webhook-id").value,url=$("webhook-url").value.trim();
-  const chats=[...new Set($("webhook-chats").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
-  if(!id||!chats.length||!$("webhook-confirm").checked)throw Error("Conferma integrazione, endpoint e chat.");
-  clearWebhookSecret();
-  const r=await call("integrator_webhook_save",{id,url,chats,confirmed:true});
-  if(!authenticated||epoch!==generation)return;
-  $("webhook-form").reset();$("webhook-secret").value=r.signing_secret||"";$("webhook-issued").hidden=false;
-  $("webhook-secret").select();await loadApiKeys();
-});
-
-let v18CostRevision=null,v18PriceRevision=null,v18FreeRevision=null,v18ReactiveRevision=null,v18FreeHold=null;
-let v18RunOptions=new Map();
-
-function renderFreeCandidates(candidates){
- const root=$("v18-free-candidates");root.replaceChildren();
- for(let i=0;i<4;i++){
-  const row=node("div",null,"candidate-row"),a=node("label","Modello "+(i+1)),b=node("label","Provider");
-  const model=node("input"),provider=node("input");model.type=provider.type="text";model.maxLength=200;provider.maxLength=120;model.placeholder="autore/modello:free";provider.placeholder="provider";model.spellcheck=provider.spellcheck=false;
-  model.dataset.field="model";provider.dataset.field="provider";model.value=candidates[i]?.model||"";provider.value=candidates[i]?.provider||"";a.append(model);b.append(provider);row.append(a,b);root.append(row);
- }
-}
-function readFreeCandidates(){
- const rows=[];
- for(const row of $("v18-free-candidates").querySelectorAll(".candidate-row")){
-  const model=row.querySelector('[data-field="model"]').value.trim(),provider=row.querySelector('[data-field="provider"]').value.trim();
-  if(!model&&!provider)continue;
-  if(!model||!provider)throw Error("Indica modello e provider per ogni candidato.");
-  rows.push({model,provider});
- }
- return rows;
-}
-function renderFreeRuns(runs,configs){
- v18RunOptions=new Map();
- for(const r of runs||[]){
-  if(typeof r.model!=="string"||!r.model.startsWith("openrouter:")||!r.run_id)continue;
-  const raw=r.model.slice("openrouter:".length),at=raw.lastIndexOf("@");
-  if(at<1)continue;
-  v18RunOptions.set(r.run_id,{model:raw.slice(0,at),provider:raw.slice(at+1),run_id:r.run_id});
- }
- for(const v of configs){if(v?.run_id&&!v18RunOptions.has(v.run_id))v18RunOptions.set(v.run_id,{model:v.model,provider:v.provider,run_id:v.run_id});}
- for(const [index,id] of ["v18-free-extractor","v18-free-reviewer","v18-reactive-model"].entries()){
-  const el=$(id);el.replaceChildren(benchmarkOption("","Seleziona una sessione benchmark"),...[...v18RunOptions.values()].map(v=>benchmarkOption(v.run_id,v.model+" · "+v.provider+" · "+v.run_id.slice(0,8))));
-  el.value=configs[index]?.run_id||"";
- }
-}
-function chosenFreeRun(id){return v18RunOptions.get($(id).value)||null}
-function toggleFreeMode(){
- const mode=$("v18-free-mode").value;
- $("v18-free-extractor").disabled=mode==="off";
- $("v18-free-reviewer").disabled=mode!=="free";
-}
-$("v18-free-mode").onchange=toggleFreeMode;
-function resetV18Costs(){v18RunOptions.clear();$("v18-free-candidates").replaceChildren();resetV18Attempts();v18CostRevision=null;v18PriceRevision=null;v18FreeRevision=null;v18ReactiveRevision=null;v18FreeHold=null;$("v18-reactive-form").reset();$("v18-reactive-save").disabled=true;$("v18-free-hold-clear").hidden=true;$("v18-free-form").reset();$("v18-free-save").disabled=true;$("v18-free-status").textContent="";$("v18-price-form").reset();$("v18-price-save").disabled=true;$("v18-price-status").textContent="";$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-audio").value="";$("v18-cost-confirm").checked=false;$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
-async function loadV18Costs(){const epoch=generation;const [c,b,p,f,r,runs]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule"),call("v18_price_status"),call("v18_free_models_status"),call("v18_free_reactive_status"),call("v18_benchmark_runs")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;v18PriceRevision=p.revision;v18FreeRevision=f.revision;v18ReactiveRevision=r.revision;v18FreeHold=f.cost_hold||null;$("v18-free-hold-clear").hidden=!v18FreeHold;$("v18-reactive-enabled").checked=r.enabled===true;renderFreeRuns(runs.runs,[f.extractor,f.reviewer,r.candidate]);$("v18-reactive-chats").value=(r.chat_jids||[]).join("\n");$("v18-reactive-confirm").checked=false;$("v18-reactive-save").disabled=false;renderFreeCandidates(f.candidates||[]);$("v18-free-mode").value=f.enabled?"free":f.hybrid?"hybrid":"off";toggleFreeMode();$("v18-free-confirm").checked=false;$("v18-free-save").disabled=false;$("v18-free-status").textContent=f.enabled?"Modalità gratuita attiva; qualifica sintetica, non certificazione semantica.":f.hybrid?"Ibrido: estrazione gratuita e verifica Gemini Decision API.":"Modelli da qualificare.";$("v18-prices").value=JSON.stringify(p.prices||{},null,2);$("v18-price-confirm").checked=false;$("v18-price-save").disabled=false;$("v18-price-status").textContent=p.source==="dashboard"?"Massimali salvati · routing economico con budget attivo.":"Massimali non ancora configurati dalla dashboard.";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-audio").value=c.configured?String(c.audio_reserved/1e6):"";$("v18-cost-confirm").checked=false;$("v18-cost-save").disabled=false;$("v18-cost-status").textContent=c.configured?"Residuo contabile stimato: $"+(c.remaining/1e6).toFixed(6)+" · "+(c.settled_attempts||0)+" costi riconciliati, "+((c.unknown_attempts||0)+(c.reserved_attempts||0))+" riserve non riconciliate. Riserva stimata, non fattura. Per le chiamate imposta un massimale per sessione e modello (live_session_bounded:MODELLO e voice_probe_bounded:MODELLO).":"Nessun budget configurato. Serve una configurazione prezzi verificata prima dell'attivazione."; $("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.free_only?"Percorso gratuito esclusivo configurato, nessun fallback a pagamento.":b.hybrid?"Estrazione gratuita e verifica Gemini Decision API.":"Percorso Gemini precedente; modelli gratuiti da qualificare.";}
+let v18CostRevision=null,v18PriceRevision=null;
+function resetV18Costs(){resetV18Attempts();v18CostRevision=null;v18PriceRevision=null;$("v18-price-form").reset();$("v18-price-save").disabled=true;$("v18-price-status").textContent="";$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-audio").value="";$("v18-cost-confirm").checked=false;$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
+async function loadV18Costs(){const epoch=generation;const [c,b,p]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule"),call("v18_price_status")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;v18PriceRevision=p.revision;$("v18-prices").value=JSON.stringify(p.prices||{},null,2);$("v18-price-confirm").checked=false;$("v18-price-save").disabled=false;$("v18-price-status").textContent=p.source==="dashboard"?"Massimali salvati · routing economico con budget attivo.":"Massimali non ancora configurati dalla dashboard.";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-audio").value=c.configured?String(c.audio_reserved/1e6):"";$("v18-cost-confirm").checked=false;$("v18-cost-save").disabled=false;$("v18-cost-status").textContent=c.configured?"Residuo contabile stimato: $"+(c.remaining/1e6).toFixed(6)+" · "+(c.settled_attempts||0)+" costi riconciliati, "+((c.unknown_attempts||0)+(c.reserved_attempts||0))+" riserve non riconciliate. Riserva stimata, non fattura. Per le chiamate imposta un massimale per sessione e modello (live_session_bounded:MODELLO e voice_probe_bounded:MODELLO).":"Nessun budget configurato. Serve una configurazione prezzi verificata prima dell'attivazione."; $("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Bea studia le chat passate solo nella fascia scelta.":"Bea studia le chat passate quando è libera.";}
 function microUSD(value){if(!/^\d+(?:\.\d{1,6})?$/.test(value))throw Error("Importo non valido.");const [a,b=""]=value.split(".");const n=Number(a)*1e6+Number(b.padEnd(6,"0"));if(!Number.isSafeInteger(n)||n>1e12)throw Error("Importo non valido.");return n;}
 submit("v18-cost-form",async()=>{if(v18CostRevision===null||!$("v18-cost-confirm").checked)throw Error("Conferma il budget.");const total=microUSD($("v18-total").value),audio=microUSD($("v18-audio").value);if(audio>total)throw Error("Riserva superiore al budget.");await call("v18_cost_configure",{confirmed:true,total_micros:total,audio_micros:audio,expected_revision:v18CostRevision});await loadV18Costs();notice("Budget salvato.");});
 submit("v18-price-form",async()=>{if(v18PriceRevision===null||!$("v18-price-confirm").checked)throw Error("Conferma i massimali.");let prices;try{prices=JSON.parse($("v18-prices").value)}catch{throw Error("Tabella JSON non valida.")}await call("v18_price_configure",{confirmed:true,prices,expected_revision:v18PriceRevision});await loadV18Costs();notice("Massimali salvati.");});
-$("v18-free-hold-clear").onclick=()=>manage($("v18-free-hold-clear"),async()=>{if(!v18FreeHold||!window.confirm("Hai verificato il costo effettivo presso OpenRouter?"))return;await call("v18_free_hold_clear",{confirmed:true,expected:v18FreeHold});await loadV18Costs();});
-submit("v18-reactive-form",async()=>{if(v18ReactiveRevision===null||!$("v18-reactive-confirm").checked)throw Error("Conferma il routing.");await call("v18_free_reactive_save",{confirmed:true,expected_revision:v18ReactiveRevision,enabled:$("v18-reactive-enabled").checked,candidate:chosenFreeRun("v18-reactive-model"),chat_jids:$("v18-reactive-chats").value.split(/\s+/).filter(Boolean)},60000);await loadV18Costs();notice("Routing salvato.");});
-submit("v18-free-form",async()=>{if(v18FreeRevision===null||!$("v18-free-confirm").checked)throw Error("Autorizza il trattamento dei dati prima di attivare OpenRouter.");const mode=$("v18-free-mode").value;const candidates=readFreeCandidates();const extractor=mode==="off"?null:chosenFreeRun("v18-free-extractor"),reviewer=mode==="free"?chosenFreeRun("v18-free-reviewer"):null;if(mode!=="off"&&!extractor||mode==="free"&&!reviewer)throw Error("Seleziona le sessioni benchmark richieste.");await call("v18_free_models_save",{confirmed:true,expected_revision:v18FreeRevision,enabled:mode==="free",hybrid:mode==="hybrid",candidates,extractor,reviewer});await loadV18Costs();await loadV18Benchmarks();notice("Configurazione OpenRouter salvata.");});
 submit("v18-batch-form",async()=>{const window=$("v18-batch-enabled").checked?{start:$("v18-batch-start").value,end:$("v18-batch-end").value,timezone:"Europe/Rome",days:[1,2,3,4,5,6,7]}:null;await call("v18_memory_schedule_save",{confirmed:true,window});await loadV18Costs();notice("Fascia salvata.");});
 
 let v18ConnectionEpoch=0;
@@ -882,12 +729,12 @@ function cancelV18Credential(){
 }
 function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("v18-connections-status").textContent="";}
 const connectionMeta={
-  GEMINI_API_KEY:{mark:"G",hint:"Risposte, decisioni e memoria",url:"https://aistudio.google.com/apikey"},
-  OPENROUTER_API_KEY:{mark:"O",hint:"Modelli alternativi e gratuiti",url:"https://openrouter.ai/keys"},
+  GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
+  OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
   WACOPILOT_BARK_DEVICE_KEY:{mark:"B",hint:"Notifiche sul tuo iPhone"},
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
   ICLOUD_CONTACTS:{mark:"R",hint:"Rubrica in sola lettura"},
-  GOOGLE_OAUTH:{mark:"G",hint:"Autorizzazione Google Calendar"}
+  GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"}
 };
 function renderV18Connection(item,ready){
   const meta=connectionMeta[item.name]||{mark:"·",hint:"Servizio esterno"};
@@ -905,7 +752,7 @@ function renderV18Connection(item,ready){
   }
   const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.paired?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
   const secret=node("input");secret.type="password";secret.maxLength=4096;secret.required=true;secret.autocomplete="off";secret.spellcheck=false;secret.autocapitalize="off";
-  secret.placeholder=item.configured?"Inserisci una nuova chiave":item.name==="OPENROUTER_API_KEY"?"sk-or-v1-…":"Incolla la chiave";
+  secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
   const feedback=node("p","","connection-feedback");feedback.setAttribute("role","status");
   const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Sostituisci":"Collega","primary");
@@ -951,19 +798,6 @@ async function loadV18Connections(){
 }
 $("v18-connections-refresh").onclick=()=>manage($("v18-connections-refresh"),loadV18Connections);
 
-let v18BenchmarkEpoch=0,v18BenchmarkBusy=false,v18BenchmarkStopped=false;
-function resetV18Benchmark(){v18BenchmarkEpoch++;v18BenchmarkStopped=true;v18BenchmarkBusy=false;for(const id of ["v18-benchmark-model","v18-benchmark-run"]){$(id).replaceChildren();$(id).disabled=true;}for(const id of ["v18-benchmark-start","v18-benchmark-next","v18-benchmark-stop"])$(id).disabled=true;$("v18-benchmark-results").replaceChildren();$("v18-benchmark-status").textContent="";}
-function benchmarkOption(value,label){const el=node("option",label);el.value=value;return el;}
-function renderV18Benchmark(v){$("v18-benchmark-status").dataset.runId=v.run_id||"";$("v18-benchmark-status").textContent=(v.run_id?"Run "+v.run_id+" · ":"")+v.attempted+"/"+v.total+" casi · "+v.correct+" corretti · "+v.failures+" errori · "+v.uncertain+" incerti"+(v.complete?" · completato":"");$("v18-benchmark-results").replaceChildren(...v.results.map(x=>row("Caso "+(x.index+1),x.state==="uncertain"?"Esito incerto, non ripetuto":("Atteso: "+x.expected+" · ottenuto: "+(x.predicted||"errore")+" · "+x.latency_ms+" ms"))));$("v18-benchmark-next").disabled=v.attempted>=v.total;}
-async function loadV18Benchmarks(preferred){const epoch=generation,local=++v18BenchmarkEpoch;const [c,r]=await Promise.all([call("v18_benchmark_catalog"),call("v18_benchmark_runs")]);if(!authenticated||epoch!==generation||local!==v18BenchmarkEpoch)return;$("v18-benchmark-count").textContent=String(c.cases)+" casi sintetici";const m=$("v18-benchmark-model"),s=$("v18-benchmark-run");m.replaceChildren(...c.models.map(x=>benchmarkOption(x,x)));m.disabled=!c.models.length;$("v18-benchmark-start").disabled=m.disabled;s.replaceChildren(...r.runs.map(x=>benchmarkOption(x.run_id,x.model+" · "+new Date(x.created_ms).toLocaleString("it-IT"))));s.disabled=!r.runs.length;if(preferred)s.value=preferred;if(s.value)await loadV18BenchmarkProgress();else $("v18-benchmark-status").textContent="Nessuna valutazione registrata.";}
-async function loadV18BenchmarkProgress(){const id=$("v18-benchmark-run").value,epoch=generation,local=v18BenchmarkEpoch;if(!id)return;const v=await call("v18_benchmark_progress",{run_id:id});if(authenticated&&epoch===generation&&local===v18BenchmarkEpoch&&id===$("v18-benchmark-run").value)renderV18Benchmark(v);}
-$("v18-benchmark-refresh").onclick=()=>manage($("v18-benchmark-refresh"),()=>loadV18Benchmarks());
-$("v18-benchmark-start").onclick=()=>manage($("v18-benchmark-start"),async()=>{if(v18BenchmarkBusy)return;const r=await call("v18_benchmark_start",{model:$("v18-benchmark-model").value,confirmed:true});await loadV18Benchmarks(r.run_id);});
-$("v18-benchmark-run").onchange=()=>manage(null,loadV18BenchmarkProgress);
-$("v18-benchmark-stop").onclick=()=>{v18BenchmarkStopped=true;};
-$("v18-benchmark-next").onclick=()=>manage(null,async()=>{if(v18BenchmarkBusy)return;const id=$("v18-benchmark-run").value,epoch=generation,local=v18BenchmarkEpoch;if(!id)return;v18BenchmarkBusy=true;v18BenchmarkStopped=false;$("v18-benchmark-stop").disabled=false;$("v18-benchmark-start").disabled=true;$("v18-benchmark-run").disabled=true;$("v18-benchmark-refresh").disabled=true;$("v18-benchmark-next").disabled=true;try{for(let i=0;i<200&&!v18BenchmarkStopped&&authenticated&&epoch===generation&&local===v18BenchmarkEpoch;i++){const v=await call("v18_benchmark_advance",{run_id:id,confirmed:true},35000);if(epoch!==generation||local!==v18BenchmarkEpoch)return;renderV18Benchmark(v);$("v18-benchmark-next").disabled=true;if(v.attempted>=v.total||v.failures>0||v.uncertain>0)break;}}finally{if(epoch===generation&&local===v18BenchmarkEpoch){v18BenchmarkBusy=false;$("v18-benchmark-stop").disabled=true;$("v18-benchmark-start").disabled=false;$("v18-benchmark-run").disabled=false;$("v18-benchmark-refresh").disabled=false;await loadV18BenchmarkProgress();}}});
-
-
 let v18CalendarSelection=null;
 function resetV18CalendarSelection(){v18CalendarSelection=null;$("v18-calendar-selection").hidden=true;$("v18-calendar-options").replaceChildren();$("v18-calendar-selection-status").textContent="";}
 $("v18-calendar-cancel").onclick=resetV18CalendarSelection;
@@ -1002,8 +836,7 @@ $("v18-cost-attempts-refresh").onclick=()=>manage(null,()=>loadV18Attempts(v18At
 $("v18-cost-attempts-prev").onclick=()=>manage(null,()=>loadV18Attempts(Math.max(0,v18AttemptsOffset-50)));
 $("v18-cost-attempts-next").onclick=()=>manage(null,()=>loadV18Attempts(v18AttemptsOffset+50));
 let favorites=[];
-async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[];$("today-favorites").replaceChildren(...favorites.map(c=>row(c.name,"Contatto preferito",action("Apri",async()=>{showPage("messages");await choose(c)}))));if(!favorites.length)$("today-favorites").append(node("p","Aggiungi preferiti dalla scheda persona.","muted"))}
-$("person-favorite").onclick=()=>manage($("person-favorite"),async()=>{const c=selected;if(!c)return;favorites=await call("favorite_save",{jid:c.jid,name:c.name,enabled:!favorites.some(f=>f.jid===c.jid)});if(selected===c)$("person-favorite").textContent=favorites.some(f=>f.jid===c.jid)?"Rimuovi dai preferiti":"Aggiungi ai preferiti"});
+async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[]}
 const modeDescriptions={normal:"Rispetta tutte le regole per contatto.",manual:"Sospende tutte le risposte automatiche. Le azioni manuali restano disponibili."};
 let modeDirty=false;
 const ruleLabel=r=>r==="authorized"?"solo autorizzazioni esistenti":r==="selected"?"solo eccezioni selezionate":"sospese";
@@ -1016,16 +849,52 @@ async function loadModeProfile(){const mode=$("profile-mode").value,p=await call
 $("profile-mode").onchange=()=>manage(null,loadModeProfile);
 $("mode-profile-form").parentElement.addEventListener("toggle",e=>{if(e.currentTarget.open)loadModeProfile().catch(x=>notice(x.message))});
 submit("mode-profile-form",async()=>{if(!$("profile-confirm").checked)throw Error("Conferma le restrizioni.");const get=id=>[...$(id).querySelectorAll('input:checked')].map(e=>e.value);await call("global_mode_profile_save",{mode:$("profile-mode").value,messages:$("profile-messages").value,calls:$("profile-calls").value,message_jids:get("profile-message-list"),call_jids:get("profile-call-list"),confirmed_by_user:true});$("profile-confirm").checked=false;await previewMode();notice("Profilo modalità salvato.")});
-async function openTranscript(id){showPage("voice");showVoiceTab("calls");await refreshVoice(false);selectLive(id)}
+$("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Bea usa il nuovo cervello.":"Bea usa il cervello attuale.")});
+async function loadBrain(){const v=await call("brain");$("brain-engine").value=v.engine}
+
+const SETTING_AREAS=["bea","voice","links","security","advanced"];
+let selectedSetting="bea";
+async function showSettingsArea(area){
+  const next=SETTING_AREAS.includes(area)?area:selectedSetting;
+  selectedSetting=next;
+  for(const name of SETTING_AREAS){
+    const active=name===next;
+    $("setting-"+name).hidden=!active;
+    $("settings-"+name+"-open").classList.toggle("active",active);
+    $("settings-"+name+"-open").setAttribute("aria-pressed",String(active));
+  }
+  if(next!=="links"){clearQr();cancelV18Credential();}
+  if(next==="links")await loadV18Connections();
+  if(next==="advanced")await loadModelSettings();
+  if(next==="bea"||next==="advanced")await refreshToday();
+  if(next==="security")await loadAccountSettings();
+  if(next==="voice"||next==="links"){await refreshVoice(true);if(next==="links")await refreshPair()}
+}
+for(const name of SETTING_AREAS)$("settings-"+name+"-open").onclick=()=>manage($("settings-"+name+"-open"),()=>showSettingsArea(name));
+$("nav-settings").onclick=()=>{showPage("settings",selectedSetting)};
+$("voice-settings-shortcut").onclick=()=>{showPage("settings","voice")};
+$("voice-model-settings").onclick=()=>{showPage("settings","advanced")};
+
+$("probe").onclick=()=>manage($("probe"),async()=>{const r=await call("probe");await refresh();notice(r.ok?"Il modello ha risposto.":r.error||"Verifica già in corso.");});
+$("backup").onclick=()=>manage($("backup"),async()=>{const r=await call("backup",{},90000);await refresh();notice(r.ok?"Backup verificato: "+r.databases+" database.":r.error||"Backup già in corso.");});
+
+$("v20-operations-refresh").onclick=()=>manage($("v20-operations-refresh"),async()=>{
+ const epoch=generation;const v=await call("v20_operational_history",{});if(!authenticated||epoch!==generation)return;
+ const box=$("v20-operations-list");box.replaceChildren();
+ const rows=v.events||[];box.append(node("p",rows.length+" eventi persistiti · "+(v.crash_tail_not_guaranteed?"Gli ultimi eventi prima di un arresto potrebbero non essere persistiti.":""),"muted"));
+ for(const e of rows)box.append(row(e.component+" / "+e.event+" · "+e.code,new Date(e.at).toLocaleString("it-IT")+" · "+e.level+" · "+e.elapsed_ms+" ms · "+e.count));
+});
+async function openTranscript(id){showPage("voice");await refreshVoice(false);selectLive(id)}
 $("nav-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("nav-memory").onclick=()=>manage($("nav-memory"),async()=>{showPage("memory");await loadMemory()});
+$("open-memory").onclick=()=>manage($("open-memory"),async()=>{memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
+$("memory-back").onclick=()=>{showPage("people")};
 document.addEventListener("keydown",e=>{if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
 submit("universal-form",async()=>{
  const q=$("universal-query").value.trim();const d=await call("universal_search",{query:q});
  const root=$("universal-results");root.replaceChildren();
  const section=(title,rows)=>{root.append(node("h3",title));if(!rows.length)root.append(node("p","Nessun risultato.","muted"));else root.append(...rows)};
- section("Contatti",(d.contacts||[]).map(c=>row(c.name,contactMatchLabel(c),action("Apri",async()=>{showPage("messages");await choose({...c,jid:c.preferred_chat_jid||c.jid})}))));
- section("Messaggi",(d.messages||[]).map(m=>row(m.content||"Allegato",m.timestamp||"",action("Apri chat",async()=>{showPage("messages");await choose({jid:m.chat_jid,name:m.chat_jid})}))));
+ section("Contatti",(d.contacts||[]).map(c=>row(c.name,contactMatchLabel(c),action("Apri",()=>openPerson({...c,jid:c.preferred_chat_jid||c.jid})))));
+ section("Messaggi",(d.messages||[]).map(m=>row(m.content||"Allegato",m.timestamp||"",action("Apri chat",()=>openPerson({jid:m.chat_jid,name:m.chat_jid})))));
  section("Trascrizioni",(d.transcripts||[]).map(t=>row(t.text,fmt(t.at_ms/1000),action("Apri telefonata",()=>openTranscript(t.call_id)))));
  section("Memorie",(d.memory||[]).map(m=>row(m.data?.text||"",m.data?.confirmed_by_user?"Confermata":"Da rivedere")));
  const media=d.media?.items||d.media?.results||d.media?.media||[];section("Allegati",Array.isArray(media)?media.map(m=>row(m.filename||m.caption||m.media_type||"Allegato",m.timestamp||"")):[]);
@@ -1140,12 +1009,6 @@ $("work-cancel").onclick=resetWorkEditor;
 submit("work-form",async()=>{const title=$("work-title").value.trim();if(!title)throw Error("Inserisci un titolo.");const stamp=id=>$(id).value?new Date($(id).value).toISOString():null;const args={changes:{title,due_at:stamp("work-due"),remind_at:stamp("work-remind")}};if(editingWork)args.record_id=editingWork;await call("organizer_work_save",args);resetWorkEditor();notice("Impegno salvato.");await refreshToday()});
 for(const id of ["organizer-reminders","organizer-hour","organizer-zone"])$(id).addEventListener("input",()=>{organizerDirty=true});
 submit("organizer-form",async()=>{const h=$("organizer-hour").value;const d=await call("organizer_configure",{settings:{confirmed_by_user:true,reminders_enabled:$("organizer-reminders").checked,digest_hour:h===""?null:Number(h),timezone:$("organizer-zone").value}});organizerDirty=false;organizerSettings(d);notice("Preferenze promemoria salvate.");await refreshToday()});
-function isPendingInvitation(p){
-  if(p?.state!=="pending"||p.proposal?.kind!=="calendar")return false;
-  const e=String(p.proposal.evidence||"").toLowerCase();
-  if(/\b(?:non ti invito|già accettato|non sei invitato)\b/u.test(e))return false;
-  return /(?:\bti invito\b|\bsei invitat[oa]\b|\b(?:vuoi|puoi|riesci a|ti va di|ti andrebbe di) (?:venire|partecipare|unirti|esserci)\b|\b(?:confermi|accetti) (?:la tua presenza|l['’]invito|la partecipazione)\b|\byou(?: are|'re) invited\b)/u.test(e);
-}
 function guardianSummary(g){
   if(!g||g.state==="unavailable")return "Stato non disponibile";
   if(g.state==="checking")return "Controllo iniziale in corso";
@@ -1171,7 +1034,7 @@ function adaptiveSummary(s,f){
 }
 const decisionFeedbackLabels={correct:"Corretta",should_reply:"Doveva rispondere",should_skip:"Doveva tacere",should_review:"Doveva chiedermi"};
 function decisionFeedbackRow(r){
-  const el=row(r.state==="accepted"?"Invio accettato da WhatsApp":r.state==="draft_ready"?"Bozza pronta":label(r.state),[state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione",fmt(r.at),decisionReason(r.reason),r.feedback?"Valutazione: "+(decisionFeedbackLabels[r.feedback]||"Registrata"):""].filter(Boolean).join(" · "),action("Apri",async()=>{showPage("messages");await choose({jid:r.jid,name:state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione"})}));
+  const el=row(r.state==="accepted"?"Invio accettato da WhatsApp":r.state==="draft_ready"?"Bozza pronta":label(r.state),[state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione",fmt(r.at),decisionReason(r.reason),r.feedback?"Valutazione: "+(decisionFeedbackLabels[r.feedback]||"Registrata"):""].filter(Boolean).join(" · "),action("Apri",()=>openPerson({jid:r.jid,name:state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione"})));
   if(r.reviewable||r.feedback){
     const panel=node("div",null,"actions");panel.hidden=true;
     const save=async value=>{await call("decision_feedback_save",{jid:r.jid,mid:r.mid,event_updated_ms:r.event_updated_ms,label:value});await refreshToday()};
@@ -1181,215 +1044,99 @@ function decisionFeedbackRow(r){
   }
   return el;
 }
-async function loadBlindReview(){
-  const epoch=generation;const root=$("blind-review");root.replaceChildren(node("p","Caricamento…","muted"));
-  const [result,metrics]=await Promise.all([call("blind_review_next"),call("blind_review_metrics")]);
-  if(!authenticated||epoch!==generation)return;
-  root.replaceChildren(node("p",`${metrics.labeled_total||0} valutazioni · ${metrics.samples||0} decisioni storiche confrontabili`,"muted"));
-  const bm=metrics.current_engine_sandbox;if(bm)root.append(node("p",`Motore attuale: ${bm.samples||0} casi · accuracy ${bm.accuracy==null?"—":(bm.accuracy*100).toFixed(1)+"%"} · F1 ${bm.macro_f1==null?"—":bm.macro_f1.toFixed(3)}`,"muted"));
-  const c=result.case;if(!c){root.append(node("p","Nessun caso disponibile."));return}
-  for(const t of c.context||[])root.append(node("p",(t.role==="contact"?"Contatto: ":"Messaggio precedente: ")+t.text,"muted"));
-  root.append(node("h3","Messaggio da valutare"),node("p",state?.contacts?.find(x=>x.jid===c.jid)?.name||"Conversazione privata","muted"),node("p",c.incoming));
-  const answer=node("textarea");answer.maxLength=4000;answer.rows=3;answer.placeholder="Come avresti voluto che rispondesse? (facoltativo)";answer.setAttribute("aria-label","Risposta desiderata");root.append(answer);
-  const buttons=node("div",null,"actions");root.append(buttons);
-  const save=async label=>{const r=await call("blind_review_save",{jid:c.jid,mid:c.mid,revision:c.revision,label,expected_reply:label==="reply"?answer.value.trim():""});if(!authenticated||epoch!==generation)return;root.replaceChildren(node("p","Valutazione salvata. Nessun messaggio inviato."),node("p","Esito osservato: "+labelBlindState(r.observed_state),"muted"));if(r.following_manual_candidate)root.append(node("p","Messaggio manuale successivo: "+r.following_manual_candidate));const compared=node("div");root.append(action("Misura Bea con Gemini",async()=>{const v=await call("blind_review_evaluate",{jid:c.jid,mid:c.mid,revision:c.revision,confirmed:true},60000);if(!authenticated||epoch!==generation||!compared.isConnected)return;compared.replaceChildren(node("p","Decisione del motore attuale: "+labelBlindState(v.observed_state)),node("p",v.reply||"Nessuna risposta testuale."));}),compared,action("Prossimo caso",loadBlindReview));};
-  buttons.append(action("Doveva rispondere",()=>save("reply")),action("Doveva tacere",()=>save("skip")),action("Doveva chiedermi",()=>save("review")));
+// A chat that waits for the owner, with Bea's reply when there is one.
+function waitingRow(x){
+  const el=node("article",null,"waiting"),head=node("div",null,"section-head"),field=node("div"),controls=node("div",null,"actions");
+  head.append(node("strong",x.name||"Conversazione"),node("small",x.at?fmt(x.at):""));
+  const editor=text=>{
+    const box=node("textarea");box.value=text;box.rows=Math.min(6,Math.max(2,Math.ceil(text.length/60)));box.maxLength=5000;box.setAttribute("aria-label","Risposta per "+(x.name||"questa chat"));box.oninput=()=>{box.dataset.touched="1"};
+    field.replaceChildren(box);
+    send.hidden=false;prepare.hidden=true;return box;
+  };
+  const send=action("Manda",async()=>{
+    const text=field.querySelector("textarea").value.trim();if(!text)throw Error("Scrivi la risposta.");
+    const r=await call("reply_send",{jid:x.jid,mid:x.mid,text,confirmed:true},45000);
+    el.remove();notice(r.accepted?"Inviato a "+(x.name||"questa chat")+".":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
+  });
+  send.className="primary";send.hidden=true;
+  const prepare=action("Prepara una risposta",async()=>{const r=await call("recovery_draft",{jid:x.jid,mid:x.mid},90000);if(!r.draft)throw Error("Qui serve una tua decisione: scrivi tu la risposta.");editor(r.draft).dataset.touched="1"});
+  controls.append(send,prepare,action("Apri",()=>openPerson({jid:x.jid,name:x.name})),action("Non serve",async()=>{await call("waiting_skip",{jid:x.jid,mid:x.mid});el.remove();await refreshToday()}));
+  el.append(head,node("p",x.incoming||"Allegato"),field,controls);
+  if(x.reply)editor(x.reply);
+  return el;
 }
-function labelBlindState(v){return ({accepted:"risposta accettata",draft_ready:"bozza",skipped:"nessuna risposta",needs_owner:"intervento umano",not_evaluated:"non valutato da Bea"})[v]||"non disponibile"}
-$("blind-review-next").onclick=()=>loadBlindReview().catch(e=>notice(e.message));
+const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
+function loopRow(x){
+  const controls=node("div",null,"actions");
+  controls.append(action("Fatto",async()=>{await call("open_loop_done",{key:x.key});await refreshToday()}),action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()}));
+  if(x.chat_jid)controls.append(action("Apri",()=>openPerson({jid:x.chat_jid,name:x.person})));
+  return row([x.person,x.title].filter(Boolean).join(": "),(LOOP_KIND[x.kind]||"Aperto")+(x.at?" · "+fmt(new Date(x.at)/1000):"")+(x.state==="told"?" · Bea te ne ha parlato":""),controls);
+}
+function workRow(w){
+  const at=v=>fmt(new Date(v)/1000),d=w.data||{},buttons=node("div",null,"actions");
+  const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
+  if(d.state==="proposed")buttons.append(action("Conferma",()=>update("open")),action("Rifiuta",()=>update("skip")));
+  else buttons.append(action("Fatto",()=>update("done")));
+  buttons.append(action("Modifica",()=>editWork(w)));
+  return row(d.title||"Impegno",[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Da confermare"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),buttons);
+}
+function proposalRow(p){
+  const el=row(p.proposal?.summary||"Proposta da esaminare",p.state==="approved"?"Approvata, non eseguita":p.state==="unknown"?"Esito da verificare, non ripetere":"In attesa");
+  if(p.proposal?.evidence)el.append(node("small",p.proposal.evidence));
+  if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
+  return el;
+}
 let todayBusy=false;
-const todayVisible=()=>!$("today-page").hidden||(!$("settings-page").hidden&&["mode","organizer","links"].some(n=>!$("setting-"+n).hidden));
+const todayVisible=()=>!$("today-page").hidden||(!$("settings-page").hidden&&["bea","advanced"].some(n=>!$("setting-"+n).hidden));
 async function refreshToday(){
   if(todayBusy||!authenticated||!todayVisible())return;todayBusy=true;
   const epoch=generation;
   try{
-    const d=await voiceCall("today");if(epoch!==generation||!authenticated||!todayVisible())return;
+    const [d,open]=await Promise.all([voiceCall("today"),call("open_loops").catch(()=>null)]);
+    if(epoch!==generation||!authenticated||!todayVisible())return;
     const health=d.autopilot_health;
-    const outcome=health?(" · Ultime 24 h: "+health.accepted+" invii accettati, "+health.delivery_evidence+" con prova di consegna, "+health.technical_failures+" errori tecnici, "+health.needs_review+" da valutare"+(health.state==="awaiting_evidence"?" · nessun esito positivo ancora verificato":"")):" · esiti automazione non disponibili";
-    $("today-health").textContent=(d.connected?"WhatsApp connesso":"WhatsApp offline")+(d.paused?" · automazione in pausa":"");$("home-summary-title").textContent=d.paused?"Bea è in pausa":d.connected?"Bea è connessa":"WhatsApp non connesso";$("home-summary-detail").textContent=health?`${health.accepted} invii accettati · ${health.delivery_evidence} consegnati · ${health.technical_failures} errori nelle ultime 24 ore`:"Stato delle attività non disponibile";
-    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode)]);
-    const pendingActions=d.pending?.actions||[],invitations=pendingActions.filter(isPendingInvitation),others=pendingActions.filter(p=>!isPendingInvitation(p));
-    $("home-pending-count").textContent=String(invitations.length);
-    $("invitation-panel").hidden=!invitations.length;
-    $("other-proposals-panel").hidden=!others.length;
-    const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length?rows:[node("p",empty,"muted")]));
-    const chatRow=x=>{const c=x.chat||{};const pri=x.decision_attention?.priority==="high"?"Priorità alta · ":"";return row(c.name||"Conversazione",pri+(c.last_message||"Allegato"),action("Apri",async()=>{showPage("messages");await choose(c)}))};
-    fill("today-inbox",(d.attention?.reply||[]).map(chatRow),"Nessuna richiesta esplicita nella selezione.");
-    fill("today-review",(d.attention?.review||[]).map(chatRow),"Nessun caso incerto nella selezione.");
-    $("today-ack").textContent=d.attention?.acknowledgments?d.attention.acknowledgments+" probabili conferme o ringraziamenti, non contrassegnati come letti.":"";
+    $("today-health").textContent=[!d.connected?"WhatsApp non è connesso":d.paused?"Bea è in pausa":"Bea è attiva",health?health.accepted+" messaggi inviati nelle ultime 24 ore":"",health?.technical_failures?health.technical_failures+" errori tecnici":""].filter(Boolean).join(" · ");
+    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode),loadBrain()]);
+    if(epoch!==generation||!authenticated)return;
+    const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length||!empty?rows:[node("p",empty,"muted")]));
+    const chat=x=>{const c=x.chat||{};return {jid:c.jid,mid:c.last_message_id,name:c.name,incoming:c.last_message,at:c.last_message_time?Date.parse(c.last_message_time)/1000:0}};
+    const ready=d.ready||[],known=new Set(ready.map(x=>x.jid)),waiting=[...ready,...(d.attention?.reply||[]).map(chat).filter(x=>!known.has(x.jid))];
+    const shown=new Set(waiting.map(x=>x.jid));
+    $("waiting-count").textContent=String(waiting.length);$("waiting-count").hidden=!waiting.length;
+    // Never throw away a reply the owner is editing.
+    if(!$("today-waiting").querySelector("textarea[data-touched]"))fill("today-waiting",waiting.map(waitingRow),"Nessuno aspetta una tua risposta.");
+    const review=(d.attention?.review||[]).map(chat).filter(x=>!shown.has(x.jid));
+    $("home-review").hidden=!review.length;fill("today-review",review.map(x=>row(x.name||"Conversazione",x.incoming||"Allegato",action("Apri",()=>openPerson(x)))));
     organizerSettings(d.organizer);
-    fill("today-work",(d.work||[]).map(w=>{const el=row(w.data?.title||"Impegno",[{open:"Aperto",waiting:"In attesa",snoozed:"Rinviato",proposed:"Da confermare"}[w.data?.state]||"",w.data?.due_at?"Scadenza: "+new Date(w.data.due_at).toLocaleString("it-IT"):"",w.data?.remind_at?"Promemoria: "+new Date(w.data.remind_at).toLocaleString("it-IT"):""].filter(Boolean).join(" · "));const buttons=node("div",null,"actions");buttons.append(action("Modifica",()=>editWork(w)));const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};if(w.data?.state==="proposed"){buttons.append(action("Conferma",()=>update("open")),action("Rifiuta",()=>update("skip")))}else{buttons.append(action("Completato",()=>update("done")))}el.append(buttons);return el}),"Nessun impegno aperto registrato.");
-    if(d.actual_auto_replies&&Array.isArray(d.actual_auto_replies.items)){renderActualReplies(d.actual_auto_replies.items)}else{$("today-real-replies").replaceChildren(node("p","Registro invii reali non disponibile in questa versione.","muted"));}
-    fill("today-decisions",(d.recent_decisions||[]).map(decisionFeedbackRow),"Nessuna attività registrata.");
-    fill("today-activity",(state?.notifications||[]).slice(0,6).map(n=>row(n.title||"Attività di Bea",[n.reply_text||n.call_summary||n.reason||n.decision_state||"",n.appointment?.title].filter(Boolean).join(" · ").slice(0,220))),"Nessuna attività recente registrata.");
-    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),voiceLabels[c.state]||c.state,action("Apri",async()=>{showPage("voice");showVoiceTab("calls");await refreshVoice(false);selectLive(c.id)}))),"Nessuna chiamata registrata.");
-    if(!editingProposal){const proposalRow=p=>{
-      const el=row(p.proposal?.summary||"Proposta da esaminare",p.state==="approved"?"Approvata · non eseguita":p.state==="unknown"?"Esito da verificare · non ripetere":p.state||"In attesa");
-      if(p.proposal?.evidence)el.append(node("small",p.proposal.evidence));
-      if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
-      return el};fill("today-proposals",invitations.map(proposalRow),"");fill("today-other-proposals",others.map(proposalRow),"");}
-    const i=d.integrations||{};fill("today-integrations",[row("Guardian",guardianSummary(d.guardian)),row("Decision API · 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${d.decision_usage.questions} domande · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} stimati sui token riportati${d.decision_usage.unknown_usage?" · "+d.decision_usage.unknown_usage+" richieste senza token disponibili":""}`:"Dati non disponibili"),row("Provider · V17",d.provider_usage?.provider_meter?`${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.requests,0)} richieste osservate · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.input_tokens,0).toLocaleString("it-IT")} token input · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} output + thinking · ${d.provider_usage.provider_meter.by_model_kind.reduce((a,v)=>a+v.unknown_usage,0)} senza metadati · non è fattura`:"Dati V17 non disponibili"),row("Apprendimento Bea",adaptiveSummary(d.system1,d.adaptive_feedback)),row("Rubrica iCloud",i.contacts?.last_sync?"Sincronizzata":i.contacts?.configured?"Da sincronizzare":"Da configurare"),row("Bark iPhone",i.bark?.enabled?"Attivo":i.bark?.configured?"Da attivare":"Da configurare"),row("Calendario iCloud",i.icloud?.live_verified?"Disponibilità verificata":i.icloud?.credentials_present?"Credenziali presenti · test necessario":"Da collegare"),row("Google Calendar",i.google?.connected?"Collegato":"Non collegato")],"");
+    const loops=(open?.loops||[]).filter(x=>x.state!=="dismissed"&&!(x.kind==="unanswered"&&shown.has(x.chat_jid))),inLoops=new Set(loops.map(x=>x.work_id));
+    fill("open-loop-list",loops.map(loopRow));
+    const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
+    fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
+    renderActualReplies((d.actual_auto_replies?.items||[]).slice(0,5));
+    fill("today-decisions",(d.recent_decisions||[]).map(decisionFeedbackRow),"Nessuna decisione registrata.");
+    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),voiceLabels[c.state]||c.state,action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
+    const proposals=d.pending?.actions||[];
+    if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
+    const meter=d.provider_usage?.provider_meter?.by_model_kind,sum=k=>meter.reduce((a,v)=>a+v[k],0).toLocaleString("it-IT");
+    fill("today-integrations",[row("Guardian",guardianSummary(d.guardian)),row("Uso dell’AI",meter?`${sum("requests")} richieste · ${sum("input_tokens")} token letti · ${meter.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} scritti · non è una fattura`:"Dati non disponibili"),row("Decisioni, ultimi 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} USD stimati`:"Dati non disponibili"),row("Valutazioni",adaptiveSummary(d.system1,d.adaptive_feedback))]);
   }finally{todayBusy=false}
 }
-async function openSettingsVoice(tab){if(tab==="calls"){showPage("voice");showVoiceTab("calls");await refreshVoice(true)}else{showPage("settings");await showSettingsArea(tab==="connection"?"links":"voice")}}
-$("nav-settings").onclick=()=>manage($("nav-settings"),async()=>{showPage("settings","mode");});
-for(const id of ["nav-connections","home-connections","models-connections","openrouter-connect"])$(id).onclick=()=>manage($(id),async()=>{showPage("settings","links");});
-$("home-models").onclick=()=>manage($("home-models"),async()=>{showPage("settings","ai");});
-$("voice-model-settings").onclick=()=>manage($("voice-model-settings"),async()=>{showPage("settings");await showSettingsArea("ai")});
-$("home-mode").onclick=()=>manage($("home-mode"),async()=>{showPage("settings");await showSettingsArea("mode")});
-$("home-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("home-call").onclick=()=>manage($("home-call"),async()=>{await openSettingsVoice("calls");$("voice-recipient").focus()});
-$("voice-settings-shortcut").onclick=()=>manage($("voice-settings-shortcut"),()=>openSettingsVoice("routing"));
-$("nav-today").onclick=()=>manage($("nav-today"),async()=>{showPage("today");await refreshToday()});
-$("today-refresh").onclick=()=>manage($("today-refresh"),refreshToday);
-$("today-messages").onclick=()=>{showPage("messages");refresh().catch(e=>notice(e.message))};
-$("today-calls").onclick=()=>manage($("today-calls"),async()=>{showPage("voice");showVoiceTab("calls");await refreshVoice(true)});
-$("nav-messages").onclick=()=>{showPage("messages");$("chat-back").click?.();clearQr();refresh().catch(e=>notice(e.message))};
-$("nav-voice").onclick=()=>manage($("nav-voice"),()=>openSettingsVoice("calls"));
-
-$("voice-refresh").onclick=()=>manage($("voice-refresh"),()=>refreshVoice(false));
-$("voice-check").onclick=()=>manage($("voice-check"),async()=>{await voiceCall("voice_preflight");await refreshVoice(true);await refreshPair()});
-$("voice-pair").onclick=()=>manage($("voice-pair"),async()=>{renderPair(await voiceCall("voice_pair"));await refreshPair()});
-$("voice-enabled").onchange=()=>manage($("voice-enabled"),async()=>{
-  try{const s=await voiceCall("voice_save",{changes:{enabled:$("voice-enabled").checked}});renderVoiceSettings(s,true);voiceNotice(s.enabled?"Chiamate abilitate.":"Chiamate disabilitate.")}
-  catch(e){$("voice-enabled").checked=!!voiceSettings?.enabled;throw e}
-});
-submit("voice-budget-form",async()=>{
-  const changes={max_seconds:Number($("voice-max").value),ring_seconds:Number($("voice-ring").value),max_daily_seconds:Number($("voice-day").value)*60,max_monthly_seconds:Number($("voice-month").value)*60};
-  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Limiti salvati.");
-});
-submit("voice-agent-form",async()=>{
-  const model=$("voice-model").value.trim();
-  const changes={language:$("voice-language").value,voice:$("voice-name").value,instructions:$("voice-instructions").value,live_model:model===voiceSettings?.model?(voiceSettings?.live_model||""):model};
-  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Preferenze salvate.");
-});
-$("voice-recipient").addEventListener("input",()=>{voiceChosen=null;$("voice-candidates").replaceChildren()});
-submit("voice-call-form",async()=>{
-  if(voiceBusy||!voiceReady(voiceSettings))return;
-  if(!$("voice-confirm").checked)throw Error("Autorizza questa chiamata.");
-  voiceBusy=true;
-  const args={recipient:voiceChosen||$("voice-recipient").value.trim(),objective:$("voice-objective").value.trim(),max_duration_seconds:Number($("voice-duration").value),confirmed:true};
-  const fingerprint=JSON.stringify(args);
-  if(voicePending&&voicePending.fingerprint!==fingerprint){voiceBusy=false;throw Error("L’esito della richiesta precedente è incerto. Controlla lo storico prima di modificare l’incarico.")}
-  if(!voicePending)voicePending={fingerprint,id:crypto.randomUUID()};
-  try{
-    const d=await voiceCall("voice_start",{...args,request_id:voicePending.id});
-    voicePending=null;
-    if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
-    $("voice-confirm").checked=false;$("voice-objective").value="";$("voice-candidates").replaceChildren();
-    voiceNotice("Richiesta ricevuta. Controlla lo stato nello storico.");
-    await refreshVoice(false);
-  }catch(e){
-    // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
-    if(e.noCall){voicePending=null;voiceNotice(e.message);return}
-    voiceNotice("Richiesta non confermata: "+e.message+". Controlla lo storico; un nuovo tentativo identico non duplica la richiesta.");
-    const id=voicePending?.id;
-    try{
-      const data=await voiceCall("voice_overview");
-      if(data.calls.some(c=>c.id===id)){voicePending=null;$("voice-confirm").checked=false}
-      renderVoiceSettings(data.settings,false);renderCalls(data.calls);
-    }catch{}
-  }finally{voiceBusy=false;await refreshVoice(false).catch(()=>{})}
-});
-
 function renderActualReplies(items){
   const rows=items.map(r=>{
     const name=r.name||"Contatto WhatsApp";
     const title=r.kind==="sticker"?"Sticker":r.kind==="reaction"?"Reazione":"Risposta";
-    const el=row(name+" · "+title,[fmt(r.at),r.delivery_verified?"Consegna verificata":"Invio accettato · consegna non verificata",r.model||"Modello non registrato"].join(" · "),action("Apri chat",async()=>{showPage("messages");await choose({jid:r.jid,name})}));
+    const el=row(name+" · "+title,[fmt(r.at),r.delivery_verified?"Consegna verificata":"Invio accettato · consegna non verificata",r.model||"Modello non registrato"].join(" · "),action("Apri chat",()=>openPerson({jid:r.jid,name})));
     if(r.reply)el.append(node("p",r.kind==="sticker"?"Sticker inviato":r.reply));return el;
   });
   $("today-real-replies").replaceChildren(...(rows.length?rows:[node("p","Nessuna risposta automatica accettata da WhatsApp registrata.","muted")]));
 }
 $("today-more-replies").onclick=()=>manage($("today-more-replies"),async()=>{const d=await call("actual_auto_replies");renderActualReplies(d.items||[])});
 
-const SETTING_AREAS=["mode","ai","voice","organizer","links","security"];
-let selectedSetting="mode";
-async function showSettingsArea(area){
-  const next=SETTING_AREAS.includes(area)?area:selectedSetting;
-  selectedSetting=next;
-  $("nav-connections").classList.toggle("active",next==="links");
-  $("nav-connections").setAttribute("aria-pressed",String(next==="links"));
-  $("nav-settings").classList.toggle("active",next!=="links");
-  $("nav-settings").setAttribute("aria-pressed",String(next!=="links"));
-  $("settings-menu").hidden=false;
-  for(const name of SETTING_AREAS){
-    const active=name===next;
-    $("setting-"+name).hidden=!active;
-    $("settings-"+name+"-open").classList.toggle("active",active);
-    $("settings-"+name+"-open").setAttribute("aria-pressed",String(active));
-  }
-  if(next!=="links"){clearQr();cancelV18Credential();}
-  if(next==="links")await loadV18Connections();
-  if(next==="ai"){await loadModelSettings();await loadV18Benchmarks();}else v18BenchmarkStopped=true;
-  if(["mode","organizer","links"].includes(next))await refreshToday();
-  if(next==="security")await loadAccountSettings();
-  if(next==="voice"||next==="links"){await refreshVoice(true);if(next==="links")await refreshPair()}
-}
-for(const name of SETTING_AREAS)$("settings-"+name+"-open").onclick=()=>manage($("settings-"+name+"-open"),()=>showSettingsArea(name));
-for(const id of ["memory-back","search-back"])$(id).onclick=()=>manage($(id),async()=>{showPage("today");await refreshToday()});
-
-let testTurns=[],testGeneration=0,testBusy=false;
-function resetBeaTest(){testGeneration++;testTurns=[];testBusy=false;$("bea-test-messages").replaceChildren();$("bea-test-input").value="";$("bea-calendar-result").replaceChildren();$("bea-test-send").disabled=false;}
-function testBubble(role,text){const root=$("bea-test-messages");root.append(node("div",text,"test-bubble "+role));root.scrollTop=root.scrollHeight;}
-$("home-test-bea").onclick=()=>{$("bea-test-panel").hidden=false;$("bea-test-input").focus();$("bea-test-panel").scrollIntoView?.({block:"start"});};
-$("bea-test-close").onclick=()=>{$("bea-test-panel").hidden=true;};
-$("bea-test-reset").onclick=resetBeaTest;
-function calendarTrace(v){if(!v)return "";return v.verified===true?(v.lesson?"iCloud verificato · lezione":v.school_commitment?"iCloud verificato · scuola":v.busy?"iCloud verificato · impegni":"iCloud verificato · nessun evento rilevato"):"iCloud: lettura incompleta o non disponibile";}
-$("bea-calendar-check").onclick=()=>manage($("bea-calendar-check"),async()=>{const epoch=generation,local=testGeneration;const v=await call("calendar_today",{},45000);if(epoch!==generation||local!==testGeneration)return;const root=$("bea-calendar-result");root.replaceChildren(node("p",calendarTrace(v)));for(const c of v.calendars||[])root.append(node("p",(c.name||"Calendario")+": "+(c.verified?c.event_resources+" risorse evento":"lettura non riuscita")));});
-submit("bea-test-form",async()=>{if(testBusy)return;const text=$("bea-test-input").value.trim();if(!text)return;testBusy=true;const epoch=generation,local=testGeneration;testTurns.push({role:"contact",text});testBubble("contact",text);$("bea-test-input").value="";try{const d=await call("simulate_bea",{turns:testTurns.slice(-20)},70000);if(epoch!==generation||local!==testGeneration)return;if(d.decision==="reply"&&d.reply){const parts=Array.isArray(d.messages)&&d.messages.length?d.messages:[d.reply];for(const part of parts){testTurns.push({role:"bea",text:part});testBubble("bea",part);}}else testBubble("bea",d.decision==="react"?"Reazione: "+d.reply:d.decision==="sticker"?"Sticker: "+d.reply:d.decision==="skip"?"Nessuna risposta":d.decision==="needs_owner"?"Bea non ha risposto automaticamente":"Azione non eseguita");$("bea-test-messages").append(node("p",[d.model||"Regola locale",decisionReason(d.reason),calendarTrace(d.calendar),"Simulazione · nessun invio"].filter(Boolean).join(" · "),"test-trace"));}catch(e){if(epoch===generation&&local===testGeneration)testBubble("bea","Test non riuscito: "+e.message);}finally{if(local===testGeneration)testBusy=false;}});
-
-let v18InitiativeEpoch=0;
-function resetV18Initiatives(){v18InitiativeEpoch++;$("v18-initiative-list").replaceChildren();}
-async function loadV18Initiatives(){const epoch=generation,local=++v18InitiativeEpoch;const v=await call("v18_initiatives",{limit:30});if(!authenticated||epoch!==generation||local!==v18InitiativeEpoch)return;const root=$("v18-initiative-list");root.replaceChildren();for(const x of v.candidates||[]){const controls=node("div",null,"actions");controls.append(action("Scarta",async()=>{await call("v18_initiative_dismiss",{confirmed:true,work_id:x.work_id,source_revision:x.source_revision});await loadV18Initiatives();}));root.append(row(x.title||"Sollecito",new Date(x.due_at).toLocaleString("it-IT")+" · "+(x.follow_up_permission_current?"Delega presente":"Delega assente o sospesa")+" · nessun invio",controls));}if(!v.candidates?.length)root.append(node("p","Nessun sollecito rilevato.","muted"));}
-$("v18-initiative-refresh").onclick=()=>manage($("v18-initiative-refresh"),loadV18Initiatives);
-$("v18-initiative-panel").addEventListener("toggle",()=>{if($("v18-initiative-panel").open&&authenticated)manage(null,loadV18Initiatives);});
-
-let v18Project=null,v18ProjectEpoch=0;
-function resetV18Projects(){
- v18ProjectEpoch++;v18Project=null;$("v18-project-form").reset();$("v18-project-list").replaceChildren();$("v18-project-detail").replaceChildren();$("v18-projects-panel").open=false;
- $("v18-slots-result").replaceChildren();$("v18-slots-form").reset();$("v18-slots-inputs").replaceChildren();$("v18-sim-slots").open=false;addV18Slot();
-}
-async function loadV18Projects(){
- const epoch=generation,local=++v18ProjectEpoch;const v=await call("v18_projects");
- if(!authenticated||epoch!==generation||local!==v18ProjectEpoch)return;
- const root=$("v18-project-list");root.replaceChildren(...(v.projects||[]).map(p=>action(p.data.name,()=>loadV18Project(p.record_id))));
- if(!v.projects?.length)root.append(node("p","Nessun progetto registrato.","muted"));
-}
-async function loadV18Project(id){
- const epoch=generation,local=++v18ProjectEpoch;const v=await call("v18_project_detail",{project_id:id});
- if(!authenticated||epoch!==generation||local!==v18ProjectEpoch)return;
- v18Project=v.project;$("v18-project-name").value=v.project.data.name;$("v18-project-chats").value=(v.project.data.chat_jids||[]).join("\n");$("v18-project-confirm").checked=false;
- const root=$("v18-project-detail"),c=v.coordination;root.replaceChildren(node("h3",v.project.data.name),node("p","Impegni collegati · nessuna condivisione automatica","muted"));
- for(const w of c.linked_work||[])root.append(row(w.title||"Impegno",[(w.chat_jid||"Locale"),w.state,w.overdue?"Scaduto":""].filter(Boolean).join(" · "),action("Scollega",async()=>{if(v18Project?.record_id!==id)throw Error("Progetto cambiato.");await call("v18_project_work_link",{confirmed:true,work_id:w.record_id,project_id:null,expected_updated_ms:w.updated_ms,expected_data:w.data});await loadV18Project(id);})));
- if(!c.linked_work?.length)root.append(node("p","Nessun impegno collegato.","muted"));
- root.append(node("h3","Collega un impegno"));
- for(const w of c.link_candidates||[])root.append(row(w.data.title,w.chat_jid||"Locale",action("Collega",async()=>{if(v18Project?.record_id!==id)throw Error("Progetto cambiato.");await call("v18_project_work_link",{confirmed:true,work_id:w.record_id,project_id:id,expected_updated_ms:w.updated_ms,expected_data:w.data});await loadV18Project(id);})));
-}
-$("v18-projects-refresh").onclick=()=>manage($("v18-projects-refresh"),loadV18Projects);
-$("v18-project-reset").onclick=()=>{v18ProjectEpoch++;v18Project=null;$("v18-project-form").reset();$("v18-project-detail").replaceChildren();};
-$("v18-projects-panel").addEventListener("toggle",()=>{if(authenticated&&$("v18-projects-panel").open)loadV18Projects().catch(e=>notice(e.message));});
-submit("v18-project-form",async()=>{const p=v18Project,args={confirmed:$("v18-project-confirm").checked,name:$("v18-project-name").value.trim(),chat_jids:$("v18-project-chats").value.split(/\s+/).filter(Boolean)};if(p)Object.assign(args,{record_id:p.record_id,expected_updated_ms:p.updated_ms,expected_data:p.data});const r=await call("v18_project_save",args);await loadV18Projects();await loadV18Project(r.record_id);notice("Progetto salvato.");});
-function addV18Slot(){
- const root=$("v18-slots-inputs");if(root.children.length>=4)return;
- const block=node("div",null,"voice-fields"),a=node("input"),b=node("input");a.type=b.type="datetime-local";a.required=b.required=true;a.setAttribute("aria-label","Inizio appuntamento");b.setAttribute("aria-label","Fine appuntamento");
- const first=node("label","Inizio"),second=node("label","Fine");first.append(a);second.append(b);block.append(first,second,action("Rimuovi",()=>{if(root.children.length>1)block.remove();}));root.append(block);
-}
-$("v18-slot-add").onclick=addV18Slot;addV18Slot();
-submit("v18-slots-form",async()=>{const slots=Array.from($("v18-slots-inputs").children).map(block=>{const [a,b]=block.querySelectorAll("input");if(!a.value||!b.value||new Date(a.value)>=new Date(b.value))throw Error("Intervallo non valido.");return {start:new Date(a.value).toISOString(),end:new Date(b.value).toISOString()};});const epoch=generation;const v=await call("v18_calendar_simulate",{confirmed:true,slots,check_live:$("v18-slots-live").checked},60000);if(!authenticated||epoch!==generation)return;$("v18-slots-result").replaceChildren(...v.slots.map(x=>row(new Date(x.start).toLocaleString("it-IT"),x.overlaps.length?"Conflitto con altro intervallo simulato":x.possible===true?"Libero nei calendari verificati":x.possible===false?"Occupato":"Disponibilità non verificata")));});
-
-let v18Extensions=null,v18ExtensionEpoch=0;
-function resetV18Extensions(){v18ExtensionEpoch++;v18Extensions=null;$("v18-extension-form").reset();$("v18-extensions-list").replaceChildren();$("v18-extension-save").disabled=true;$("v18-extensions-panel").open=false;}
-async function loadV18Extensions(){
- const epoch=generation,local=++v18ExtensionEpoch;const v=await call("v18_extensions_status");
- if(!authenticated||epoch!==generation||local!==v18ExtensionEpoch)return;
- v18Extensions=v;$("v18-extension-save").disabled=false;
- const root=$("v18-extensions-list");root.replaceChildren(...v.extensions.map(x=>row(x.name,x.description+" · "+x.operation,action("Rimuovi",async()=>{if(v18Extensions!==v)throw Error("Ricarica il registro.");if(!window.confirm("Rimuovere "+x.name+"?"))return;await call("v18_extensions_save",{confirmed:true,expected_revision:v.revision,extensions:v.extensions.filter(r=>r.name!==x.name)});await loadV18Extensions();}))));
- if(!v.extensions.length)root.append(node("p","Nessun comando locale.","muted"));
-}
-$("v18-extensions-refresh").onclick=()=>manage($("v18-extensions-refresh"),loadV18Extensions);
-$("v18-extensions-panel").addEventListener("toggle",()=>{if(authenticated&&$("v18-extensions-panel").open)loadV18Extensions().catch(e=>notice(e.message));});
-submit("v18-extension-form",async()=>{const v=v18Extensions;if(!v||!$("v18-extension-confirm").checked)throw Error("Conferma il comando.");const name=$("v18-extension-name").value.trim();const extension={name,description:$("v18-extension-description").value.trim(),operation:$("v18-extension-op").value,fixed_argument:$("v18-extension-arg").value.trim()};await call("v18_extensions_save",{confirmed:true,expected_revision:v.revision,extensions:[...v.extensions,extension]});$("v18-extension-form").reset();await loadV18Extensions();notice("Comando locale registrato.");});
+$("nav-today").onclick=()=>manage($("nav-today"),async()=>{showPage("today");await refreshToday()});
+$("nav-people").onclick=()=>{showPage("people");$("chat-back").click?.();refresh().catch(e=>notice(e.message))};
+$("home-call").onclick=()=>manage($("home-call"),async()=>{showPage("voice");await refreshVoice(true);$("voice-recipient").focus()});
+$("today-calls").onclick=()=>manage($("today-calls"),async()=>{showPage("voice");await refreshVoice(true)});
+for(const id of ["voice-back","search-back"])$(id).onclick=()=>manage($(id),async()=>{showPage("today");await refreshToday()});
 let eventStream=null,eventHealthy=false,eventTimer=0,eventTopics=new Set();
 function stopEvents(){if(eventStream)eventStream.close();eventStream=null;eventHealthy=false;clearTimeout(eventTimer);eventTimer=0;eventTopics.clear()}
 function startEvents(){
@@ -1417,12 +1164,15 @@ setInterval(()=>{
   if(connectionSettingsVisible()&&Date.now()-lastPairRefresh>4000){lastPairRefresh=Date.now();refreshPair().catch(e=>voiceNotice(e.message));}
 },1200);
 
-async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");showVoiceTab("calls");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("settings");await showSettingsArea("links");$("native-notices").open=true}else{showPage("today");await refreshToday()}}
+async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true}else{showPage("today");await refreshToday()}}
 window.addEventListener("hashchange",()=>{if(authenticated)openNotificationRoute().catch(e=>notice(e.message))});
 let passwordConfigured=null,setupSession=false;
 let enrollmentCode=/^#setup=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]||"";
-if(enrollmentCode)history.replaceState(null,"",window.location.pathname+window.location.search);
-function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled=false){
+// A one-time reset link opens the form where only the new password is missing.
+let resetCode=/^#reset=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]||"";
+if(enrollmentCode||resetCode)history.replaceState(null,"",window.location.pathname+window.location.search);
+function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled=false,mail=false){
+  $("recovery-mail").hidden=!mail;
   const usable=configured&&passkeysEnabled&&passkeyCount>0&&passkeySupported();
   $("passkey-login").disabled=!usable;
   $("passkey-recover").disabled=!usable;
@@ -1431,23 +1181,27 @@ function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled
   passwordConfigured=configured;setupSession=session;
   if(!configured){$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false")}
   if(configured)enrollmentCode="";
+  if(configured&&resetCode){
+    $("recovery-code").value=resetCode;resetCode="";
+    for(const id of ["login-form","login-alternatives","recovery-mail","recovery-help","recovery-code-field","passkey-recover"])$(id).hidden=true;
+    $("recovery-panel").hidden=false;$("recovery-submit").textContent="Salva e accedi";$("recovery-submit").classList.add("primary");
+  }
   const requireCode=!configured&&!session&&!enrollmentCode;
   $("bootstrap-field").hidden=!requireCode;$("access").required=requireCode;
   $("login-password").autocomplete=configured?"current-password":"new-password";
   $("login-password").minLength=configured?0:4;
   $("login-intro").textContent=configured?"Il tuo spazio privato.":"Primo accesso: crea la tua password personale.";
   $("login-submit").textContent=configured?"Accedi":"Crea password e accedi";
-  $("login-note").textContent=configured?"L’accesso rimane valido per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri, anche un PIN. I PIN funzionano sul dispositivo attivato.";
+  $("login-note").textContent=configured?"L’accesso rimane valido per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
 }
-async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Impossibile verificare l’accesso. Riprova.";}}}
+async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Bea non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
 async function enterSession(){
   const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=$("logout").hidden=$("nav-search").hidden=false;forgetOldAccess();
-  showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute(),loadV18Release()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));
+  showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));
   return s;
 }
 async function signIn(password,access=""){
   generation++;
-  $("blind-review").replaceChildren();
   if(passwordConfigured===null){await refreshLoginMode();if(passwordConfigured===null)throw Error("Accesso non disponibile. Riprova.");}
   if(passwordConfigured){await call("session_login",{password},20000)}
   else{const code=enrollmentCode||access||oldAccess();if(!setupSession&&!code)throw Error("Apri il link di attivazione personale o inserisci il codice.");await call("account_setup",{password},20000,code);enrollmentCode="";passwordConfigured=true;forgetOldAccess()}
@@ -1468,12 +1222,17 @@ function recoveryPassword(){
 async function finishRecovery(){
   $("recovery-code").value=$("recovery-password").value=$("recovery-confirm").value="";
   $("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");
+  for(const id of ["login-form","login-alternatives","recovery-help","recovery-code-field","passkey-recover"])$(id).hidden=false;
   await enterSession();notice("Accesso recuperato. Controlla le passkey e salva una nuova chiave di recupero in Impostazioni → Accesso.");
 }
+$("recovery-mail-send").onclick=()=>manage($("recovery-mail-send"),async()=>{
+  const d=await call("account_recovery_mail",{},20000);
+  notice("Email inviata. Apri il link entro "+d.minutes+" minuti. Se non la vedi, guarda nello spam.");
+});
 submit("recovery-form",async()=>{
   const code=$("recovery-code").value.trim(),password=recoveryPassword();
   if(!/^[A-Za-z0-9_-]{43}$/.test(code))throw Error("Inserisci la chiave di recupero già salvata, oppure usa la passkey.");
-  await call("account_recover",{password},20000,code);
+  await call("account_recover",{password},20000,code).catch(e=>{throw e.status===401?Error("La chiave o il link è scaduto o già usato. Serve un nuovo codice."):e});
   await finishRecovery();
 });
 $("passkey-recover").onclick=()=>manage($("passkey-recover"),async()=>{
@@ -1535,7 +1294,7 @@ async function loadAccountSettings(){
   const configured=d.password_configured===true;
   $("passkey-settings").hidden=false;
   $("passkey-register-form").hidden=!(configured&&d.passkeys_enabled===true&&passkeySupported());
-  $("passkey-status").textContent=!configured?"Imposta prima una password.":!passkeySupported()?"Il browser non supporta WebAuthn.":d.passkeys_enabled!==true?"Passkey non ancora abilitate sul server. Puoi continuare a usare la password.":`Passkey registrate: ${d.passkey_count||0}. Puoi usarle per recuperare un PIN dimenticato.`;
+  $("passkey-status").textContent=!configured?"Imposta prima una password.":!passkeySupported()?"Il browser non supporta WebAuthn.":d.passkeys_enabled!==true?"Passkey non ancora abilitate sul server. Puoi continuare a usare la password.":`Passkey registrate: ${d.passkey_count||0}. Puoi usarle per recuperare una password dimenticata.`;
   $("current-password-field").hidden=!configured;$("current-password").required=configured;
   $("recovery-key-form").hidden=!configured;
   $("recovery-key-status").textContent=d.recovery_key_configured===true?"Chiave di recupero attiva. Puoi sostituirla se l’hai persa.":"Nessuna chiave di recupero attiva. Creane una e salvala.";
@@ -1572,21 +1331,4 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
-let v18ReleaseRequest=0;
-function resetV18Release(){v18ReleaseRequest++;$("v18-release-panel").open=false;$("v18-release-state").textContent="Verifica versione del backend…";$("v18-release-features").replaceChildren();}
-async function loadV18Release(){
- const epoch=generation,seq=++v18ReleaseRequest;
- const panel=$("v18-release-panel"),status=$("v18-release-state"),root=$("v18-release-features");
- status.textContent="Verifica versione del backend…";root.replaceChildren();
- try{
-  const v=await call("v18_release_status");
-  if(epoch!==generation||seq!==v18ReleaseRequest||!authenticated)return;
-  if(v.api_version!==18){status.textContent="Interfaccia V18 · backend non compatibile. Le funzioni V18 non sono verificate.";panel.open=true;return;}
-  status.textContent="Interfaccia V18 · backend V18 · "+(v.release_ready===true?"qualificato":"sviluppo, qualificazione in corso")+".";
-  for(const [name,value] of [["Credenziali",v.vault_ready?"Archivio cifrato disponibile":"Archivio da configurare"],["Budget",v.budget_configured?"Configurato":"Non configurato"],["Memorie",v.memory_free_only?"Solo provider gratuiti":"Percorso Gemini"],["Comandi self-chat",v.self_chat_enabled?"Attivi":"Disattivati"],["Calendario iCloud",v.icloud_verified?"Disponibilità verificata":"Da configurare o verificare"],["Iniziative","Solo proposte, nessun invio autonomo"],["Benchmark",v.benchmark_cases+" casi sintetici disponibili"]]){
-   const line=node("p");line.append(node("strong",name+": "),document.createTextNode(value));root.append(line);
-  }
-  root.append(node("p","La presenza di una funzione non certifica i test live o la disponibilità in produzione.","muted"));
- }catch(e){if(epoch!==generation||seq!==v18ReleaseRequest||!authenticated)return;status.textContent="Interfaccia V18 · backend non verificato o precedente. Nessuna nuova funzionalità è certificata.";panel.open=true;}
-}
-$("v18-release-refresh").onclick=()=>manage($("v18-release-refresh"),loadV18Release);
+

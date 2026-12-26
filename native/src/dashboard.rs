@@ -13,6 +13,8 @@ use subtle::ConstantTimeEq;
 
 const COOKIE:&str="__Host-copilot_session";
 const TTL:i64=30*24*60*60;
+const DAY_MS:i64=24*60*60*1000;
+const STRANGER_TRIES:i64=30;
 
 #[cfg(test)]const ORIGINS:&[&str]=&["https://owner.example.test","https://other.example.test"];
 fn now()->i64{chrono::Utc::now().timestamp()}
@@ -41,9 +43,13 @@ fn recovery_grant(h:&HeaderMap,configured:Option<&str>,at:i64)->Option<(String,i
     if expires<=at||expires>at.saturating_add(3600)||!setup_link_valid(h,configured,at){return None}
     Some((hash.to_owned(),expires))
 }
+/// A grant that expires: from Railway or from the email link.
+fn emergency_grant(h:&HeaderMap,account:Option<&OwnerAccount>)->Option<(String,i64)>{
+    recovery_grant(h,std::env::var("WACOPILOT_OWNER_RECOVERY_SHA256").ok().as_deref(),now())
+        .or_else(||recovery_mail::grant(h,&account?.session_key,now()))
+}
 fn password_valid(p:&str)->bool{(4..=256).contains(&p.len())&&!p.chars().any(|c|c.is_control())}
 const DEVICE_COOKIE:&str="__Host-copilot_device";
-fn pin_mode(key:&str)->bool{key.starts_with("pin:")}
 fn device_token(key:&str,origin:&str)->String{
     let key=ring::hmac::Key::new(ring::hmac::HMAC_SHA256,key.as_bytes());
     URL_SAFE_NO_PAD.encode(ring::hmac::sign(&key,format!("wacopilot-device-v1:{origin}").as_bytes()).as_ref())
@@ -56,7 +62,7 @@ fn make_account(password:&str)->Result<OwnerAccount>{
     ensure!(password_valid(password),"password_length");
     let salt=rand::random::<[u8;32]>();let mut hash=[0u8;32];
     ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256,PASSWORD_ROUNDS,&salt,password.as_bytes(),&mut hash);
-    Ok(OwnerAccount{salt:URL_SAFE_NO_PAD.encode(salt),hash:URL_SAFE_NO_PAD.encode(hash),session_key:format!("{}{}",if password.len()<12{"pin:"}else{""},URL_SAFE_NO_PAD.encode(rand::random::<[u8;32]>()))})
+    Ok(OwnerAccount{salt:URL_SAFE_NO_PAD.encode(salt),hash:URL_SAFE_NO_PAD.encode(hash),session_key:URL_SAFE_NO_PAD.encode(rand::random::<[u8;32]>())})
 }
 fn verify_password(a:&OwnerAccount,password:&str)->bool{
     if !password_valid(password){return false}
@@ -131,7 +137,6 @@ static CONNECTION_WRITE_LANE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_ne
 static AUTH_PASSKEY_LANE:tokio::sync::Mutex<Vec<std::time::Instant>>=tokio::sync::Mutex::const_new(Vec::new());
 fn authorized(h:&HeaderMap,k:&str)->bool{crate::auth_headers::bearer(h).is_some_and(|v|bool::from(v.as_bytes().ct_eq(k.as_bytes())))}
 #[derive(QueryableByName)]struct TextRow{#[diesel(sql_type=Text)]value:String}
-#[derive(QueryableByName)]struct PolicyRow{#[diesel(sql_type=Text)]jid:String,#[diesel(sql_type=Text)]payload:String,#[diesel(sql_type=Text)]name:String}
 #[derive(QueryableByName)]struct EventRow{#[diesel(sql_type=Text)]chat:String,#[diesel(sql_type=Text)]mid:String,#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=Text)]reply:String,#[diesel(sql_type=Text)]reason:String,#[diesel(sql_type=BigInt)]created_ms:i64,#[diesel(sql_type=BigInt)]updated_ms:i64}
 pub(crate) fn session_table(c:&mut SqliteConnection)->Result<()>{
     sql_query("CREATE TABLE IF NOT EXISTS dashboard_sessions(digest TEXT PRIMARY KEY,origin TEXT NOT NULL,epoch TEXT NOT NULL,expires INTEGER NOT NULL,created INTEGER NOT NULL)").execute(c)?;
@@ -145,14 +150,16 @@ pub(crate) fn session_table(c:&mut SqliteConnection)->Result<()>{
 impl Store{
     // Persist admission before expensive password/WebAuthn operations. A process
     // restart or a cancelled HTTP request cannot reset the attempt budget.
+    /// A short password works everywhere, so unknown devices get few guesses a day:
+    /// four digits would take almost a year. A correct login clears the count.
     fn reserve_auth_attempt(&self,lane:&str,at:i64)->Result<bool>{
         ensure!(matches!(lane,"owner"|"password"|"passkey"|"connection"),"invalid authentication lane");
         let mut c=self.0.lock()?;
         c.transaction::<bool,anyhow::Error,_>(|c|{
-            sql_query("DELETE FROM dashboard_auth_attempts WHERE at_ms<=?").bind::<BigInt,_>(at.saturating_sub(60_000)).execute(c)?;
+            sql_query("DELETE FROM dashboard_auth_attempts WHERE at_ms<=? OR (at_ms<=? AND lane<>'password')").bind::<BigInt,_>(at.saturating_sub(DAY_MS)).bind::<BigInt,_>(at.saturating_sub(60_000)).execute(c)?;
             #[derive(QueryableByName)]struct Count{#[diesel(sql_type=BigInt)]n:i64}
-            let n=sql_query("SELECT COUNT(*) AS n FROM dashboard_auth_attempts WHERE lane=?").bind::<Text,_>(lane).get_result::<Count>(c)?.n;
-            if n>=6{return Ok(false)}
+            let since=|c:&mut SqliteConnection,ms:i64|sql_query("SELECT COUNT(*) AS n FROM dashboard_auth_attempts WHERE lane=? AND at_ms>?").bind::<Text,_>(lane).bind::<BigInt,_>(at.saturating_sub(ms)).get_result::<Count>(c).map(|v|v.n);
+            if since(c,60_000)?>=6||since(c,DAY_MS)?>=STRANGER_TRIES{return Ok(false)}
             sql_query("INSERT INTO dashboard_auth_attempts(lane,at_ms) VALUES(?,?)").bind::<Text,_>(lane).bind::<BigInt,_>(at).execute(c)?;
             Ok(true)
         })
@@ -186,32 +193,30 @@ impl Store{
         Ok(())
     }
     pub(crate) fn dash_setting(&self,k:&str)->Result<Value>{
-        if k=="gemini_model_catalog"{if let Some(value)=self.2.get(){return Ok(value)}}
         let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         let rows=sql_query("SELECT value FROM settings WHERE key=?").bind::<Text,_>(format!("dashboard:{k}")).load::<TextRow>(&mut *c)?;
         let value=rows.first().map(|r|serde_json::from_str(&r.value)).transpose()?.unwrap_or(Value::Null);
-        if k=="gemini_model_catalog"{self.2.put(&value);}
         Ok(value)
     }
     pub(crate) fn dash_save(&self,k:&str,v:&Value)->Result<()>{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        sql_query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind::<Text,_>(format!("dashboard:{k}")).bind::<Text,_>(v.to_string()).execute(&mut *c)?;if k=="gemini_model_catalog"{self.2.invalidate();}crate::events::publish(if k.starts_with("voice_live:"){"calls"}else{"settings"});Ok(())
+        sql_query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind::<Text,_>(format!("dashboard:{k}")).bind::<Text,_>(v.to_string()).execute(&mut *c)?;crate::events::publish(if k.starts_with("voice_live:"){"calls"}else{"settings"});Ok(())
     }
     fn dash_policies(&self)->Result<Vec<Value>>{
         #[derive(QueryableByName)]struct PolicyLatest{#[diesel(sql_type=Text)]jid:String,#[diesel(sql_type=Text)]payload:String,#[diesel(sql_type=Text)]name:String,#[diesel(sql_type=Nullable<Text>)]state:Option<String>,#[diesel(sql_type=Nullable<BigInt>)]updated_ms:Option<i64>,#[diesel(sql_type=BigInt)]last_ms:i64}
         let mut c=self.read()?;
         // Recent direct conversations are useful even when there is no automation rule.
         // Include all existing configured policies; reading a chat does not authorize replies.
-        let rows=sql_query("WITH recent AS (SELECT chat,MAX(CAST(timestamp AS INTEGER)) AS last_ms FROM messages WHERE chat LIKE '%@lid' OR chat LIKE '%@s.whatsapp.net' GROUP BY chat ORDER BY last_ms DESC LIMIT 150), ids AS (SELECT chat FROM recent UNION SELECT chat FROM conversation_policies) SELECT ids.chat AS jid,COALESCE(p.payload,'{}') AS payload,COALESCE(NULLIF(s.name,''),NULLIF(n.name,''),ids.chat) AS name,e.state,e.updated_ms,COALESCE(r.last_ms,0) AS last_ms FROM ids LEFT JOIN recent r ON r.chat=ids.chat LEFT JOIN conversation_policies p ON p.chat=ids.chat LEFT JOIN chat_names n ON n.jid=ids.chat LEFT JOIN saved_contacts s ON s.jid=ids.chat LEFT JOIN auto_reply_events e ON e.rowid=(SELECT x.rowid FROM auto_reply_events x WHERE x.chat=ids.chat ORDER BY x.updated_ms DESC LIMIT 1) ORDER BY CASE WHEN p.chat IS NOT NULL THEN 0 ELSE 1 END,COALESCE(r.last_ms,0) DESC LIMIT 300").load::<PolicyLatest>(&mut *c)?;
-        rows.into_iter().map(|r|{let p:Value=serde_json::from_str(&r.payload)?;let hold=if p["mode"]=="automatic"{super::live_queue::owner_hold_until(&mut *c,&r.jid,chrono::Utc::now().timestamp_millis())?}else{0};let latest=r.state.map(|state|json!({"state":match state.as_str(){"accepted"=>"sent","failed_no_retry"=>"exception","blocked_before_dispatch"=>"blocked","unknown_no_retry"=>"needs_owner",x=>x},"at":r.updated_ms.map(|v|v as f64/1000.0)}));Ok(json!({"jid":r.jid,"name":r.name,"mode":p["mode"].as_str().unwrap_or("on_request"),"paused":p["paused"]==true,"owner_active_until":hold as f64/1000.0,"scope":p["scope"],"latest":latest,"last_interaction":if r.last_ms>100_000_000_000{r.last_ms as f64/1000.0}else{r.last_ms as f64},"media":p["media_enabled"]==true}))}).collect()
+        let rows=sql_query("WITH recent AS (SELECT chat,MAX(CAST(timestamp AS INTEGER)) AS last_ms FROM messages WHERE chat LIKE '%@lid' OR chat LIKE '%@s.whatsapp.net' OR (chat LIKE '%@g.us' AND chat IN (SELECT jid FROM group_directory)) GROUP BY chat ORDER BY last_ms DESC LIMIT 150), ids AS (SELECT chat FROM recent UNION SELECT chat FROM conversation_policies) SELECT ids.chat AS jid,COALESCE(p.payload,'{}') AS payload,COALESCE(NULLIF(s.name,''),NULLIF(n.name,''),NULLIF(g.subject,''),ids.chat) AS name,e.state,e.updated_ms,COALESCE(r.last_ms,0) AS last_ms FROM ids LEFT JOIN recent r ON r.chat=ids.chat LEFT JOIN conversation_policies p ON p.chat=ids.chat LEFT JOIN chat_names n ON n.jid=ids.chat LEFT JOIN saved_contacts s ON s.jid=ids.chat LEFT JOIN group_directory g ON g.jid=ids.chat LEFT JOIN auto_reply_events e ON e.rowid=(SELECT x.rowid FROM auto_reply_events x WHERE x.chat=ids.chat ORDER BY x.updated_ms DESC LIMIT 1) ORDER BY CASE WHEN p.chat IS NOT NULL THEN 0 ELSE 1 END,COALESCE(r.last_ms,0) DESC LIMIT 300").load::<PolicyLatest>(&mut *c)?;
+        rows.into_iter().map(|r|{let p:Value=serde_json::from_str(&r.payload)?;let hold=if p["mode"]=="automatic"{super::live_queue::owner_hold_until(&mut *c,&r.jid,chrono::Utc::now().timestamp_millis())?}else{0};let latest=r.state.map(|state|json!({"state":match state.as_str(){"accepted"=>"sent","failed_no_retry"=>"exception","blocked_before_dispatch"=>"blocked",x=>x},"at":r.updated_ms.map(|v|v as f64/1000.0)}));Ok(json!({"jid":r.jid,"name":r.name,"level":super::contact_profile::level(&p,super::autopilot::group_chat(&r.jid)),"owner_active_until":hold as f64/1000.0,"latest":latest,"last_interaction":if r.last_ms>100_000_000_000{r.last_ms as f64/1000.0}else{r.last_ms as f64}}))}).collect()
     }
     fn dash_feed(&self,j:Option<&str>,issues_only:bool)->Result<Vec<Value>>{
         let rows={let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        sql_query("SELECT chat,message_id AS mid,state,reply,reason,created_ms,updated_ms FROM auto_reply_events WHERE (?='' OR chat=?) AND (?='0' OR state IN ('unknown_no_retry','failed_no_retry','blocked_before_dispatch','needs_owner','expired') OR (?='1' AND reason='media_permission_or_provider_disabled')) ORDER BY updated_ms DESC LIMIT 100").bind::<Text,_>(j.unwrap_or("")).bind::<Text,_>(j.unwrap_or("")).bind::<Text,_>(if issues_only{"1"}else{"0"}).bind::<Text,_>(if issues_only{"1"}else{"0"}).load::<EventRow>(&mut *c)?};
+        sql_query("SELECT chat,message_id AS mid,state,reply,reason,created_ms,updated_ms FROM auto_reply_events WHERE (?='' OR chat=?) AND (?='0' OR (state IN ('unknown_no_retry','failed_no_retry','blocked_before_dispatch') AND updated_ms>?)) ORDER BY updated_ms DESC LIMIT 100").bind::<Text,_>(j.unwrap_or("")).bind::<Text,_>(j.unwrap_or("")).bind::<Text,_>(if issues_only{"1"}else{"0"}).bind::<BigInt,_>(chrono::Utc::now().timestamp_millis()-7*86_400_000).load::<EventRow>(&mut *c)?};
         Ok(rows.into_iter().map(|r|{
             let message=self.context(&r.mid,Some(&r.chat),0,0).ok().map(|v|{let mut m=v["message"].clone();m["preview"]=m["content"].clone();m});
             let media_analysis=self.media_analysis(&r.chat,&r.mid).ok().flatten();
-            let state=match r.state.as_str(){"accepted"=>"sent","failed_no_retry"=>"exception","blocked_before_dispatch"=>"blocked","unknown_no_retry"=>"needs_owner",x=>x};
+            let state=match r.state.as_str(){"accepted"=>"sent","failed_no_retry"=>"exception","blocked_before_dispatch"=>"blocked",x=>x};
             json!({"jid":r.chat,"mid":r.mid,"state":state,"message":message,"media_analysis":media_analysis,"reply":r.reply,"events":[{"state":state,"reason":r.reason,"at":r.updated_ms as f64/1000.0}],"created":r.created_ms as f64/1000.0,"delivery_verified":false})
         }).collect())
     }
@@ -254,18 +259,6 @@ async fn dashboard_calls(s:&App)->Result<Vec<Value>>{
 async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
     let action=a["action"].as_str().context("action required")?;
     match action{
-        "integrator_webhook_list"|"integrator_webhook_save"|"integrator_webhook_remove"=>{
-            let root=s.root.clone();
-            tokio::task::spawn_blocking(move||crate::webhook::admin(&root,&a,chrono::Utc::now().timestamp())).await?
-        }
-        "integrator_list"|"integrator_create"|"integrator_rotate"|"integrator_revoke"=>{
-            let root=s.root.clone();
-            tokio::task::spawn_blocking(move||crate::integrators::admin(&root,&a,chrono::Utc::now().timestamp())).await?
-        }
-        "blind_review_next"=>super::adaptive_feedback::blind_next(&s.store),
-        "blind_review_metrics"=>super::adaptive_feedback::blind_metrics(&s.store),
-        "blind_review_evaluate"=>{ensure!(a["confirmed"]==true,"explicit evaluation required");super::adaptive_feedback::blind_evaluate(&s,&jid(&a)?,a["mid"].as_str().context("message required")?,a["revision"].as_str().context("revision required")?).await},
-        "blind_review_save"=>super::adaptive_feedback::blind_save(&s.store,&jid(&a)?,a["mid"].as_str().context("message required")?,a["revision"].as_str().context("revision required")?,a["label"].as_str().context("label required")?,a["expected_reply"].as_str().unwrap_or("")),
         "decision_feedback_save"=>{
             let chat=jid(&a)?;
             let mid=a["mid"].as_str().context("message required")?;
@@ -273,12 +266,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let label=a["label"].as_str().context("feedback label required")?;
             super::adaptive_feedback::save(&s.store,&chat,mid,revision,label)
         }
-        "simulate_bea"=>super::autopilot::simulate(&s,&a).await,
-        "calendar_today"=>Ok(super::calendar::day_summary(&s.calendar).await),
         "session_status"=>Ok(json!({"ok":true,"password_configured":s.store.owner_account()?.is_some()})),
-        "sticker_catalog"=>crate::stickers::search(&s,&a).await,
-        "sticker_save"=>crate::stickers::save(&s,&a).await,
-        "sticker_forget"=>s.store.forget_sticker(a["record_id"].as_str().context("sticker id required")?),
         "status"=>{
             let feed=s.store.dash_feed(None,true)?;
             let notifications=rpc(&s,"copilot_records",json!({"kind":"notification","limit":30})).await?;
@@ -323,9 +311,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let ack=items.iter().filter(|r|r["attention"]["kind"]=="acknowledgment").count();
             let today=chrono::Utc::now().with_timezone(&chrono_tz::Europe::Rome).date_naive();
             let calls=calls.into_iter().filter(|r|r["active"]==true||r["created"].as_f64().and_then(|v|chrono::DateTime::from_timestamp(v as i64,0)).is_some_and(|t|t.with_timezone(&chrono_tz::Europe::Rome).date_naive()==today)).take(12).collect::<Vec<_>>();
-            Ok(json!({"connected":s.connected.load(Ordering::Acquire),"inbox":inbox,"attention":{"reply":reply,"review":review,"acknowledgments":ack,"bounded":true,"history_complete":false},"work":work,"organizer":super::organizer::status(&s.store),"guardian":s.guardian.status(),"decision_usage":super::gemini_decisions::usage(&s.store).unwrap_or(Value::Null),"provider_usage":s.store.provider_usage().unwrap_or(Value::Null),"system1":json!({"state":"retired","local_models_enabled":false,"routing_authority":false}),"adaptive_feedback":super::adaptive_feedback::status(),"autopilot_health":s.store.autopilot_health()?,"recent_decisions":recent,"actual_auto_replies":s.store.actual_auto_replies(30)?,"pending":pending,"calls":calls,"integrations":{"bark":super::bark::status(&s.store),"contacts":super::contacts_icloud::status(&s.store),"google":google,"icloud":icloud},"paused":s.store.pause()?||!s.writes}))
+            Ok(json!({"connected":s.connected.load(Ordering::Acquire),"inbox":inbox,"ready":s.store.waiting_replies()?,"attention":{"reply":reply,"review":review,"acknowledgments":ack,"bounded":true,"history_complete":false},"work":work,"organizer":super::organizer::status(&s.store),"guardian":s.guardian.status(),"decision_usage":super::gemini_decisions::usage(&s.store).unwrap_or(Value::Null),"provider_usage":s.store.provider_usage().unwrap_or(Value::Null),"system1":json!({"state":"retired","local_models_enabled":false,"routing_authority":false}),"adaptive_feedback":super::adaptive_feedback::status(),"autopilot_health":s.store.autopilot_health()?,"recent_decisions":recent,"actual_auto_replies":s.store.actual_auto_replies(30)?,"pending":pending,"calls":calls,"integrations":{"bark":super::bark::status(&s.store),"contacts":super::contacts_icloud::status(&s.store),"google":google,"icloud":icloud},"paused":s.store.pause()?||!s.writes}))
         }
-        "organizer_status"=>Ok(super::organizer::status(&s.store)),
         "organizer_configure"=>super::organizer::configure(&s.store,&a["settings"]),
         "organizer_work_save"=>super::organizer::save_work(&s.store,&a),
         "global_mode"=>super::global_mode::status(&s.store),
@@ -344,7 +331,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let mut local=local;if q.len()<=128{if let Ok(r)=rpc(&s,"resolve_contact",json!({"query":q,"limit":20})).await{local["contacts"]=r["contacts"].clone();local["contact_ambiguous"]=r["ambiguous"].clone();}}local["media"]=rpc(&s,"media_search",json!({"query":q,"limit":20})).await.unwrap_or_else(|_|json!({"unavailable":true}));Ok(local)
         }
         "memory_scope"=>{ensure!(a["confirmed"]==true,"explicit scope confirmation required");let k=a["kind"].as_str().context("memory kind required")?;let id=a["record_id"].as_str().context("record required")?;let scope=a["scope"].as_str().context("scope required")?;let r=s.store.memory_scope(k,id,&a["expected_data"],scope)?;super::events::publish("memory");Ok(r)}
-        "memory_grant"=>{ensure!(a["confirmed"]==true,"explicit confirmation required");let k=a["kind"].as_str().context("memory kind required")?;let id=a["record_id"].as_str().context("record required")?;let permit=a["permit"].as_bool().context("permit required")?;let r=s.store.memory_grant(k,id,&a["expected_data"],permit)?;super::events::publish("memory");Ok(r)}
         "memory_review_groups"=>{let q=a["query"].as_str().filter(|v|!v.is_empty()&&v.len()<=160);let mut out=s.store.memory_review_groups(q,a["filter"].as_str().unwrap_or("all"),a["page"].as_i64().unwrap_or(0))?;out["status"]=s.store.memory_status()?;out["acquisition"]=crate::memory_backfill::status();Ok(out)}
         "memory_review_list"=>{
             let q=a["query"].as_str().filter(|v|!v.is_empty()&&v.len()<=160);
@@ -360,7 +346,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             out["acquisition"]=crate::memory_backfill::status();
             Ok(out)
         }
-        "memory_preview"=>{ensure!(a["confirmed"]==true,"explicit owner memory preview required");crate::memory_backfill::preview(&s,&jid(&a)?).await},
         "memory_review_save"=>{let k=a["kind"].as_str().filter(|k|matches!(*k,"memory"|"correction")).context("invalid memory kind")?;let id=a["record_id"].as_str();let decision=a["decision"].as_str().context("decision required")?;let data=match decision{
             "confirm"=>{ensure!(id.is_some(),"record required");json!({"confirmed_by_user":true,"shareable":false})},
             "confirm_use"=>{ensure!(id.is_some()&&a["confirmed"]==true,"explicit exact-chat use approval required");let old=&a["expected_data"];let chat=old["chat_jid"].as_str().context("memory chat required")?;ensure!(old["status"]=="active"&&(crate::autopilot::private_chat(chat)||crate::autopilot::group_chat(chat)),"active exact-chat memory required");if crate::autopilot::group_chat(chat){let p=s.store.policy(chat)?;ensure!(p["confirmed_by_user"]==true&&p["learn_memory"]==true,"group memory permission required");}json!({"confirmed_by_user":true,"shareable":true,"owner_global":false,"allowed_chat_jids":[chat]})},
@@ -372,7 +357,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "favorites"=>Ok(s.store.dash_setting("favorites")?.as_array().cloned().map(Value::Array).unwrap_or_else(||json!([]))),
         "favorite_save"=>{let j=jid(&a)?;ensure!(super::call_routing::direct_identity(&j),"direct contact required");let mut rows=s.store.dash_setting("favorites")?.as_array().cloned().unwrap_or_default();rows.retain(|r|r["jid"]!=j);if a["enabled"]==true{ensure!(rows.len()<30,"favorite limit");let name=a["name"].as_str().filter(|n|!n.trim().is_empty()&&n.len()<=240).context("name required")?;rows.push(json!({"jid":j,"name":name}));}s.store.dash_save("favorites",&json!(rows))?;Ok(json!(rows))}
         "proposal_meetings"=>Ok(json!({"meetings":s.store.records("meeting",None,None,100)?.into_iter().filter(|r|r["data"]["state"]=="confirmed").collect::<Vec<_>>(),"calendar":rpc(&s,"icloud_calendar_status",json!({})).await?})),
-        "proposal_meeting_save"=>{ensure!(a["confirmed"]==true,"explicit confirmation required");s.store.save_record("meeting",None,json!({"title":a["title"],"start":a["start"],"end":a["end"],"state":"confirmed"}))},
         "calendar_probe"=>rpc(&s,"icloud_calendar_probe",json!({})).await,
         "calendar_status"=>rpc(&s,"icloud_calendar_status",json!({})).await,
         "notifications_ack"=>{let id=a["id"].as_str().context("notification required")?;rpc(&s,"copilot_save",json!({"kind":"notification","record_id":id,"data":{"state":"read"}})).await}
@@ -383,55 +367,29 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         }
         "pause_all"=>{let p=a["paused"].as_bool().context("invalid pause")?;if !p{ensure!(s.writes&&super::autopilot::enabled(),"automation disabled in runtime");}s.store.set_pause(p)?;Ok(json!({"ok":true}))}
         "reply_feed"|"events"=>{let j=if a["jid"].is_string(){Some(jid(&a)?)}else{None};Ok(json!(s.store.dash_feed(j.as_deref(),j.is_none())?))}
-        "v18_initiatives"=>crate::proactive::status(&s.store,a["limit"].as_i64().unwrap_or(30),chrono::Utc::now().timestamp_millis()),
-        "v18_initiative_dismiss"=>{ensure!(a["confirmed"]==true,"explicit dismissal required");crate::proactive::dismiss(&s.store,a["work_id"].as_str().context("work required")?,a["source_revision"].as_i64().context("revision required")?)},
-        "v18_command_status"=>Ok(json!({"self_chat_enabled":crate::organizer::self_enabled(),"commands":["/help","/status","/memory","/why","/start","/stop","/pause","/forget"],"registry":crate::command_engine::catalog_for(&s.store)?,"conversational_focus_minutes":10,"explicit_send_confirmation":true,"voice_draft_instruction":true,"captioned_attachment_draft":true,"typed_confirmation_only":true,"forget_enabled":true,"third_party_actions_require_confirmation":true})),
-        "v18_free_reactive_status"=>crate::free_provider::reactive_status(&s.store),
-        "v18_free_reactive_save"=>{ensure!(a["confirmed"]==true,"explicit owner provider and exact chat approval required");crate::free_provider::configure_reactive(&s.store,&a).await},
-        "v18_free_hold_clear"=>{ensure!(a["confirmed"]==true,"explicit owner cost review required");crate::free_provider::clear_cost_hold(&s.store,&a["expected"])},
-        "v18_free_models_status"=>crate::free_provider::status(&s.store),
-        "v18_free_models_save"=>{ensure!(a["confirmed"]==true,"explicit owner provider and privacy approval required");crate::free_provider::configure(&s.store,a["expected_revision"].as_i64().context("revision required")?,a["enabled"].as_bool().context("enabled required")?,a["hybrid"].as_bool().unwrap_or(false),&a["candidates"],&a["extractor"],&a["reviewer"]).await},
-        "v18_extensions_status"=>crate::command_engine::extension_status(&s.store),
-        "v18_extensions_save"=>{ensure!(a["confirmed"]==true,"explicit owner extension configuration required");crate::command_engine::save_extensions(&s.store,&a["extensions"],a["expected_revision"].as_i64().context("revision required")?)},
-        "v18_benchmark_runs"=>crate::model_benchmark::runs(&s.store),
-        "v18_benchmark_start"=>{ensure!(a["confirmed"]==true,"explicit synthetic benchmark required");crate::model_benchmark::start_run(&s.store,a["model"].as_str().context("model required")?)},
-        "v18_benchmark_progress"=>crate::model_benchmark::progress(&s.store,a["run_id"].as_str().context("run required")?),
-        "v18_benchmark_advance"=>{ensure!(a["confirmed"]==true,"explicit synthetic benchmark required");crate::model_benchmark::advance(&s.store,a["run_id"].as_str().context("run required")?).await},
-        "v18_benchmark_catalog"=>crate::model_benchmark::catalog(&s.store),
-        "v18_benchmark_run"=>{ensure!(a["confirmed"]==true,"explicit synthetic benchmark required");let slot=a["slot"].as_u64().context("model slot required")? as usize;let offset=a["offset"].as_u64().context("offset required")? as usize;let limit=a["limit"].as_u64().unwrap_or(1) as usize;crate::model_benchmark::run(&s.store,slot,offset,limit).await},
+        "open_loops"=>crate::proactive::status(&s.store,
+            // The page never waits for Gmail: the proactive worker keeps the list fresh.
+            tokio::time::timeout(std::time::Duration::from_secs(2),crate::proactive::mail_loops(&s)).await.unwrap_or_else(|_|Ok(vec![]))?,chrono::Utc::now().timestamp_millis()),
+        "open_loop_done"=>crate::proactive::complete(&s.store,a["key"].as_str().context("key required")?,chrono::Utc::now().timestamp_millis()),
+        "open_loop_dismiss"=>crate::proactive::dismiss(&s.store,a["key"].as_str().context("key required")?,chrono::Utc::now().timestamp_millis()),
         "v18_memory_schedule"=>crate::memory_backfill::batch_schedule(&s.store),
         "v18_memory_schedule_save"=>{ensure!(a["confirmed"]==true,"explicit owner schedule required");crate::memory_backfill::save_batch_schedule(&s.store,&a["window"])},
-        "v18_release_status"=>{
-            let costs=s.store.v18_cost_status()?;
-            let vault=crate::credentials::status();
-            let calendar=rpc(&s,"icloud_calendar_status",json!({})).await.unwrap_or(Value::Null);
-            let benchmark=crate::model_benchmark::catalog(&s.store).unwrap_or(Value::Null);
-            Ok(json!({"api_version":18,"release_ready":false,"channel":"development","vault_ready":vault["vault_ready"]==true,"budget_configured":costs["configured"]==true,"memory_free_only":crate::free_provider::free_only_for(&s.store).unwrap_or(true),"self_chat_enabled":crate::organizer::self_enabled(),"icloud_verified":calendar["live_verified"]==true,"benchmark_cases":benchmark["cases"].as_u64().unwrap_or(0),"automatic_initiatives":false}))
-        }
         "v18_price_status"=>s.store.v18_price_status(),
         "v18_price_configure"=>{ensure!(a["confirmed"]==true,"explicit owner price ceilings required");s.store.v18_price_configure(&a["prices"],a["expected_revision"].as_i64().context("revision required")?)},
         "v18_cost_attempts"=>s.store.v18_cost_attempts(a["offset"].as_i64().unwrap_or(0)),
         "v18_cost_owner_reconcile"=>{ensure!(a["confirmed"]==true,"explicit external per-request billing review required");s.store.v18_cost_owner_reconcile(a["id"].as_str().context("attempt required")?,a["actual_micros"].as_i64().context("amount required")?,a["expected_charged"].as_i64().context("expected amount required")?,a["receipt"].as_str().context("receipt reference required")?)},
         "v18_cost_status"=>s.store.v18_cost_status(),
         "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["audio_micros"].as_i64().context("audio reserve required")?,a["expected_revision"].as_i64().context("revision required")?)},
-        "v18_contact_card"=>s.store.v18_contact_card(&jid(&a)?),
-        "v18_contact_save"=>{ensure!(a["confirmed"]==true,"explicit owner contact settings required");s.store.v18_contact_save(&jid(&a)?,a["priority"].as_i64().context("priority required")?,a["instructions"].as_str().context("instructions required")?,a["expected_revision"].as_i64().context("revision required")?)},
-        "v18_permissions"=>{let j=jid(&a)?;let p=s.store.policy(&j)?;let mut v=crate::permission_engine::summary(&p);v["revision"]=json!(crate::assistant::hash(&p));Ok(v)},
-        "v18_replay_cases"=>crate::adaptive_feedback::replay_cases(&s.store,&jid(&a)?,a["limit"].as_i64().unwrap_or(8)),
-        "v18_replay_evaluate"=>{ensure!(a["confirmed"]==true,"explicit historical simulation required");crate::adaptive_feedback::replay_evaluate(&s,&jid(&a)?,a["mid"].as_str().context("message required")?,a["revision"].as_str().context("source revision required")?,a["expected_revision"].as_str().context("policy revision required")?,&a["delegations"]).await},
-        "v18_permissions_preview"=>{let j=jid(&a)?;let rev=a["expected_revision"].as_str().context("policy revision required")?;crate::permission_engine::preview(&s.store,&j,&a["delegations"],rev,chrono::Utc::now().timestamp_millis())},
-        "v18_calendar_preview"=>crate::calendar::preview_slot(&s,&a).await,
-        "v18_calendar_simulate"=>{ensure!(a["confirmed"]==true,"explicit calendar simulation required");crate::calendar::simulate_slots(&s,&a).await},
-        "v18_projects"=>crate::coordination::list(&s.store),
-        "v18_project_detail"=>crate::coordination::detail(&s.store,a["project_id"].as_str().context("project required")?),
-        "v18_project_save"=>crate::coordination::save(&s.store,&a),
-        "v18_project_work_link"=>crate::coordination::link_work(&s.store,&a),
-        "v18_permissions_save"=>{ensure!(a["confirmed"]==true,"explicit owner confirmation required");let j=jid(&a)?;let rev=a["expected_revision"].as_str().context("policy revision required")?;let p=s.store.change_policy_checked(&j,&json!({"delegations":a["delegations"],"confirmed_by_user":true}),Some(rev))?;let mut v=crate::permission_engine::summary(&p);v["revision"]=json!(crate::assistant::hash(&p));Ok(v)},
+        "brain"=>Ok(super::brain::status(&s.store)),
+        "brain_configure"=>super::brain::configure(&s.store,&a),
+        "brain_cases"=>super::brain::cases(&s.store,&jid(&a)?,a["limit"].as_u64().unwrap_or(10) as usize),
+        "brain_compare"=>{ensure!(a["confirmed"]==true,"explicit historical simulation required");super::brain::compare(&s,&jid(&a)?,a["mid"].as_str().context("message required")?).await},
+        "person"=>{let j=jid(&a)?;s.store.person_card(&j)}
+        "person_level"=>{ensure!(a["confirmed"]==true,"explicit owner confirmation required");let j=jid(&a)?;s.store.set_person_level(&j,a["level"].as_str().context("level required")?,a["expected_revision"].as_str().context("policy revision required")?)?;s.store.person_card(&j)}
+        "reply_send"=>{ensure!(a["confirmed"]==true,"explicit send confirmation required");super::contact_profile::send_reply(&s,&jid(&a)?,a["mid"].as_str().context("message required")?,a["text"].as_str().context("message required")?).await}
         "conversation_policy"=>rpc(&s,"conversation_settings",json!({"chat_jid":jid(&a)?})).await,
-        "settings"=>{let j=jid(&a)?;let mut changes=a["changes"].clone();if let Some(media)=a["media"].as_bool(){changes["media_enabled"]=json!(media);}if let Some(reactions)=a.get("approved_reactions"){changes["approved_reactions"]=reactions.clone();}
-            let mut args=json!({"chat_jid":j,"changes":changes});if let Some(rev)=a["expected_revision"].as_str(){args["expected_revision"]=json!(rev);}
-            rpc(&s,"update_conversation_settings",args).await}
-
+        "settings"=>{ensure!(a["confirmed"]==true,"explicit owner confirmation required");let j=jid(&a)?;s.store.save_person_settings(&j,&a["changes"],a["expected_revision"].as_str().context("policy revision required")?)?;rpc(&s,"conversation_settings",json!({"chat_jid":j})).await}
+        "waiting_skip"=>s.store.set_task(&jid(&a)?,a["mid"].as_str().context("message required")?,"skip",""),
         "history"=>{let mut v=json!({"chat_jid":jid(&a)?,"limit":25,"page":a["page"].as_i64().unwrap_or(0)});if let Some(q)=a["query"].as_str().filter(|x|!x.is_empty()){v["query"]=json!(q);}if let Some(date)=a["before"].as_str().filter(|x|!x.is_empty()){
             let date=chrono::NaiveDate::parse_from_str(date,"%Y-%m-%d")?;
             let midnight=chrono::TimeZone::from_local_datetime(&chrono_tz::Europe::Rome,&date.and_hms_opt(0,0,0).context("invalid date")?).single().context("invalid date")?;
@@ -471,7 +429,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
                 }
                 "calendar"=>{
                     let alias=a["calendar_alias"].as_str().filter(|v|!v.is_empty()&&v.len()<=64).context("calendar required")?;
-                    ensure!(std::env::var("V12_ENABLE_ICLOUD_WRITES").as_deref()==Ok("1"),"calendar writes not enabled");
+                    ensure!(crate::config::allowed("V12_ENABLE_ICLOUD_WRITES"),"calendar writes not enabled");
                     let mut m=if let Some(id)=a["meeting_id"].as_str(){s.store.record("meeting",id)?["data"].clone()}else{a["meeting"].clone()};
                     let title=m["title"].as_str().filter(|v|!v.trim().is_empty()&&v.len()<=512).context("meeting title required")?;
                     let start=chrono::DateTime::parse_from_rfc3339(m["start"].as_str().context("start required")?)?;
@@ -499,11 +457,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             Ok(json!({"state":result["state"],"provider_accepted":executed,"external_id":if executed{remote}else{""},"must_not_retry":true}))
         }
         "today_proposal_review"=>{let next=a["decision"].as_str().filter(|x|matches!(*x,"approved"|"rejected")).context("invalid review decision")?;rpc(&s,"action_resolve",json!({"call_id":a["call_id"],"action_id":a["action_id"],"expected_state":"pending","new_state":next})).await}
-        "agent_preferences"=>{let j=jid(&a)?;let v=s.store.dash_setting(&format!("prefs:{j}"))?;Ok(if v.is_null(){json!({"memory":{},"expressive":true,"test":0})}else{v})}
-        "save_agent_preferences"=>{let j=jid(&a)?;let text=a["memory"].as_str().context("memory required")?;let source=a["source"].as_str().context("source required")?;let expressive=a["expressive"].as_bool().context("expressive required")?;ensure!(text.len()<=1600&&source.len()<=180,"preference limit");if !source.is_empty(){s.store.context(source,Some(&j),0,0)?;}let mut p=s.store.dash_setting(&format!("prefs:{j}"))?;if p.is_null(){p=json!({"test":0});}p["memory"]=json!({"text":text,"source":source});p["expressive"]=json!(expressive);s.store.dash_save(&format!("prefs:{j}"),&p)?;Ok(json!({"ok":true}))}
-        "style"=>{let j=jid(&a)?;let example=a["example"].as_str().context("example required")?.trim();ensure!(example.len()<=800,"example too long");s.store.dash_save(&format!("style:{j}"),&json!(example))?;Ok(json!({"ok":true}))}
-        "start_test"=>{let j=jid(&a)?;let p=s.store.policy(&j)?;ensure!(super::autopilot::enabled()&&s.writes&&!s.store.pause()?&&p["mode"]=="automatic"&&p["paused"]==false,"activate exact chat first");let mut prefs=s.store.dash_setting(&format!("prefs:{j}"))?;if prefs.is_null(){prefs=json!({"memory":{},"expressive":true});}prefs["test"]=json!(now());s.store.dash_save(&format!("prefs:{j}"),&prefs)?;Ok(json!({"ok":true}))}
-        "test_results"=>{let j=jid(&a)?;let start=s.store.dash_setting(&format!("prefs:{j}"))?["test"].as_i64().unwrap_or(0);let rows=s.store.dash_feed(Some(&j),false)?;Ok(json!(rows.into_iter().filter(|v|start>0&&v["created"].as_f64().is_some_and(|t|t>=start as f64&&t<(start+900) as f64)).collect::<Vec<_>>()))}
         "reconcile"=>{let j=jid(&a)?;let mid=a["mid"].as_str().context("message required")?;let events=s.store.reply_events(&j,100)?;let entry=events["events"].as_array().into_iter().flatten().find(|e|e["message_id"]==mid);let Some(entry)=entry else{return Ok(json!({"state":"unknown","reconciled":0}))};let remote=entry["remote_message_id"].as_str().unwrap_or("");let proved=!remote.is_empty()&&s.store.context(remote,Some(&j),0,0).is_ok_and(|r|r["message"]["is_from_me"]==true);Ok(json!({"state":if proved{"sent"}else{"unknown"},"reconciled":if proved{1}else{0},"delivery_verified":false}))},
         "backup"=>{let v=super::backup::online(s.root.clone()).await?;Ok(json!({"ok":v["verified_copy_present"],"databases":v["files"].as_array().map(Vec::len),"application_restore_tested":v["application_restore_tested"]}))}
         "actual_auto_replies"=>s.store.actual_auto_replies(100),
@@ -529,10 +482,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "voice_start"=>{ensure!(a["confirmed"]==true,"explicit confirmation required");let raw=a["recipient"].as_str().context("recipient required")?;
             let mut args=json!({"recipient":raw,"objective":a["objective"],"request_id":a["request_id"]});if !a["max_duration_seconds"].is_null(){args["max_duration_seconds"]=a["max_duration_seconds"].clone();}rpc(&s,"start_call",args).await}
         "voice_end"=>rpc(&s,"end_call",json!({"call_id":a["call_id"]})).await,
-        "voice_google_status"=>rpc(&s,"google_calendar_status",json!({})).await,
         "voice_google_connect"=>rpc(&s,"google_calendar_connect",json!({})).await,
         "voice_google_disconnect"=>rpc(&s,"google_calendar_disconnect",json!({})).await,
-        "push_status"|"push_device_status"|"push_key"|"push_register"|"push_remove"|"push_test"=>super::push::invoke(&s,action,&a).await,
         "bark_status"|"bark_save"|"bark_test"=>super::bark::invoke(&s,action,&a).await,
         "icloud_contacts_status"|"icloud_contacts_save"|"icloud_contacts_sync"=>super::contacts_icloud::invoke(s,action,&a).await,
         _=>bail!("unknown dashboard action")
@@ -557,7 +508,8 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
     let old=cookie(&h);let action=a["action"].as_str().unwrap_or("");
     let session=s.store.dashboard_valid(origin,&k,old).unwrap_or(false);
     let legacy=account.is_none()&&authorized(&h,&k);
-    if action=="account_status"{let (enabled,count)=passkeys::status(&s.store,origin,account.as_ref());return response(StatusCode::OK,json!({"password_configured":account.is_some(),"authenticated":session,"passkeys_enabled":enabled,"passkey_count":count,"recovery_key_configured":session&&s.store.recovery_key_configured().unwrap_or(false)}))}
+    if action=="account_status"{let (enabled,count)=passkeys::status(&s.store,origin,account.as_ref());return response(StatusCode::OK,json!({"password_configured":account.is_some(),"authenticated":session,"passkeys_enabled":enabled,"passkey_count":count,"mail_recovery":account.is_some()&&recovery_mail::configured(),"recovery_key_configured":session&&s.store.recovery_key_configured().unwrap_or(false)}))}
+    if action=="account_recovery_mail"{return recovery_mail::handle(account.as_ref(),origin).await}
     if matches!(action,"passkey_register_begin"|"passkey_register_finish"|"passkey_login_begin"|"passkey_login_finish"|"passkey_recover_begin"|"passkey_recover_finish"){
         return match passkeys::handle(&s,&a,origin,account.as_ref(),session,old).await{Ok(r)=>r,Err(_)=>response(StatusCode::UNAUTHORIZED,json!({"error":"Passkey non disponibile o verifica non riuscita. Riprova o usa la password."}))};
     }
@@ -567,19 +519,12 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let enrollment=action=="account_setup"&&account.is_none()&&setup_link_valid(&h,std::env::var("WACOPILOT_OWNER_SETUP_SHA256").ok().as_deref(),now());
         if action=="account_setup"&&(account.is_some()||!(session||legacy||enrollment)){return denied()}
         if matches!(action,"account_change"|"recovery_key_issue")&&(!session||account.is_none()){return denied()}
-        // Reject untrusted-device PIN attempts and invalid high-entropy recovery
-        // proofs before consuming the scarce password hashing lane.
-        if action=="session_login"{
-            if let Some(acc)=account.as_ref(){
-                if pin_mode(&acc.session_key)&&!device_trusted(&h,&acc.session_key,origin){
-                    return response(StatusCode::FORBIDDEN,json!({"error":"PIN utilizzabile solo sul dispositivo attivato. Per un nuovo dispositivo serve una nuova attivazione."}))
-                }
-            }else if !legacy{return denied()}
-        }
+        // Refuse what cannot succeed before consuming the scarce password hashing lane.
+        if action=="session_login"&&account.is_none()&&!legacy{return denied()}
         if action=="account_recover"{
             if account.is_none(){return denied()}
             let Some(code)=crate::auth_headers::bearer(&h).filter(|v|valid_cookie(v))else{return denied()};
-            let emergency=recovery_grant(&h,std::env::var("WACOPILOT_OWNER_RECOVERY_SHA256").ok().as_deref(),now());
+            let emergency=emergency_grant(&h,account.as_ref());
             if emergency.is_none()&&!s.store.recovery_key_matches(&digest(code)).unwrap_or(false){return denied()}
         }
         let trusted=session||legacy||enrollment||action=="account_recover"||account.as_ref().is_some_and(|acc|device_trusted(&h,&acc.session_key,origin));
@@ -588,7 +533,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let Ok(mut lane)=lane.try_lock()else{return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Riprova tra qualche secondo"}))};
         lane.retain(|t|t.elapsed()<std::time::Duration::from_secs(60));
         if lane.len()>=6{return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Troppi tentativi. Riprova tra un minuto."}))}
-        if !s.store.reserve_auth_attempt(lane_name,chrono::Utc::now().timestamp_millis()).unwrap_or(false){return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Troppi tentativi. Riprova tra un minuto."}))}
+        if !s.store.reserve_auth_attempt(lane_name,chrono::Utc::now().timestamp_millis()).unwrap_or(false){return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Troppi tentativi. Riprova più tardi oppure usa Password dimenticata."}))}
         lane.push(std::time::Instant::now());
         if action=="recovery_key_issue"{
             let Some(acc)=account else{return denied()};
@@ -604,7 +549,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
             let Some(acc)=account else{return denied()};
             let Some(code)=crate::auth_headers::bearer(&h).filter(|v|valid_cookie(v)) else{return denied()};
             let grant=digest(code);
-            let emergency=recovery_grant(&h,std::env::var("WACOPILOT_OWNER_RECOVERY_SHA256").ok().as_deref(),now());
+            let emergency=emergency_grant(&h,Some(&acc));
             let password=a["password"].as_str().unwrap_or("").to_owned();
             if !password_valid(&password){return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":"Scegli almeno 4 caratteri (massimo 256 byte)."}))}
             let Ok(Ok(new_account))=tokio::task::spawn_blocking(move||make_account(&password)).await else{return denied()};
@@ -616,7 +561,6 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         }else if action=="session_login"{
             if let Some(acc)=account{
                 let p=a["password"].as_str().unwrap_or("").to_owned();let epoch=acc.session_key.clone();
-                if pin_mode(&epoch)&&!device_trusted(&h,&epoch,origin){return response(StatusCode::FORBIDDEN,json!({"error":"PIN utilizzabile solo sul dispositivo attivato. Per un nuovo dispositivo serve una nuova attivazione."}))}
                 if !tokio::task::spawn_blocking(move||verify_password(&acc,&p)).await.unwrap_or(false){return denied()}
                 epoch
             }else{if !legacy{return denied()}k}
@@ -641,11 +585,9 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let _=s.store.clear_auth_attempts(lane_name);lane.clear();
         let mut r=response(StatusCode::OK,json!({"ok":true,"expires_in":TTL}));
         if let Ok(v)=header::HeaderValue::from_str(&format!("{COOKIE}={token}; Max-Age={TTL}; Path=/; Secure; HttpOnly; SameSite=Strict")){r.headers_mut().insert(header::SET_COOKIE,v);}
-        // Short credentials require a separate high-entropy device credential.
+        // A known device keeps its own attempt lane: strangers cannot lock the owner out.
         // Rotate it when the owner changes the password; never expose it to JS.
-        if pin_mode(&next_key){
-            if let Ok(v)=header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}={}; Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Strict",device_token(&next_key,origin))){r.headers_mut().append(header::SET_COOKIE,v);}
-        }else if let Ok(v)=header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict")){r.headers_mut().append(header::SET_COOKIE,v);}
+        if let Ok(v)=header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}={}; Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Strict",device_token(&next_key,origin))){r.headers_mut().append(header::SET_COOKIE,v);}
         return r;
     }
     if action=="session_logout"{
@@ -694,12 +636,17 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let result=if action=="v18_calendar_selection_list"{crate::calendar::dashboard_selection_list(&s.calendar).await}else{crate::calendar::dashboard_selection_save(&s.calendar,&a,&OwnerSession{origin,key:&k,token:old}).await};
         return match result{Ok(v)=>{if action=="v18_calendar_selection_save"{crate::events::publish("integrations");}response(StatusCode::OK,v)},Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Selezione non disponibile. Configura iCloud nelle Connessioni, ricarica i calendari e riprova."}))}
     }
-    // Managed-key administration is never available to a legacy operator bearer.
-    if action.starts_with("integrator_")&&(!session||account.is_none()){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+    if action=="v20_operational_history"{
+        if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+        let owner=OwnerSession{origin,key:&k,token:old};
+        let result=(||->Result<Value>{let mut c=s.store.read()?;owner.require(&mut c)?;drop(c);crate::ops_log::history(&s.store,100)})();
+        return match result{Ok(v)=>response(StatusCode::OK,v),Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Registro non disponibile."}))}
+    }
     match dispatch(s,a).await{Ok(v)=>response(StatusCode::OK,v),Err(e)=>{let (status,code,message,recovery)=super::intent::public_error(&e.to_string());response(status,json!({"error":message,"code":code,"recovery":recovery,"execution_status":"check_operation_if_write"}))}}
 }
 mod stream;
 mod passkeys;
+mod recovery_mail;
 async fn enrollment_status(State(s):State<Arc<App>>)->Response{
     match s.store.owner_account(){
         Ok(a)=>response(StatusCode::OK,json!({"password_configured":a.is_some(),"enrollment_protocol":3})),
@@ -731,7 +678,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();
   {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO messages(chat,id,sender,timestamp,own,text) VALUES('123@lid','fixture','123@lid','1796314000000',0,'fixture')").execute(&mut *c).unwrap();}
   let before=st.policy("123@lid").unwrap();let rows=st.dash_policies().unwrap();
-  assert_eq!(rows.len(),1);assert_eq!(rows[0]["jid"],"123@lid");assert_eq!(rows[0]["mode"],"on_request");assert_eq!(rows[0]["last_interaction"],1796314000.0);
+  assert_eq!(rows.len(),1);assert_eq!(rows[0]["jid"],"123@lid");assert_eq!(rows[0]["level"],"osserva");assert_eq!(rows[0]["last_interaction"],1796314000.0);
   assert_eq!(st.policy("123@lid").unwrap(),before);
  }
 }
@@ -748,14 +695,14 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
 }
 
 #[cfg(test)]mod pin_tests{use super::*;
- #[test]fn four_character_pin_requires_bound_device(){
+ #[test]fn a_known_device_is_bound_to_password_and_origin(){
   assert!(!password_valid("123"));assert!(password_valid("1234"));
-  let account=make_account("1234").unwrap();assert!(pin_mode(&account.session_key));assert!(verify_password(&account,"1234"));assert!(!verify_password(&account,"1235"));
+  let account=make_account("1234").unwrap();assert!(verify_password(&account,"1234"));assert!(!verify_password(&account,"1235"));
   let origin="https://owner.example.test";let mut h=HeaderMap::new();
   assert!(!device_trusted(&h,&account.session_key,origin));
   h.insert(header::COOKIE,header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}={}",device_token(&account.session_key,origin))).unwrap());
   assert!(device_trusted(&h,&account.session_key,origin));assert!(!device_trusted(&h,&account.session_key,"https://other.example.test"));
-  assert!(!device_trusted(&h,"pin:rotated",origin));
+  assert!(!device_trusted(&h,"rotated",origin));
  }
 }
 
@@ -859,11 +806,14 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         // No real provider requests or vault mutations: an intentionally
         // stale revision proves the authorized request reaches CAS without
         // a second password, while unrelated origins/tokens are rejected.
-        let change=json!({"name":"OPENROUTER_API_KEY","expected_revision":i64::MAX,"disable":false,"confirmed":true,"credential":"fixture-not-a-real-key"});
+        let change=json!({"name":"GEMINI_API_KEY","expected_revision":i64::MAX,"disable":false,"confirmed":true,"credential":"fixture-not-a-real-key"});
         assert_eq!(f.post(&mut jar,ORIGIN,"v18_connections_save",change.clone(),None).await.0,409);
         assert_eq!(f.post(&mut jar,"https://wrong.example.test","v18_connections_save",change.clone(),None).await.0,403);
         assert_eq!(f.post(&mut stranger,ORIGIN,"v18_connections_save",change.clone(),Some(&f.app.mcp_token)).await.0,401);
-        assert_eq!(f.post(&mut stranger,ORIGIN,"session_login",json!({"password":"1234"}),None).await.0,403);
+        assert_eq!(f.post(&mut stranger,ORIGIN,"session_login",json!({"password":"1235"}),None).await.0,401);
+        // The same short password opens a device never seen before.
+        let mut second=BTreeMap::new();f.ok(&mut second,"session_login",json!({"password":"1234"})).await;
+        assert_eq!(f.ok(&mut second,"account_status",json!({})).await["authenticated"],true);
         let mut auth=WebauthnAuthenticator::new(SoftPasskey::new(true));
         let url=Url::parse(ORIGIN).unwrap();
         let begin=f.ok(&mut jar,"passkey_register_begin",json!({"password":"1234"})).await;
@@ -920,6 +870,13 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
   let dir=tempfile::tempdir().unwrap();let path=dir.path().join("auth.sqlite");
   {let st=Store::open(&path).unwrap();for i in 0..6{assert!(st.reserve_auth_attempt("password",100_000+i).unwrap());}assert!(!st.reserve_auth_attempt("password",100_006).unwrap());assert!(st.reserve_auth_attempt("owner",100_006).unwrap());assert!(st.reserve_auth_attempt("passkey",100_006).unwrap());}
   let st=Store::open(&path).unwrap();assert!(!st.reserve_auth_attempt("password",100_007).unwrap());assert!(st.reserve_auth_attempt("owner",100_007).unwrap());st.clear_auth_attempts("owner").unwrap();assert!(!st.reserve_auth_attempt("password",100_008).unwrap());assert!(st.reserve_auth_attempt("password",160_006).unwrap());assert!(st.reserve_auth_attempt("invalid",160_007).is_err());
+ }
+ #[test]fn strangers_get_few_guesses_a_day_and_the_owner_is_not_locked_out(){
+  let st=Store::open(std::path::Path::new(":memory:")).unwrap();let minute=60_000;
+  for i in 0..STRANGER_TRIES{assert!(st.reserve_auth_attempt("password",DAY_MS+i*minute).unwrap());}
+  let at=DAY_MS+STRANGER_TRIES*minute;
+  assert!(!st.reserve_auth_attempt("password",at).unwrap());assert!(st.reserve_auth_attempt("owner",at).unwrap());
+  assert!(st.reserve_auth_attempt("password",at+DAY_MS).unwrap());
  }
  #[test]fn rejects_ambiguous_cookies_and_noncanonical_origins(){
   let token="A".repeat(43);let mut h=HeaderMap::new();h.append(header::COOKIE,header::HeaderValue::from_str(&format!("__Host-copilot_session={token}")).unwrap());assert_eq!(cookie(&h),Some(token.as_str()));h.append(header::COOKIE,header::HeaderValue::from_str(&format!("__Host-copilot_session={token}")).unwrap());assert!(cookie(&h).is_none());

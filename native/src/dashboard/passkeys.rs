@@ -74,7 +74,7 @@ pub(super) fn status(st:&Store,origin:&str,account:Option<&OwnerAccount>)->(bool
     let count=if enabled{account.and_then(|a|load(st,origin,&a.session_key).ok()).map(|(_,keys)|keys.len()).unwrap_or(0)}else{0};
     (enabled,count)
 }
-// An existing UV-verified passkey can reset a forgotten PIN, without
+// An existing UV-verified passkey can reset a forgotten password, without
 // destroying the very credential used to prove ownership. Other origins
 // and all sessions are revoked. Check both account and key-set revisions.
 fn rotate_with_passkeys(st:&Store,origin:&str,old:&str,new:&OwnerAccount,previous:Option<&str>,keys:&[Passkey])->Result<()>{
@@ -170,8 +170,7 @@ pub(super) async fn handle(s:&App,a:&Value,origin:&str,account:Option<&OwnerAcco
             let _=s.store.clear_auth_attempts(lane_name);lane.clear();
             let mut r=response(StatusCode::OK,json!({"ok":true,"expires_in":TTL}));
             r.headers_mut().insert(header::SET_COOKIE,header::HeaderValue::from_str(&format!("{COOKIE}={token}; Max-Age={TTL}; Path=/; Secure; HttpOnly; SameSite=Strict"))?);
-            if pin_mode(&next){r.headers_mut().append(header::SET_COOKIE,header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}={}; Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Strict",device_token(&next,origin)))?);}
-            else{r.headers_mut().append(header::SET_COOKIE,header::HeaderValue::from_static("__Host-copilot_device=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict"));}
+            r.headers_mut().append(header::SET_COOKIE,header::HeaderValue::from_str(&format!("{DEVICE_COOKIE}={}; Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Strict",device_token(&next,origin)))?);
             Ok(r)
         }
         _=>bail!("unknown passkey action")

@@ -15,7 +15,7 @@ pub fn init(c:&mut SqliteConnection)->Result<()>{
 }
 #[derive(QueryableByName)]struct Config{#[diesel(sql_type=BigInt)]total:i64,#[diesel(sql_type=BigInt)]audio:i64,#[diesel(sql_type=BigInt)]revision:i64}
 #[derive(QueryableByName)]struct Amount{#[diesel(sql_type=BigInt)]n:i64}
-#[derive(QueryableByName)]struct Attempt{#[diesel(sql_type=Text)]period:String,#[diesel(sql_type=Text)]class:String,#[diesel(sql_type=BigInt)]reserved:i64,#[diesel(sql_type=BigInt)]charged:i64,#[diesel(sql_type=Text)]state:String}
+#[derive(QueryableByName)]struct Attempt{#[cfg(test)]#[diesel(sql_type=Text)]class:String,#[diesel(sql_type=BigInt)]reserved:i64,#[diesel(sql_type=BigInt)]charged:i64,#[diesel(sql_type=Text)]state:String}
 fn config(c:&mut SqliteConnection)->Result<Option<Config>>{Ok(sql_query("SELECT total,audio,revision FROM v18_cost_settings WHERE id=1").load::<Config>(c)?.pop())}
 fn period()->String{chrono::Utc::now().format("%Y-%m").to_string()}
 fn balance(c:&mut SqliteConnection,p:&str,cfg:&Config)->Result<Budget>{
@@ -42,7 +42,7 @@ fn price_settings(c:&mut SqliteConnection)->Result<Option<(i64,Value)>>{
 }
 fn valid_price_key(key:&str)->bool{
  let (kind,model)=key.split_once(':').map_or((key,None),|(a,b)|(a,Some(b)));
- !kind.is_empty()&&kind.len()<=64&&kind.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')&&model.is_none_or(|m|!m.is_empty()&&m.len()<=100&&m.bytes().all(|b|b.is_ascii_alphanumeric()||b"-._".contains(&b)))
+ !kind.is_empty()&&kind.len()<=64&&kind.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')&&model.is_none_or(|m|!m.is_empty()&&m.len()<=100&&m.bytes().all(|b|b.is_ascii_alphanumeric()||b"-._/".contains(&b)))
 }
 fn validate_prices(v:&Value)->Result<()>{
  let fields=v.as_object().context("price table required")?;
@@ -66,9 +66,6 @@ pub(crate) fn admit_provider(c:&mut SqliteConnection,kind:&str,model:Option<&str
  // Old/unbounded transports may not use a bounded-session tariff.
  ensure!(!matches!(kind,"live_session"|"live_session_resume"|"voice_probe"),"provider_stream_budget_unqualified");
  if matches!(kind,"live_session_bounded"|"voice_probe_bounded"){ensure!(units==1&&model.is_some(),"bounded voice reservation requires exact model");}
- // The dedicated adapter pins a reviewed :free model and provider, zero
- // price constraints, no fallback, and verifies reported cost after response.
- if matches!(kind,"openrouter_free_memory"|"openrouter_free_benchmark"|"openrouter_free_reactive"){return admit_priced(c,&cfg,kind,units,&json!({(kind):0})).map(Some);}
  let prices=effective_prices(c)?;
  let upper=if matches!(kind,"live_session_bounded"|"voice_probe_bounded"){ceiling(&prices,&format!("{kind}:{}",model.context("voice model required")?),1)?}else{model_ceiling(&prices,kind,model,units)?};
  admit_priced(c,&cfg,kind,1,&json!({(kind):upper})).map(Some)
@@ -123,6 +120,7 @@ impl Store{
  pub fn v18_cost_status(&self)->Result<Value>{let mut c=self.read()?;status(&mut *c,&period())}
  // True is the only permission to issue a fresh provider request. A duplicate
  // attempt (even after restart) returns false, never replays.
+ #[cfg(test)]
  pub fn v18_cost_reserve(&self,id:&str,task:Task,upper:i64)->Result<bool>{
   ensure!(valid_id(id)&&(0..=MAX_MICROS).contains(&upper),"invalid reservation");
   let p=period();let class=if task==Task::Audio{"audio"}else{"ordinary"};
@@ -147,15 +145,6 @@ impl Store{
   })
  }
 }
-// Provider cost is a reported amount, not an invoice. Round positive fractions
-// upward so a small unexpected paid charge cannot be treated as free.
-pub fn reported_openrouter_cost(v:&Value)->Option<i64>{
- let n=v["usage"]["cost"].as_f64()?;
- if !n.is_finite()||n<0.0{return None}
- let micros=(n*1_000_000.0).ceil();
- if micros>MAX_MICROS as f64{return None}
- Some(if n>0.0{(micros as i64).max(1)}else{0})
-}
 pub fn reconcile(st:&Store,attempt:Option<&str>,actual:Option<i64>)->Result<()>{
  if let Some(id)=attempt{st.v18_cost_settle(id,actual)?;}Ok(())
 }
@@ -173,12 +162,11 @@ fn status(c:&mut SqliteConnection,p:&str)->Result<Value>{
 #[cfg(test)]mod v18_reported_cost_tests{use super::*;
  #[test]fn tracked_attempt_keeps_unknown_or_charges_reported_overage(){
  let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.v18_cost_configure(1000,300,0).unwrap();
- let id=s.provider_reserve_tracked("openrouter_free_memory",1).unwrap().unwrap();
- reconcile(&s,Some(&id),reported_openrouter_cost(&json!({"usage":{"cost":0.0000011}}))).unwrap();
+ let id="fixture-overage-0001";s.v18_cost_reserve(id,Task::Text,1).unwrap();
+ reconcile(&s,Some(id),Some(2)).unwrap();
  let v=s.v18_cost_status().unwrap();assert_eq!(v["ordinary_charged"],2);assert_eq!(v["settled_attempts"],1);
- let id=s.provider_reserve_tracked("openrouter_free_memory",1).unwrap().unwrap();reconcile(&s,Some(&id),None).unwrap();
+ let id="fixture-overage-0002";s.v18_cost_reserve(id,Task::Text,1).unwrap();reconcile(&s,Some(id),None).unwrap();
  assert_eq!(s.v18_cost_status().unwrap()["unknown_attempts"],1);
- assert_eq!(reported_openrouter_cost(&json!({"usage":{"cost":0}})),Some(0));assert_eq!(reported_openrouter_cost(&json!({"usage":{"cost":-1}})),None);assert_eq!(reported_openrouter_cost(&json!({})),None);
  }}
 
 #[cfg(test)]mod v18_model_price_tests{use super::*;

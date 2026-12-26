@@ -16,11 +16,11 @@
             flush_interval -1
         }
     }
-    @mcp path /mcp /mcp/ /mcp/compact /mcp/compact/ /mcp/adaptive /mcp/adaptive/ /mcp/full /mcp/full/
-    handle @mcp {
+    handle /oauth/google/callback {
         reverse_proxy bea:8092
     }
-    handle /api/v1/* {
+    @mcp path /mcp /mcp/ /mcp/compact /mcp/compact/ /mcp/adaptive /mcp/adaptive/ /mcp/full /mcp/full/
+    handle @mcp {
         reverse_proxy bea:8092
     }
     @assets path / /index.html /dashboard.js /dashboard.css /sw.js /manifest.webmanifest /icon-180.png /icon-192.png /icon-512.png

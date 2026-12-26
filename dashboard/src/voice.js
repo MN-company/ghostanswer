@@ -1,4 +1,4 @@
-let voiceSettings=null, voiceView="calls", voiceBusy=false, voiceLoading=false, pairLoading=false, qrUrl=null, voicePending=null, voiceChosen=null;
+let voiceSettings=null, voiceBusy=false, voiceLoading=false, pairLoading=false, qrUrl=null, voicePending=null, voiceChosen=null;
 let routing=null,routeChosen=null,incomingBusy=false,incomingSignature="",lastPairRefresh=0,liveSelected=null,liveDismissed=null,liveBusy=false,liveSignature="",liveHistorySignature="";
 const voiceLabels={offer_sent:"Offerta inviata",accepted:"Accettata · connessione",media_ready:"Audio collegato",duration_limit:"Limite raggiunto",queued:"In coda",initializing:"Connessione",dialing:"Chiamata in avvio",ringing:"Squilla",connected:"In corso",completed:"Completata",ended:"Terminata",failed:"Errore",no_answer:"Nessuna risposta",rejected:"Rifiutata",cancelled:"Interrotta",unknown_no_retry:"Esito incerto"};
 const voiceActive=new Set(["offer_sent","accepted","media_ready","queued","initializing","dialing","ringing","connected"]);
@@ -17,7 +17,7 @@ function clearQr(){
   $("voice-qr").removeAttribute("src");$("voice-qr-area").hidden=true;
 }
 function resetVoice(){
-  for(const id of ["today-real-replies","gemini-model-results","today-inbox","today-call-list","today-proposals","today-integrations","today-review","today-work","today-decisions","today-favorites","universal-results","memory-review-list","calendar-results"])$(id).replaceChildren();$("universal-query").value="";$("memory-new-text").value="";favorites=[];$("person-alias").value="";$("person-alias-list").textContent="";$("person-profile").hidden=true;
+  $("gemini-model-results").replaceChildren();$("calendar-results").replaceChildren();
   geminiModelSelection=null;for(const [r] of GEMINI_ROLES){$("gemini-"+r).replaceChildren();$("gemini-"+r).disabled=true;$("gemini-test-"+r).disabled=true}$("gemini-model-save").disabled=true;$("gemini-model-status").textContent="Carica le impostazioni del provider.";
   routing=null;routeChosen=null;incomingSignature="";$("voice-incoming").hidden=true;$("voice-incoming-list").replaceChildren();$("voice-route-list").replaceChildren();$("voice-route-results").replaceChildren();$("voice-route-rule").hidden=true;
   clearQr();voiceSettings=null;voicePending=null;voiceChosen=null;voiceBusy=false;liveSelected=null;liveDismissed=null;liveSignature="";liveHistorySignature="";$("voice-live-panel").hidden=true;$("voice-live-transcript").replaceChildren();$("voice-live-summary").replaceChildren();
@@ -25,25 +25,20 @@ function resetVoice(){
   $("voice-confirm").checked=false;
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
-  $("chat-workspace").classList.remove("chat-open");showPage("messages");
 }
-const PAGE_NAMES=["today","messages","voice","search","memory","settings"];
+// Three areas; calls, search and memory are rooms inside them.
+const PAGES={today:"today",voice:"today",search:"today",people:"people",memory:"people",settings:"settings"};
 function showPage(name,settingsArea=null){
-  const available=PAGE_NAMES.filter(n=>$(n+"-page")&&$("nav-"+n));
-  const next=available.includes(name)?name:available.includes("today")?"today":available[0];
-  if(!next){notice("Interfaccia non aggiornata. Ricarica la pagina.");return false;}
-  for(const n of available){const active=n===next;$(n+"-page").hidden=!active;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active));}
-  if(next==="messages"&&!selected)$("chat-workspace").classList.remove("chat-open");if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential();$("nav-connections").classList.remove("active");$("nav-connections").setAttribute("aria-pressed","false");}window.scrollTo?.(0,0);
-  return next===name;
+  const next=PAGES[name]?name:"today";
+  for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
+  for(const n of new Set(Object.values(PAGES))){const active=PAGES[next]===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
+  if(next==="people"&&!selected)$("chat-workspace").classList.remove("chat-open");
+  if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+  window.scrollTo?.(0,0);
 }
-// Call history remains a single screen; all configuration is in Settings.
 function voiceSettingsVisible(){return !$("settings-page").hidden&&!$("setting-voice").hidden}
 function connectionSettingsVisible(){return !$("settings-page").hidden&&!$("setting-links").hidden}
 function voiceContextVisible(){return !$("voice-page").hidden||voiceSettingsVisible()||connectionSettingsVisible()}
-function showVoiceTab(tab){
-  voiceView="calls";$("voice-calls").hidden=false;
-  if(tab!=="calls"){showPage("settings");showSettingsArea(tab==="connection"?"links":"voice").catch(e=>notice(e.message))}
-}
 function renderVoiceSettings(s,fill){
   voiceSettings=s;
   $("voice-release").textContent=s.backend_release?`Runtime ${s.backend_release} · ${s.incoming_auto_answer?.mode==="all"?"Risposta automatica attiva":"Assistente vocale"}`:"Versione runtime non comunicata";
@@ -74,14 +69,18 @@ function renderVoiceSettings(s,fill){
     row("Motore VoIP",s.paired?"Pronto · verificato":s.pairing_active?"Verifica: "+(s.voip_stage||"avvio"):s.voip_reason?failureLabel(s.voip_reason):s.worker_installed?"Installato · da verificare":"Non disponibile"),
     row("Gemini Live",s.gemini?.ok?s.model+" · audio sintetico verificato":s.gemini?.status==="checking"?"Verifica audio in corso":s.key_configured?s.model+" · "+failureLabel(s.gemini?.reason):"Chiave non configurata"),
     row("Chiamate reali",s.live_call_verified?"Collaudate":"Da collaudare"),
-    row("Google Calendar · sola disponibilità",s.google_calendar?.connected?"Autorizzato":s.google_calendar?.configured?"Da autorizzare":"OAuth da configurare"));
-  if(s.google_calendar?.configured){
-    $("voice-connections").append(action(s.google_calendar.connected?"Scollega Google Calendar":"Autorizza Google Calendar",async()=>{
-      if(s.google_calendar.connected){if(!window.confirm("Rimuovere l’autorizzazione locale Google Calendar?"))return;await voiceCall("voice_google_disconnect");await refreshVoice(false);return;}
+    row("Google · agenda e posta",googleSummary(s.google_calendar)));
+  const google=s.google_calendar||{},linked=google.connected||google.mail;
+  if(google.configured){
+    if(!(google.connected&&google.mail)||google.mail_failing)$("voice-connections").append(action(linked?"Collega di nuovo Google":"Collega Google",async()=>{
       const grant=await voiceCall("voice_google_connect");
       if(grant.status!=="consent_required")throw Error("Configura prima OAuth Google.");
       const url=new URL(grant.authorization_url);if(url.origin!=="https://accounts.google.com")throw Error("Indirizzo OAuth non valido");
       window.location.assign(url.href);
+    }));
+    if(linked)$("voice-connections").append(action("Scollega Google",async()=>{
+      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      await voiceCall("voice_google_disconnect");await refreshVoice(false);
     }));
   }
   const usage=(title,reserved,max)=>{
@@ -104,7 +103,7 @@ async function refreshIncoming(){
       const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Bea risponderà tra "+o.auto_in+" s","muted"));
       const buttons=node("div",null,"voice-live-actions");
       for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Bea","delegate"]]){
-        const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");showVoiceTab("calls");await refreshVoice(false)}});buttons.append(b);
+        const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");await refreshVoice(false)}});buttons.append(b);
       }wrap.append(buttons);return wrap;
     }));
   }finally{incomingBusy=false}
@@ -157,18 +156,18 @@ function renderLiveDetail(d,c){
   $("voice-live-sync").textContent=(isActive(c)?"Aggiornato "+new Date().toLocaleTimeString("it-IT")+" · ":"")+"Trascrizione automatica, non verificata. Nessun audio grezzo conservato.";
 }
 async function refreshLive(){
-  if(liveBusy||!authenticated||$("voice-page").hidden||voiceView!=="calls"||document.hidden)return;
+  if(liveBusy||!authenticated||$("voice-page").hidden||document.hidden)return;
   liveBusy=true;const epoch=generation;
   try{
     const data=await voiceCall("voice_live");
-    if(epoch!==generation||!authenticated||$("voice-page").hidden||voiceView!=="calls")return;
+    if(epoch!==generation||!authenticated||$("voice-page").hidden)return;
     renderCalls(data.calls||[]);
     const current=(data.calls||[]).find(c=>isActive(c));
     if(current&&current.id!==liveDismissed&&current.id!==liveSelected){liveSelected=current.id;liveSignature="";$("voice-live-panel").hidden=false}
     const selected=(data.calls||[]).find(c=>c.id===liveSelected);
     if(!selected)return;
     const id=selected.id,detail=await voiceCall("voice_detail",{call_id:id});
-    if(epoch===generation&&authenticated&&liveSelected===id&&!$("voice-page").hidden&&voiceView==="calls"){ $("voice-live-panel").hidden=false;renderLiveDetail(detail,selected)}
+    if(epoch===generation&&authenticated&&liveSelected===id&&!$("voice-page").hidden){ $("voice-live-panel").hidden=false;renderLiveDetail(detail,selected)}
   }finally{liveBusy=false}
 }
 function renderCalls(calls){
@@ -192,6 +191,12 @@ function renderCalls(calls){
   parent.replaceChildren(...items);
   $("voice-dial").disabled=voiceBusy||!voiceReady(voiceSettings)||calls.some(isActive);
   if(!items.length){const empty=node("div",null,"voice-empty");empty.append(node("h3","Nessuna chiamata"),node("p","Gli esiti delle chiamate compariranno qui.","muted"));parent.append(empty)}
+}
+function googleSummary(g){
+  if(!g?.configured)return "Da configurare qui sopra, in Google OAuth";
+  if(!g.connected&&!g.mail)return "Da collegare. Bea legge soltanto: non invia e non cancella email.";
+  if(g.mail&&g.mail_failing)return "La posta non risponde: collega di nuovo Google";
+  return g.connected&&g.mail?"Agenda e posta collegate, sola lettura":g.mail?"Collegata solo la posta":"Collegata solo l’agenda";
 }
 async function refreshVoice(fill=false){
   if(voiceLoading)return;
@@ -235,3 +240,48 @@ async function refreshPair(){
     await refreshVoice(false);
   }finally{pairLoading=false}
 }
+$("voice-refresh").onclick=()=>manage($("voice-refresh"),()=>refreshVoice(false));
+$("voice-check").onclick=()=>manage($("voice-check"),async()=>{await voiceCall("voice_preflight");await refreshVoice(true);await refreshPair()});
+$("voice-pair").onclick=()=>manage($("voice-pair"),async()=>{renderPair(await voiceCall("voice_pair"));await refreshPair()});
+$("voice-enabled").onchange=()=>manage($("voice-enabled"),async()=>{
+  try{const s=await voiceCall("voice_save",{changes:{enabled:$("voice-enabled").checked}});renderVoiceSettings(s,true);voiceNotice(s.enabled?"Chiamate abilitate.":"Chiamate disabilitate.")}
+  catch(e){$("voice-enabled").checked=!!voiceSettings?.enabled;throw e}
+});
+submit("voice-budget-form",async()=>{
+  const changes={max_seconds:Number($("voice-max").value),ring_seconds:Number($("voice-ring").value),max_daily_seconds:Number($("voice-day").value)*60,max_monthly_seconds:Number($("voice-month").value)*60};
+  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Limiti salvati.");
+});
+submit("voice-agent-form",async()=>{
+  const model=$("voice-model").value.trim();
+  const changes={language:$("voice-language").value,voice:$("voice-name").value,instructions:$("voice-instructions").value,live_model:model===voiceSettings?.model?(voiceSettings?.live_model||""):model};
+  renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Preferenze salvate.");
+});
+$("voice-recipient").addEventListener("input",()=>{voiceChosen=null;$("voice-candidates").replaceChildren()});
+submit("voice-call-form",async()=>{
+  if(voiceBusy||!voiceReady(voiceSettings))return;
+  if(!$("voice-confirm").checked)throw Error("Autorizza questa chiamata.");
+  voiceBusy=true;
+  const args={recipient:voiceChosen||$("voice-recipient").value.trim(),objective:$("voice-objective").value.trim(),max_duration_seconds:Number($("voice-duration").value),confirmed:true};
+  const fingerprint=JSON.stringify(args);
+  if(voicePending&&voicePending.fingerprint!==fingerprint){voiceBusy=false;throw Error("L’esito della richiesta precedente è incerto. Controlla lo storico prima di modificare l’incarico.")}
+  if(!voicePending)voicePending={fingerprint,id:crypto.randomUUID()};
+  try{
+    const d=await voiceCall("voice_start",{...args,request_id:voicePending.id});
+    voicePending=null;
+    if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
+    $("voice-confirm").checked=false;$("voice-objective").value="";$("voice-candidates").replaceChildren();
+    voiceNotice("Richiesta ricevuta. Controlla lo stato nello storico.");
+    await refreshVoice(false);
+  }catch(e){
+    // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
+    if(e.noCall){voicePending=null;voiceNotice(e.message);return}
+    voiceNotice("Richiesta non confermata: "+e.message+". Controlla lo storico; un nuovo tentativo identico non duplica la richiesta.");
+    const id=voicePending?.id;
+    try{
+      const data=await voiceCall("voice_overview");
+      if(data.calls.some(c=>c.id===id)){voicePending=null;$("voice-confirm").checked=false}
+      renderVoiceSettings(data.settings,false);renderCalls(data.calls);
+    }catch{}
+  }finally{voiceBusy=false;await refreshVoice(false).catch(()=>{})}
+});
+
