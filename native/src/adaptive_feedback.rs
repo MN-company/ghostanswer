@@ -73,7 +73,12 @@ pub async fn run(s:std::sync::Arc<crate::App>){
             _=>(json!({"state":"unavailable","ground_truth":false}),Outcome::Failed)
         };
         if let Ok(mut g)=SNAPSHOT.lock(){*g=Some(snapshot);}
-        let delay=s.guardian.finish("adaptive_feedback",outcome);
+        // Corrections still to be judged do not wait for the next ordinary round.
+        let (outcome,soon)=if outcome!=Outcome::Healthy{(outcome,None)}else{match crate::corrections::learn(&s,std::time::Duration::from_secs(90)).await{
+            Ok(waiting)=>(outcome,(waiting>0).then_some(15)),
+            Err(e)=>{eprintln!("v20_corrections failed={}",crate::brain::code(&e.to_string()));(Outcome::Failed,None)}
+        }};
+        let delay=s.guardian.finish_with_delay("adaptive_feedback",outcome,soon);
         tokio::time::sleep(delay).await;
     }
 }

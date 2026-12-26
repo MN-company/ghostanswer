@@ -59,7 +59,7 @@ pub(super) async fn handle(account:Option<&OwnerAccount>,origin:&str)->Response{
         Err(e)=>{
             // After a timeout the email may still arrive: only a clear refusal cancels its link.
             if e.to_string().starts_with("mail_http_4"){if let Ok(mut l)=LINKS.lock(){l.refused(&code)}}
-            eprintln!("recovery mail: {e}");response(StatusCode::BAD_GATEWAY,json!({"error":"Non riesco a mandare l'email. Riprova tra un minuto; se succede ancora, controlla la chiave Resend e l'indirizzo su Railway."}))}
+            eprintln!("recovery mail: {e}");response(StatusCode::BAD_GATEWAY,json!({"error":"Non riesco a mandare l'email. Riprova tra un minuto; se succede ancora, controlla la chiave Resend e l'indirizzo nella configurazione del server."}))}
     }
 }
 

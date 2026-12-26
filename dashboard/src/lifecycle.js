@@ -25,7 +25,7 @@ setInterval(()=>{
   if(connectionSettingsVisible()&&Date.now()-lastPairRefresh>4000){lastPairRefresh=Date.now();refreshPair().catch(e=>voiceNotice(e.message));}
 },1200);
 
-async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true}else{showPage("today");await refreshToday()}}
+async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true;$("native-notices").scrollIntoView?.()}else{showPage("today");await refreshToday()}}
 window.addEventListener("hashchange",()=>{if(authenticated)openNotificationRoute().catch(e=>notice(e.message))});
 let passwordConfigured=null,setupSession=false;
 let enrollmentCode=/^#setup=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]||"";
@@ -35,10 +35,9 @@ if(enrollmentCode||resetCode)history.replaceState(null,"",window.location.pathna
 function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled=false,mail=false){
   $("recovery-mail").hidden=!mail;
   const usable=configured&&passkeysEnabled&&passkeyCount>0&&passkeySupported();
-  $("passkey-login").disabled=!usable;
-  $("passkey-recover").disabled=!usable;
-  $("passkey-login-status").textContent=!configured?"Disponibile dopo la prima configurazione.":!passkeySupported()?"Questo browser non supporta le passkey.":!passkeysEnabled?"Passkey non ancora abilitate sul server.":passkeyCount===0?"Nessuna passkey registrata. Configurala in Impostazioni → Accesso.":"Usa la passkey salvata sul dispositivo.";
-  $("recovery-toggle").disabled=!configured;
+  $("passkey-login").hidden=!usable;
+  $("passkey-recover").hidden=!usable;
+  $("recovery-toggle").disabled=!configured;$("recovery-toggle").hidden=!configured;
   passwordConfigured=configured;setupSession=session;
   if(!configured){$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false")}
   if(configured)enrollmentCode="";
@@ -51,13 +50,13 @@ function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled
   $("bootstrap-field").hidden=!requireCode;$("access").required=requireCode;
   $("login-password").autocomplete=configured?"current-password":"new-password";
   $("login-password").minLength=configured?0:4;
-  $("login-intro").textContent=configured?"Il tuo spazio privato.":"Primo accesso: crea la tua password personale.";
+  $("login-intro").textContent=configured?"":"Primo accesso: crea la tua password personale.";
   $("login-submit").textContent=configured?"Accedi":"Crea password e accedi";
-  $("login-note").textContent=configured?"L’accesso rimane valido per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
+  $("login-note").textContent=configured?"Resti collegato per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
 }
 async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Bea non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
 async function enterSession(){
-  const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=$("logout").hidden=$("nav-search").hidden=false;forgetOldAccess();
+  const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=false;forgetOldAccess();
   showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));
   return s;
 }
@@ -83,8 +82,8 @@ function recoveryPassword(){
 async function finishRecovery(){
   $("recovery-code").value=$("recovery-password").value=$("recovery-confirm").value="";
   $("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");
-  for(const id of ["login-form","login-alternatives","recovery-help","recovery-code-field","passkey-recover"])$(id).hidden=false;
-  await enterSession();notice("Accesso recuperato. Controlla le passkey e salva una nuova chiave di recupero in Impostazioni → Accesso.");
+  for(const id of ["login-form","login-alternatives","recovery-help","recovery-code-field"])$(id).hidden=false;
+  await enterSession();notice("Fatto, sei dentro. La nuova password vale su tutti i dispositivi.");
 }
 $("recovery-mail-send").onclick=()=>manage($("recovery-mail-send"),async()=>{
   const d=await call("account_recovery_mail",{},20000);
@@ -159,7 +158,7 @@ async function loadAccountSettings(){
   $("current-password-field").hidden=!configured;$("current-password").required=configured;
   $("recovery-key-form").hidden=!configured;
   $("recovery-key-status").textContent=d.recovery_key_configured===true?"Chiave di recupero attiva. Puoi sostituirla se l’hai persa.":"Nessuna chiave di recupero attiva. Creane una e salvala.";
-  $("account-status").textContent=configured?"Password personale attiva.":"Imposta una password personale. Non sarà più necessario usare la chiave Railway.";
+  $("account-status").textContent=configured?"":"Imposta una password personale. Non sarà più necessario usare la chiave del server.";
   $("account-save").textContent=configured?"Cambia password":"Crea password";
 }
 submit("account-form",async()=>{
@@ -168,7 +167,7 @@ submit("account-form",async()=>{
   const d=await call("account_status");
   await call(d.password_configured?"account_change":"account_setup",{password,current_password:$("current-password").value},20000);
   $("current-password").value=$("new-password").value=$("confirm-password").value="";
-  stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Le altre sessioni, le passkey e la precedente chiave di recupero sono state revocate.");
+  stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Sugli altri dispositivi entra con quella nuova.");
 });
 async function restoreSession(){
   const attempt=generation;
@@ -178,11 +177,9 @@ async function restoreSession(){
 function updatePrivacyShield(){
   const enabled=$("privacy-shield").checked;
   document.documentElement.classList.toggle("privacy-shield-active",authenticated&&enabled&&(document.hidden||!document.hasFocus()));
-  $("lock-app").hidden=!authenticated;
 }
-try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")!=="off"}catch{}
+try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")==="on"}catch{}
 $("privacy-shield").onchange=()=>{try{localStorage.setItem("bea_privacy_shield",$("privacy-shield").checked?"on":"off")}catch{}updatePrivacyShield()};
-$("lock-app").onclick=()=>manage($("lock-app"),async()=>{await call("session_logout");clearSession();notice("Bea bloccata. Accedi nuovamente.");});
 window.addEventListener("blur",updatePrivacyShield);window.addEventListener("focus",updatePrivacyShield);document.addEventListener("visibilitychange",updatePrivacyShield);
 restoreSession().finally(updatePrivacyShield);
 setInterval(()=>{if(authenticated&&!$("app").hidden&&!document.hidden){refresh().catch(e=>notice(e.message));refreshToday().catch(e=>notice(e.message));refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}},30000);

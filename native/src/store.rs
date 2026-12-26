@@ -125,6 +125,7 @@ impl Store {
         crate::guardian::init(&mut c)?;
         crate::ops_log::init(&mut c)?;
         crate::adaptive_feedback::init(&mut c)?;
+        crate::corrections::init(&mut c)?;
         crate::memory_backfill::init(&mut c)?;
         crate::bark::init(&mut c)?;
         crate::gemini_decisions::init(&mut c)?;

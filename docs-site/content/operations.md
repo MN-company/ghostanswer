@@ -11,7 +11,7 @@
 
 ## If something breaks
 
-Bea restarts by itself after a crash or a reboot. Its internal guardian watches the parts that work in the background, restarts the ones that stop and reports what it could not fix in **Impostazioni**. It never sends again a message whose outcome is unknown.
+Bea restarts by itself after a crash or a reboot. Its internal guardian checks the live service every 30 seconds, restarts Bea when a vital part stops and tells you once when a problem lasts, and once when it is solved: with a Bark notification on the iPhone or, without Bark, in your WhatsApp chat with yourself. Some things need you, such as scanning a new QR code. It never sends again a message whose outcome is unknown. If the whole machine stops, nothing on it can warn you.
 
 If the address does not answer, check that the hostname points to your server, that ports 80 and 443 are open and that Docker is running, then look at `./bea logs`.
 

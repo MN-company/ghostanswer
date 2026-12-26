@@ -1,7 +1,8 @@
 //! Bea talking with the owner in the owner's own chat: free questions, advice,
 //! and messages Bea starts when something is worth saying. The model decides what
 //! is useful; this file decides what may happen. A contact is never written to
-//! from here: a draft waits for the owner to type "invia".
+//! from here: a draft waits for the owner to type "invia". Writing first to people
+//! the owner has already authorised is in outreach.rs.
 use crate::{App, organizer::{SelfJob, owner_chat}, store::Store};
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, Timelike};
@@ -65,7 +66,7 @@ async fn think(st: &Store, task: &str, evidence: &Value) -> Result<Value> {
     Err(failure)
 }
 
-fn zone(st: &Store) -> chrono_tz::Tz {
+pub(crate) fn zone(st: &Store) -> chrono_tz::Tz {
     crate::organizer::settings(st)["timezone"].as_str().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::Europe::Rome)
 }
 fn local(ms: i64, tz: chrono_tz::Tz) -> String {
@@ -255,11 +256,11 @@ fn recent_chats(st: &Store) -> Result<Vec<Value>> {
     Ok(v.as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().or_else(|| c["jid"].as_str()).map(|n| json!({"name":n,"last":c["last_message_time"]}))).collect())
 }
 
-fn quiet(cfg: &Value, hour: u64) -> bool {
+pub(crate) fn quiet(cfg: &Value, hour: u64) -> bool {
     let (a, b) = (cfg["quiet_from"].as_u64().unwrap_or(23), cfg["quiet_to"].as_u64().unwrap_or(7));
     if a == b { false } else if a < b { (a..b).contains(&hour) } else { hour >= a || hour < b }
 }
-fn own_chat(s: &App) -> Option<String> {
+pub(crate) fn own_chat(s: &App) -> Option<String> {
     if let Some(c) = s.store.dash_setting("companion_chat").ok().and_then(|v| v.as_str().map(str::to_owned)) { if owner_chat(&s.client, &c) { return Some(c) } }
     s.client.pn().map(|j| format!("{}@s.whatsapp.net", j.user)).filter(|c| owner_chat(&s.client, c))
 }
@@ -279,7 +280,7 @@ fn agenda_for_now(st: &Store, loops: &[Value], cfg: &Value, now: chrono::DateTim
 }
 /// Send to the owner's chat. Loops are noted first, so a crash can lose a
 /// message but never repeat it; a send refused before dispatch reopens them.
-async fn say(s: &Arc<App>, chat: &str, text: &str, told: &[Value]) -> Result<bool> {
+pub(crate) async fn say(s: &Arc<App>, chat: &str, text: &str, told: &[Value]) -> Result<bool> {
     let now = chrono::Utc::now().timestamp_millis();
     for v in told { crate::proactive::note(&s.store, v["key"].as_str().unwrap_or(""), v["chat_jid"].as_str().unwrap_or(""), "told", "", now, 0)?; }
     let full = format!("{}{}", crate::command_engine::PREFIX, clip(text));
@@ -295,6 +296,12 @@ async fn say(s: &Arc<App>, chat: &str, text: &str, told: &[Value]) -> Result<boo
     s.store.self_preview_accepted(chat, &full)?;
     s.store.companion_notice(text)?;
     Ok(true)
+}
+/// A line about Bea's own health, in the owner's chat. Not a proactive thought:
+/// it does not follow the proactive setting, but pause and send rules still hold.
+pub(crate) async fn tell(s: &Arc<App>, text: &str) -> Result<bool> {
+    let Some(chat) = own_chat(s) else { return Ok(false) };
+    say(s, &chat, text, &[]).await
 }
 /// A contact needs something only the owner can decide. Bea says who, what and,
 /// when it can, proposes the reply. Returns the staged draft id, empty without a
@@ -316,7 +323,7 @@ pub async fn ask_owner(s: &Arc<App>, chat: &str, message_id: &str, incoming: &st
         if !busy { s.store.set_self_focus(&own, chat)? }
         (if draft.is_empty() { format!("{lead}\nSe vuoi, dimmi cosa rispondere e lo scrivo io.") } else { format!("{lead}\nIo risponderei: «{draft}». Dimmi «rispondi a {person}» se va bene.") }, String::new())
     } else { crate::organizer::stage_draft(s, &own, chat, draft, fp, &lead)? };
-    let told = if crate::autopilot::private_chat(chat) { vec![json!({"key":format!("unanswered:{chat}:{message_id}"),"chat_jid":chat})] } else { vec![] };
+    let told = if crate::autopilot::private_chat(chat) && !message_id.is_empty() { vec![json!({"key":format!("unanswered:{chat}:{message_id}"),"chat_jid":chat})] } else { vec![] };
     Ok(say(s, &own, &text, &told).await?.then_some(id))
 }
 /// One proactive turn. Returns true when Bea wrote something.

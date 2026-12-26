@@ -11,14 +11,15 @@ const MINUTE: i64 = 60_000;
 const HOT: i64 = 10 * MINUTE;
 /// Longer silences say that the owner was away, not how they answer.
 const MAX_GAP: i64 = 6 * 60 * MINUTE;
-const MAX_DELAY: i64 = 45 * MINUTE;
+/// The owner wants quick answers: their habits only vary the first two minutes.
+const MAX_DELAY: i64 = 2 * MINUTE;
 const ENOUGH: usize = 5;
 
 #[derive(QueryableByName)]
-struct Row {
-    #[diesel(sql_type = BigInt)] ms: i64,
-    #[diesel(sql_type = Integer)] own: i32,
-    #[diesel(sql_type = Integer)] auto: i32,
+pub(crate) struct Row {
+    #[diesel(sql_type = BigInt)] pub ms: i64,
+    #[diesel(sql_type = Integer)] pub own: i32,
+    #[diesel(sql_type = Integer)] pub auto: i32,
 }
 /// Same message, same number: a restart never changes the wait.
 fn draw(seed: &str) -> f64 {
@@ -42,11 +43,16 @@ fn urgent(text: &str) -> bool {
     let t = format!(" {} ", text.to_lowercase().split(|c: char| !c.is_alphanumeric()).collect::<Vec<_>>().join(" "));
     [" urgente ", " emergenza ", " aiuto ", " subito ", " è importante ", " rispondimi "].iter().any(|w| t.contains(w))
 }
+/// Recent messages of this chat, oldest first; `auto` marks what Bea sent.
+pub(crate) fn recent(c: &mut SqliteConnection, chat: &str, except: &str) -> Result<Vec<Row>> {
+    let mut rows = sql_query("SELECT m.ms,m.own,CASE WHEN m.own<>0 AND (EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') OR EXISTS(SELECT 1 FROM auto_reply_events e WHERE e.chat=? AND e.remote=m.id AND e.remote<>'')) THEN 1 ELSE 0 END AS auto FROM (SELECT id,own,rowid AS rid,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) AS ms FROM messages WHERE chat=? AND id<>? ORDER BY ms DESC,rid DESC LIMIT 800) m ORDER BY m.ms DESC,m.rid DESC")
+        .bind::<Text, _>(chat).bind::<Text, _>(chat).bind::<Text, _>(except).load::<Row>(c)?;
+    rows.reverse();
+    Ok(rows)
+}
 /// How long the owner would take to answer this message. Zero without history.
 pub fn reply_delay(c: &mut SqliteConnection, chat: &str, id: &str, now: i64) -> Result<i64> {
-    let mut rows = sql_query("SELECT m.ms,m.own,CASE WHEN m.own<>0 AND (EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') OR EXISTS(SELECT 1 FROM auto_reply_events e WHERE e.chat=? AND e.remote=m.id AND e.remote<>'')) THEN 1 ELSE 0 END AS auto FROM (SELECT id,own,rowid AS rid,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) AS ms FROM messages WHERE chat=? AND id<>? ORDER BY ms DESC,rid DESC LIMIT 800) m ORDER BY m.ms DESC,m.rid DESC")
-        .bind::<Text, _>(chat).bind::<Text, _>(chat).bind::<Text, _>(id).load::<Row>(c)?;
-    rows.reverse();
+    let rows = recent(c, chat, id)?;
     let (hot, cold) = gaps(&rows);
     let is_hot = rows.iter().rev().find(|r| r.own != 0).is_some_and(|r| now - r.ms <= HOT);
     let mut waits = if is_hot { hot.clone() } else { cold.clone() };
@@ -109,7 +115,7 @@ mod tests {
         assert_eq!(delay(&st, "x"), 0);
         for i in 4..9 { add(&st, &format!("a{i}"), now - (i + 1) * day, 0); add(&st, &format!("b{i}"), now - (i + 1) * day + (10 + i) * MINUTE, 1) }
         let d = delay(&st, "x");
-        assert!((10 * MINUTE..=18 * MINUTE).contains(&d) && d == delay(&st, "x"));
+        assert!(d == MAX_DELAY && d == delay(&st, "x"));
         st.ingest(crate::store::Message { chat: "1@lid".into(), id: "u".into(), sender: "1@lid".into(), timestamp: now.to_string(), own: 0, text: "è urgente!".into() }).unwrap();
         assert!(delay(&st, "u") <= MINUTE / 2);
     }

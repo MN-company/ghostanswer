@@ -8,23 +8,36 @@ const node = (tag, text, cls) => {
   return el;
 };
 const fmt = stamp => stamp ? new Date(stamp * 1000).toLocaleString("it-IT", {timeZone:"Europe/Rome", dateStyle:"short", timeStyle:"short"}) : "—";
+const ROME={timeZone:"Europe/Rome"};
+// "adesso", "12 min", "14:05", "ieri", "lun 21", "3/11/25": the shortest form that is still exact enough.
+function ago(stamp){
+  if(!stamp)return "";
+  const d=new Date(stamp*1000),min=Math.floor((Date.now()-d)/60000),day=x=>x.toLocaleDateString("sv-SE",ROME);
+  if(min>=0&&min<1)return "adesso";
+  if(min>=0&&min<60)return min+" min";
+  if(day(d)===day(new Date()))return d.toLocaleTimeString("it-IT",{...ROME,hour:"2-digit",minute:"2-digit"});
+  if(day(d)===day(new Date(Date.now()-864e5)))return "ieri";
+  if(day(d)===day(new Date(Date.now()+864e5)))return "domani";
+  return d.toLocaleDateString("it-IT",Math.abs(min)<7*1440?{...ROME,weekday:"short",day:"numeric"}:{...ROME,day:"numeric",month:"numeric",year:"2-digit"});
+}
 const labels = {sent:"Inviato",queued:"In coda",analyzing:"In elaborazione",dispatching:"Invio in corso",unknown_no_retry:"Non so se è partito",exception:"Errore",expired:"Scaduto",superseded:"Superato da un messaggio successivo",covered:"Gestito nella stessa risposta",handled_outgoing:"Già risposto",media_failed:"Media non elaborato",media_ready:"Media analizzato",cancelled_policy_changed:"Interrotto da impostazioni",stale:"Contesto cambiato",no_reply:"Nessuna risposta necessaria",needs_owner:"Aspetta te",blocked:"Fuori dalle autorizzazioni",blocked_before_dispatch:"Fermato prima dell’invio",failed:"Non riuscito",failed_no_retry:"Non riuscito"};
 const label = value => labels[value] || value || "—";
-function decisionReason(r){return ({owner_active:"Stai rispondendo tu: Bea in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Chiave del modello AI non valida",provider_rate_limit:"Limite richieste del modello AI",provider_configuration:"Configurazione o modello AI non valido",provider_unavailable:"Modello AI temporaneamente indisponibile",provider_timeout:"Il modello AI non ha risposto in tempo",provider_transport:"Errore di connessione al modello AI",provider_output_limit:"Risposta del modello AI troncata",provider_empty_output:"Risposta del modello AI vuota",provider_invalid_json:"Formato del modello AI non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza del modello AI",provider_incomplete:"Risposta del modello AI incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP del modello AI",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda",dispatch_not_verified:"WhatsApp non ha confermato",outgoing_message:"Risposta già inviata dalla chat",newer_incoming:"Arrivato un nuovo messaggio",context_changed:"La conversazione è cambiata",deadline:"Tempo massimo superato",worker_restart:"Servizio riavviato",worker_shutdown:"Servizio in riavvio",bridge_offline:"Recuperato dopo una disconnessione",bridge_ack_reconciled:"Invio confermato dal bridge"})[r]||r||""}
+function decisionReason(r){return ({started_by_bea:"Ha scritto Bea per prima",owner_active:"Stai rispondendo tu: Bea in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Chiave del modello AI non valida",provider_rate_limit:"Limite richieste del modello AI",provider_configuration:"Configurazione o modello AI non valido",provider_unavailable:"Modello AI temporaneamente indisponibile",provider_timeout:"Il modello AI non ha risposto in tempo",provider_transport:"Errore di connessione al modello AI",provider_output_limit:"Risposta del modello AI troncata",provider_empty_output:"Risposta del modello AI vuota",provider_invalid_json:"Formato del modello AI non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza del modello AI",provider_incomplete:"Risposta del modello AI incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP del modello AI",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda",dispatch_not_verified:"WhatsApp non ha confermato",outgoing_message:"Risposta già inviata dalla chat",newer_incoming:"Arrivato un nuovo messaggio",context_changed:"La conversazione è cambiata",deadline:"Tempo massimo superato",worker_restart:"Servizio riavviato",worker_shutdown:"Servizio in riavvio",bridge_offline:"Recuperato dopo una disconnessione",bridge_ack_reconciled:"Invio confermato dal bridge"})[r]||r||""}
 let authenticated = false;
 function oldAccess(){try{return sessionStorage.getItem("copilot_access")||""}catch{return ""}}
 function forgetOldAccess(){try{sessionStorage.removeItem("copilot_access")}catch{}}
-let selected, state, generation = 0, refreshing=false;
-function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
+let selected, state, today, generation = 0, refreshing=false;
+// It floats over the board, so it leaves by itself, sooner when there is little to read.
+let noticeTimer=0;
+function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; clearTimeout(noticeTimer); if(text)noticeTimer=setTimeout(()=>{$("notice").hidden=true},4000+text.length*60); }
 function clearSession() {
-  generation++;authenticated=false;resetKnowledge();resetPerson();levelFilter="";resetV18Costs();resetV18Connections();favorites=[];modeDirty=false;
+  generation++;authenticated=false;resetKnowledge();resetPerson();resetBoard();showAllContacts=false;today=null;resetV18Costs();resetV18Connections();favorites=[];modeDirty=false;
   stopEvents();editingProposal=null;resetVoice();resetWorkEditor();organizerDirty=false;
-  for(const id of ["today-waiting","today-review","today-work","open-loop-list","today-decisions","today-proposals","today-call-list","today-integrations","today-real-replies","profile-message-list","profile-call-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list"])$(id).replaceChildren();
+  for(const id of ["today-waiting","today-review","today-work","open-loop-list","today-decisions","today-proposals","today-call-list","today-integrations","today-real-replies","profile-message-list","profile-call-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list","today-status","today-alert","lessons-trend","lessons"])$(id).replaceChildren();
   for(const id of ["name","history-query","before"])$(id).value="";
-  document.documentElement.classList.remove("privacy-shield-active");selected=state=null;forgetOldAccess();
+  document.documentElement.classList.remove("privacy-shield-active");selected=state=null;document.title="Bea";forgetOldAccess();
   $("access").value = "";$("login-password").value="";$("current-password").value="";$("new-password").value="";$("confirm-password").value="";$("passkey-current-password").value="";for(const id of ["recovery-code","recovery-password","recovery-confirm"])$(id).value="";clearRecoveryKey();$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");refreshLoginMode().catch(()=>{});
-  $("chat-workspace").classList.remove("chat-open");$("empty-chat").hidden=false;$("issues-panel").hidden=true;
-  $("app").hidden=$("details").hidden=$("logout").hidden=$("lock-app").hidden=$("nav-search").hidden=$("connection").hidden=true;$("login").hidden=false;
+  $("app").hidden=$("details").hidden=$("issues-panel").hidden=true;$("login").hidden=false;
 }
 async function call(action, extra = {}, timeout = 30000, access = "") {
   const version = generation;
@@ -56,6 +69,7 @@ function row(title, subtitle, button) {
   if (button) r.append(button);
   return r;
 }
+function bubble(text,cls){return node("p",text,"bubble "+cls)}
 function metric(title,value,level) {
   const item = node("div",null,"metric"); item.append(node("small",title),node("strong",value,level)); return item;
 }
@@ -79,30 +93,32 @@ function contactButton(c) {
   const name=c.name||"Contatto", avatar=node("span",name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"C","avatar");
   avatar.setAttribute("aria-hidden","true");
   const trouble=TROUBLE.includes(c.latest?.state),active=c.level==="risponde"&&!state?.paused&&!ownerIsWriting(c);
-  const info=node("div");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):chatStatus(c)));
-  b.append(avatar,info,node("span",null,"dot "+(trouble?"warn":active?"good":"")));
+  const note=c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):ownerIsWriting(c)?chatStatus(c):"";
+  const info=node("span",null,"contact-text");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",note,trouble&&!c.match_reason?"warn":""));
+  b.append(avatar,info,node("span",ago(lastSeen(c)),"contact-time"+(trouble?" warn":active?" good":"")));
   b.onclick=()=>manage(b,()=>choose(c));return b;
 }
-let levelFilter="";
-function renderFilter(){
-  $("level-filter").replaceChildren(...[["","Tutte"],...Object.entries(LEVELS).map(([k,v])=>[k,v[0]])].map(([key,text])=>{
-    const b=node("button",text,"tab"+(key===levelFilter?" active":""));b.type="button";b.setAttribute("aria-pressed",String(key===levelFilter));
-    b.onclick=()=>{levelFilter=key;renderContacts()};return b;
-  }));
-}
+// The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
+const lastSeen=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
+const GROUPS=[["risponde","Risponde da sola"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
+let showAllContacts=false;
 function renderContacts(){
-  renderFilter();
-  const recent=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
-  const list=(state?.contacts||[]).filter(c=>!levelFilter||c.level===levelFilter).sort((a,b)=>isFavorite(b.jid)-isFavorite(a.jid)||recent(b)-recent(a));
-  $("contacts").replaceChildren(...list.map(contactButton));
-  if(!list.length)$("contacts").append(node("p",levelFilter?"Nessuna chat a questo livello.":"Le chat compaiono qui appena arrivano i primi messaggi.","muted"));
+  const query=$("name").value.trim().toLocaleLowerCase("it"),parts=[];
+  const list=(state?.contacts||[]).filter(c=>!query||(c.name||"").toLocaleLowerCase("it").includes(query)).sort((a,b)=>isFavorite(b.jid)-isFavorite(a.jid)||lastSeen(b)-lastSeen(a));
+  for(const [level,title] of GROUPS){
+    const all=list.filter(c=>(LEVELS[c.level]?c.level:"osserva")===level);if(!all.length)continue;
+    const cut=level==="osserva"&&!query&&!showAllContacts?15:all.length,head=node("h2",title+" ","group-title "+level);
+    head.append(node("span",String(all.length),"count"));parts.push(head,...all.slice(0,cut).map(contactButton));
+    if(all.length>cut){const more=action("Mostra tutte",()=>{showAllContacts=true;renderContacts()});more.className="quiet";parts.push(more)}
+  }
+  $("contacts").replaceChildren(...parts);
+  if(!parts.length)$("contacts").append(node("p",query?"Nessuno con questo nome fra le chat recenti. Premi Invio per cercare in rubrica.":"Le chat compaiono qui appena arrivano i primi messaggi.","muted"));
 }
 function showStatus(d) {
   state=d;
   if(selected){const latest=(d.contacts||[]).find(c=>c.jid===selected.jid);if(latest){selected.latest=latest.latest;selected.owner_active_until=latest.owner_active_until;if(!person)selected.level=latest.level;showChatState();}}
-  $("connection").textContent=d.whatsapp?"WhatsApp connesso":"WhatsApp non connesso";
-  $("connection").className="connection "+(d.whatsapp?"good":"warn");$("connection").hidden=false;
-  $("pause").textContent=d.paused?"Riattiva Bea":"Metti in pausa";$("pause").classList.toggle("primary",d.paused===true);
+  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Bea":"Metti Bea in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attiva";
+  renderHealth();
   renderNativeNotices(d.notifications||[]);renderIssues(d.issues||[]);
   const gemini=d.gemini,backup=d.backup;
   $("system-state").textContent=(!d.whatsapp||gemini?.ok===false||backup?.ok===false)?"Da verificare":"";
@@ -130,7 +146,7 @@ function replyRow(item, heading, button) {
     const type=item.message.media_type;
     if(type){
       const media=node("div",null,"attachment");
-      const mediaLabel={image:"Foto",audio:"Vocale",ptt:"Vocale",voice:"Vocale",video:"Video",document:"Documento"}[type]||type;
+      const mediaLabel=MEDIA[type]||type;
       media.append(node("strong",mediaLabel));
       const caption=item.message.caption??item.message.preview;
       if(caption){media.append(node("p","Didascalia originale","caption"),node("p",caption));}
@@ -173,32 +189,44 @@ function renderIssues(list){
 async function refresh() {
   if(refreshing)return;
   refreshing=true;
-  try{showStatus(await call("status"));if(selected&&$("activity-view").open&&!$("people-page").hidden)await events();}
+  try{showStatus(await call("status"));if(selected&&$("activity-view").open&&!$("person-page").hidden)await events();}
   finally{refreshing=false;}
 }
 // One person: level, instructions and knowledge arrive together; the rest on request.
 let person=null,policySnapshot=null;
 function resetPerson(){
-  person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();
+  person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();$("person-messages").replaceChildren();
   $("level-confirm").hidden=true;$("level-note").textContent="";$("scope").value="";$("policy-stop-phrases").value="";$("person-save").disabled=true;$("policy-fields").disabled=true;$("person-profile").hidden=true;
   for(const id of ["activity-view","history-view","person-advanced"])$(id).open=false;
 }
-async function openPerson(c){showPage("people");await choose(c)}
+const openPerson=c=>choose(c);
+function leavePerson(){selected=null;resetPerson();$("details").hidden=true;if(state)renderContacts()}
 async function choose(c) {
-  $("chat-workspace").classList.add("chat-open");resetPerson();selected={...c};
-  $("details").hidden=false;$("empty-chat").hidden=true;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
+  resetPerson();selected={...c};showPage("person");
+  $("details").hidden=false;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
   const group=c.jid.endsWith("@g.us");
   $("person-favorite").hidden=$("person-call").hidden=$("brain-panel").hidden=$("person-form").hidden=group;
   $("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";
   $("history-results").replaceChildren();$("events").replaceChildren();
   if(state)renderContacts();
-  if(window.matchMedia?.("(max-width:799px)").matches)window.scrollTo?.(0,0);
   const mine=selected,v=await call("person",{jid:c.jid});
-  if(selected===mine)renderPerson(v,true);
+  if(selected!==mine)return;renderPerson(v,true);
+  await recentMessages(mine);
+}
+// The last messages of the chat, to decide without picking up the phone.
+async function recentMessages(c){
+  const list=await call("history",{jid:c.jid,query:"",before:null,page:0}).catch(()=>null);if(selected!==c)return;
+  const at=m=>Date.parse(m.timestamp),last=(list||[]).slice().sort((a,b)=>at(a)-at(b)).slice(-8);
+  $("person-messages").replaceChildren(...(last.length?last.map(messageBubble):[node("p",list?"Nessun messaggio sincronizzato.":"Messaggi non disponibili.","muted")]));
+}
+const MEDIA={image:"Foto",audio:"Vocale",ptt:"Vocale",voice:"Vocale",video:"Video",document:"Documento",sticker:"Sticker"};
+function messageBubble(m){
+  const el=bubble(m.content||MEDIA[m.media_type]||"Allegato",m.is_from_me?"mine":"theirs");
+  el.append(node("small",ago(Date.parse(m.timestamp)/1000)));return el;
 }
 function showChatState(){if(selected){$("chat-state").textContent=chatStatus(selected);$("chat-state").className="muted"+(selected.level==="risponde"&&!state?.paused?" good":"")}}
 function renderPerson(v,fill){
-  person=v;selected.level=v.level;if(v.name)$("detail-title").textContent=selected.name=v.name;
+  person=v;selected.level=v.level;if(v.name){$("detail-title").textContent=selected.name=v.name;if(!$("person-page").hidden)$("panel-title").textContent=v.name}
   const listed=state?.contacts?.find(c=>c.jid===v.jid);if(listed)listed.level=v.level;
   showChatState();if(state)renderContacts();
   $("level-confirm").hidden=true;
@@ -221,7 +249,7 @@ function renderPerson(v,fill){
 async function saveLevel(level){
   const mine=selected,v=await call("person_level",{jid:mine.jid,level,expected_revision:person.revision,confirmed:true});
   if(selected!==mine)return;renderPerson(v,false);if(policySnapshot)await loadPolicy(mine);
-  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in Oggi.",risponde:"Da ora Bea risponde qui come te."}[level]);
+  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Bea risponde qui come te."}[level]);
 }
 $("level-yes").onclick=()=>manage($("level-yes"),()=>saveLevel("risponde"));
 $("level-no").onclick=()=>{$("level-confirm").hidden=true};
@@ -264,7 +292,7 @@ submit("find",async()=>{
   }));
   if(!unique.length)$("results").append(node("p","Nessun contatto trovato.","muted"));
 });
-$("name").oninput=()=>{if(!$("name").value.trim())$("results").replaceChildren()};
+$("name").oninput=()=>{$("results").replaceChildren();renderContacts()};
 function policyDays(){return Array.from($("policy-days").querySelectorAll('input[type="checkbox"]'))}
 function fillPolicy(c,p){
   if(selected?.jid!==c.jid)return;
@@ -316,7 +344,7 @@ async function renderHistory(page){
   const list=await call("history",{jid:c.jid,query:$("history-query").value,before:$("before").value||null,page});
   if(selected!==c)return;
   historyPage=page;historySelection=c.jid;
-  $("history-results").replaceChildren(...list.map(m=>row(m.content||("["+m.media_type+"]"),new Date(m.timestamp).toLocaleString("it-IT",{timeZone:"Europe/Rome"})+(m.is_from_me?" · Tu":"")+" · ID "+m.id)));
+  $("history-results").replaceChildren(...list.map(m=>row(m.content||MEDIA[m.media_type]||"Allegato",(m.is_from_me?"Tu · ":"")+new Date(m.timestamp).toLocaleString("it-IT",ROME))));
   if(!list.length)$("history-results").append(node("p","Nessun risultato sincronizzato.","muted"));
   $("history-prev").disabled=page===0;$("history-next").disabled=list.length<25;
   $("history-status").textContent="Pagina "+(page+1)+" · Lo storico remoto può essere incompleto.";
@@ -334,7 +362,6 @@ $("history-request").onclick=()=>manage($("history-request"),async()=>{
   $("history-status").textContent="Richiesta: "+(r.state||"ricevuta")+". La disponibilità dei messaggi dipende dal telefono. Non ripetere automaticamente.";
 });
 
-$("chat-back").onclick=()=>{$("chat-workspace").classList.remove("chat-open");selected=null;resetPerson();$("details").hidden=true;$("empty-chat").hidden=false;window.scrollTo?.(0,0);if(state)renderContacts()};
 
 const BRAINS={classic:"Attuale",single:"Nuovo"};
 const brainSays=v=>v.decision==="skip"?"nessuna risposta":v.decision==="needs_owner"?`chiede a te: ${v.question||"cosa rispondo?"}${v.text?` (bozza: «${v.text}»)`:""}`:v.decision==="error"?"non riuscito":v.text||v.decision;
@@ -384,16 +411,27 @@ function resetVoice(){
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
 }
-// Three areas; calls, search and memory are rooms inside them.
-const PAGES={today:"today",voice:"today",search:"today",people:"people",memory:"people",settings:"settings"};
+// The board (people, now, pending) never goes away: everything else opens in the panel beside it.
+const PANELS={voice:"Chiamate",search:"Cerca",person:"Persona",memory:"Cosa sa Bea",settings:"Impostazioni"};
+const VIEWS=["today","people"];
+let view="today",panelOpener=null;
 function showPage(name,settingsArea=null){
-  const next=PAGES[name]?name:"today";
-  for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
-  for(const n of new Set(Object.values(PAGES))){const active=PAGES[next]===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
-  if(next==="people"&&!selected)$("chat-workspace").classList.remove("chat-open");
+  const next=PANELS[name]||VIEWS.includes(name)?name:"today";
+  if(VIEWS.includes(next)&&next!==view){view=next;$("today-page").scrollTop=0}
+  for(const n of Object.keys(PANELS))$(n+"-page").hidden=n!==next;
+  if($("panel").hidden&&PANELS[next])panelOpener=document.activeElement;
+  $("panel").hidden=!PANELS[next];$("panel-title").textContent=next==="person"&&selected?.name||PANELS[next]||"";$("panel-body").scrollTop=0;
+  $("app").classList.toggle("panel-open",!!PANELS[next]);$("app").classList.toggle("view-people",view==="people");
+  for(const n of [...VIEWS,"settings"]){const active=(next==="settings"?next:view)===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
+  if(!["person","memory","voice"].includes(next)&&selected)leavePerson();
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
-  window.scrollTo?.(0,0);
 }
+function closePanel(){
+  // Memory and calls opened from a person go back to that person.
+  if($("person-page").hidden&&selected&&($("memory-page").hidden===false||$("voice-page").hidden===false)){showPage("person");return}
+  showPage(view);panelOpener?.focus?.();panelOpener=null;
+}
+$("panel-close").onclick=closePanel;
 function voiceSettingsVisible(){return !$("settings-page").hidden&&!$("setting-voice").hidden}
 function connectionSettingsVisible(){return !$("settings-page").hidden&&!$("setting-links").hidden}
 function voiceContextVisible(){return !$("voice-page").hidden||voiceSettingsVisible()||connectionSettingsVisible()}
@@ -755,7 +793,7 @@ function renderV18Connection(item,ready){
   secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
   const feedback=node("p","","connection-feedback");feedback.setAttribute("role","status");
-  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Sostituisci":"Collega","primary");
+  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Salva la nuova chiave":"Collega","primary");
   save.type="submit";save.disabled=!ready;actions.append(save);
   let busy=false;
   async function change(disable){
@@ -781,7 +819,8 @@ function renderV18Connection(item,ready){
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
   if(!ready){secret.disabled=true;if(account)account.disabled=true;}
-  card.append(form);return card;
+  if(!item.configured){card.append(form);return card}
+  const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
 }
 async function loadV18Connections(){
  const epoch=generation,local=++v18ConnectionEpoch;cancelV18Credential();
@@ -838,10 +877,12 @@ $("v18-cost-attempts-next").onclick=()=>manage(null,()=>loadV18Attempts(v18Attem
 let favorites=[];
 async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[]}
 const modeDescriptions={normal:"Rispetta tutte le regole per contatto.",manual:"Sospende tutte le risposte automatiche. Le azioni manuali restano disponibili."};
-let modeDirty=false;
+let modeDirty=false,currentMode=null;
+const MODES={studio:"studio",meeting:"riunione",night:"notte",manual:"manuale",vacation:"vacanza"};
+const modeText=m=>MODES[m?.mode]?"Modalità "+MODES[m.mode]+(m.until?" fino a "+fmt(m.until):""):"";
 const ruleLabel=r=>r==="authorized"?"solo autorizzazioni esistenti":r==="selected"?"solo eccezioni selezionate":"sospese";
 async function previewMode(){const mode=$("mode-select").value;$("mode-minutes").disabled=mode==="normal";if(modeDescriptions[mode]){$("mode-preview").textContent=modeDescriptions[mode];return}try{const p=await call("global_mode_profile",{mode});if($("mode-select").value===mode)$("mode-preview").textContent="Messaggi: "+ruleLabel(p.messages)+" · chiamate: "+ruleLabel(p.calls)}catch(e){if($("mode-select").value===mode)$("mode-preview").textContent=e.message}}
-function renderMode(m){$("mode-status").textContent=m.until?m.mode+" attiva fino alle "+fmt(m.until):"Modalità normale";if(!modeDirty&&$("mode-select").value!==m.mode){$("mode-select").value=m.mode;previewMode()}}
+function renderMode(m){currentMode=m;$("mode-status").textContent=modeText(m)||"Modalità normale";renderHealth();if(!modeDirty&&$("mode-select").value!==m.mode){$("mode-select").value=m.mode;previewMode()}}
 $("mode-select").onchange=()=>{modeDirty=true;previewMode()};$("mode-minutes").oninput=()=>{modeDirty=true};
 submit("mode-form",async()=>{const r=await call("global_mode_save",{mode:$("mode-select").value,minutes:Number($("mode-minutes").value)});modeDirty=false;renderMode(r);await previewMode();notice("Modalità aggiornata.")});
 function profileChecks(root,selected){const list=[...new Map([...favorites,...selected.map(jid=>({jid,name:"Contatto •"+jid.split("@")[0].slice(-4)}))].map(x=>[x.jid,x])).values()];root.replaceChildren(...list.map(c=>{const l=node("label",null,"check"),i=node("input");i.type="checkbox";i.value=c.jid;i.checked=selected.includes(c.jid);l.append(i,node("span",c.name));return l}));}
@@ -871,7 +912,7 @@ async function showSettingsArea(area){
   if(next==="voice"||next==="links"){await refreshVoice(true);if(next==="links")await refreshPair()}
 }
 for(const name of SETTING_AREAS)$("settings-"+name+"-open").onclick=()=>manage($("settings-"+name+"-open"),()=>showSettingsArea(name));
-$("nav-settings").onclick=()=>{showPage("settings",selectedSetting)};
+for(const id of ["nav-settings","open-settings"])$(id).onclick=()=>{showPage("settings",selectedSetting)};
 $("voice-settings-shortcut").onclick=()=>{showPage("settings","voice")};
 $("voice-model-settings").onclick=()=>{showPage("settings","advanced")};
 
@@ -886,9 +927,8 @@ $("v20-operations-refresh").onclick=()=>manage($("v20-operations-refresh"),async
 });
 async function openTranscript(id){showPage("voice");await refreshVoice(false);selectLive(id)}
 $("nav-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("open-memory").onclick=()=>manage($("open-memory"),async()=>{memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
-$("memory-back").onclick=()=>{showPage("people")};
-document.addEventListener("keydown",e=>{if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
+$("open-memory").onclick=()=>manage($("open-memory"),async()=>{leavePerson();memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
+document.addEventListener("keydown",e=>{if(authenticated&&e.key==="Escape"&&!$("panel").hidden){closePanel();return}if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
 submit("universal-form",async()=>{
  const q=$("universal-query").value.trim();const d=await call("universal_search",{query:q});
  const root=$("universal-results");root.replaceChildren();
@@ -1009,76 +1049,90 @@ $("work-cancel").onclick=resetWorkEditor;
 submit("work-form",async()=>{const title=$("work-title").value.trim();if(!title)throw Error("Inserisci un titolo.");const stamp=id=>$(id).value?new Date($(id).value).toISOString():null;const args={changes:{title,due_at:stamp("work-due"),remind_at:stamp("work-remind")}};if(editingWork)args.record_id=editingWork;await call("organizer_work_save",args);resetWorkEditor();notice("Impegno salvato.");await refreshToday()});
 for(const id of ["organizer-reminders","organizer-hour","organizer-zone"])$(id).addEventListener("input",()=>{organizerDirty=true});
 submit("organizer-form",async()=>{const h=$("organizer-hour").value;const d=await call("organizer_configure",{settings:{confirmed_by_user:true,reminders_enabled:$("organizer-reminders").checked,digest_hour:h===""?null:Number(h),timezone:$("organizer-zone").value}});organizerDirty=false;organizerSettings(d);notice("Preferenze promemoria salvate.");await refreshToday()});
-function guardianSummary(g){
-  if(!g||g.state==="unavailable")return "Stato non disponibile";
-  if(g.state==="checking")return "Controllo iniziale in corso";
-  const names={runtime:"WhatsApp e Bea",style_training:"Apprendimento stile",backup_local:"Backup locale",backup_external:"Backup esterno",semantic_index:"Memoria semantica",calendar_availability:"Calendario iCloud",system1_metrics:"Motore decisionale",adaptive_feedback:"Apprendimento decisioni"};
-  const labels={autopilot_queue_expired:"Messaggi scaduti",autopilot_job_errors:"Errori automazione",autopilot_jobs_dropped:"Attività perse",autopilot_local_finalization_pending:"Finalizzazione locale",provider_circuit_degraded:"Provider AI",whatsapp_disconnected:"WhatsApp offline",client_stopped:"Client arrestato",autopilot_worker_unavailable:"Autopilot non disponibile",live_gate_not_ready:"Ricezione in attesa",queue_read_failed:"Coda non leggibile",resource_pressure:"Risorse insufficienti"};
-  const r=g.runtime||{},p=r.provider_probe||{};
-  const faults=Object.entries(g.workers||{}).filter(([,w])=>w.consecutive_failures>0||["degraded","stalled","heartbeat_overdue","retry_budget_exhausted"].includes(w.state)).map(([k])=>names[k]||k);
-  for(const key of (Array.isArray(r.faults)?r.faults:[]))faults.push(labels[key]||"Anomalia operativa");
-  const mode=g.mode==="bounded_local_recovery"?(p.enabled===true?"Recupero autonomo attivo":"Recupero locale attivo"):"Solo monitoraggio";
-  const details=[];
-  if(g.state==="needs_attention"||faults.length)details.push(faults.length?[...new Set(faults)].join(", ")+" da controllare":"Anomalia rilevata");
-  else if(r.functional_sample_complete===false)details.push("Verifica funzionale incompleta");
-  else details.push("nessun guasto rilevato nei controlli coperti");
-  if((r.queue?.chats_near_deadline||0)>0)details.push(r.queue.chats_near_deadline+" chat a rischio di scadenza");
-  if(p.verified===true)details.push("Ripristino provider verificato");
-  else if(p.attempted===true)details.push("Tentativo provider non verificato");
-  else if(p.reason==="persistent_probe_budget")details.push("Recupero provider in attesa del limite di sicurezza");
-  return mode+" · "+details.join(" · ");
+// The server writes the Guardian's verdict and its words; the page only shows them.
+// An older server sends no summary: that is "unknown", never "all fine".
+function guardianView(g){
+  const v=g?.summary;if(!v)return {title:"Non disponibile",ok:null,problems:[],urgent:null};
+  const problems=v.problems||[],ok=v.level==="ok"?true:["needs_owner","degraded"].includes(v.level)?false:null;
+  return {title:v.title||"Stato non disponibile",ok,problems,urgent:v.level==="needs_owner"?problems.find(p=>p.owner_must_act)||problems[0]||{title:v.title,text:""}:null};
 }
 function adaptiveSummary(s,f){
   if(!f||f.state!=="evaluated")return "Valutazione decisionale in attesa";
   return (f.samples||0)+" esiti valutati · "+(f.accuracy==null?"accuratezza non misurata":(100*f.accuracy).toFixed(1)+"% accuracy")+" · nessuna modifica automatica delle regole";
 }
 const decisionFeedbackLabels={correct:"Corretta",should_reply:"Doveva rispondere",should_skip:"Doveva tacere",should_review:"Doveva chiedermi"};
-function decisionFeedbackRow(r){
-  const el=row(r.state==="accepted"?"Invio accettato da WhatsApp":r.state==="draft_ready"?"Bozza pronta":label(r.state),[state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione",fmt(r.at),decisionReason(r.reason),r.feedback?"Valutazione: "+(decisionFeedbackLabels[r.feedback]||"Registrata"):""].filter(Boolean).join(" · "),action("Apri",()=>openPerson({jid:r.jid,name:state?.contacts?.find(c=>c.jid===r.jid)?.name||"Conversazione"})));
-  if(r.reviewable||r.feedback){
-    const panel=node("div",null,"actions");panel.hidden=true;
-    const save=async value=>{await call("decision_feedback_save",{jid:r.jid,mid:r.mid,event_updated_ms:r.event_updated_ms,label:value});await refreshToday()};
-    if(r.reviewable)for(const [value,name] of Object.entries(decisionFeedbackLabels))panel.append(action(name,()=>save(value)));
-    if(r.feedback)panel.append(action("Rimuovi valutazione",()=>save("remove")));
-    el.append(action("Valuta",async()=>{panel.hidden=!panel.hidden}),panel);
-  }
-  return el;
+const decisionKey=r=>r.jid+" "+r.mid;
+let rating=null,repliesShown=8;
+// One tap says whether Bea decided well; the reason is asked only when she did not.
+function rateControls(r){
+  if(!r||!(r.reviewable||r.feedback))return null;
+  const el=node("div",null,"rate"),save=async value=>{await call("decision_feedback_save",{jid:r.jid,mid:r.mid,event_updated_ms:r.event_updated_ms,label:value});rating=null;await refreshToday()};
+  if(r.feedback){const undo=action("Rimuovi valutazione",()=>save("remove"));el.append(node("small","Per te: "+(decisionFeedbackLabels[r.feedback]||"registrata").toLowerCase()),undo);return el}
+  if(rating!==decisionKey(r)){el.append(action("Giusto",()=>save("correct")),action("Sbagliato",()=>{rating=decisionKey(r);renderReplies();renderDecisions()}));return el}
+  for(const [value,name] of Object.entries(decisionFeedbackLabels))if(value!=="correct"&&!(r.state==="accepted"&&value==="should_reply")&&!(r.state==="skipped"&&value==="should_skip"))el.append(action(name,()=>save(value)));
+  el.append(action("Annulla",()=>{rating=null;renderReplies();renderDecisions()}));return el;
 }
-// A chat that waits for the owner, with Bea's reply when there is one.
+function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerson({jid,name:name||"Conversazione"}));b.className="link";return b}
+const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
+function decisionFeedbackRow(r){
+  const el=node("article",null,"entry"),head=node("div",null,"entry-head");
+  head.append(personLink(r.jid,nameOf(r.jid)),node("time",ago(r.at)));
+  el.append(head,node("p",[r.state==="draft_ready"?"Bozza pronta":label(r.state==="skipped"?"no_reply":r.state),decisionReason(r.reason)].filter((x,i,a)=>x&&a.indexOf(x)===i).join(" · "),"muted"));
+  const rate=rateControls(r);if(rate)el.append(rate);return el;
+}
+function renderDecisions(){
+  const rows=(today?.recent_decisions||[]).filter(r=>r.state!=="accepted");
+  $("today-decisions").replaceChildren(...(rows.length?rows.map(decisionFeedbackRow):[node("p","Nessun caso recente.","muted")]));
+}
+// A chat that waits for the owner: their message, then the answer to send, written by Bea or by hand.
+const unsure=new Map();
+function resetBoard(){repliesShown=8;rating=null;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
 function waitingRow(x){
-  const el=node("article",null,"waiting"),head=node("div",null,"section-head"),field=node("div"),controls=node("div",null,"actions");
-  head.append(node("strong",x.name||"Conversazione"),node("small",x.at?fmt(x.at):""));
-  const editor=text=>{
-    const box=node("textarea");box.value=text;box.rows=Math.min(6,Math.max(2,Math.ceil(text.length/60)));box.maxLength=5000;box.setAttribute("aria-label","Risposta per "+(x.name||"questa chat"));box.oninput=()=>{box.dataset.touched="1"};
-    field.replaceChildren(box);
-    send.hidden=false;prepare.hidden=true;return box;
-  };
+  const key=decisionKey(x),maybe=unsure.get(key);
+  const el=node("article",null,"entry waiting"),head=node("div",null,"entry-head"),controls=node("div",null,"actions"),box=node("textarea");
+  head.append(personLink(x.jid,x.name),node("time",ago(x.at)));
+  box.value=x.reply||"";box.rows=x.reply?Math.min(6,Math.max(1,Math.ceil(x.reply.length/60))):1;box.maxLength=5000;box.className="bubble mine";box.placeholder="Scrivi la risposta";box.setAttribute("aria-label","Risposta per "+(x.name||"questa chat"));
   const send=action("Manda",async()=>{
-    const text=field.querySelector("textarea").value.trim();if(!text)throw Error("Scrivi la risposta.");
+    const text=box.value.trim();if(!text)throw Error("Scrivi la risposta.");
     const r=await call("reply_send",{jid:x.jid,mid:x.mid,text,confirmed:true},45000);
-    el.remove();notice(r.accepted?"Inviato a "+(x.name||"questa chat")+".":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
+    // Not confirmed: the text stays readable, but nothing here can send it twice.
+    if(!r.accepted)unsure.set(key,text);
+    el.replaceWith(...(r.accepted?[]:[waitingRow(x)]));notice(r.accepted?"Inviato a "+(x.name||"questa chat")+".":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
   });
-  send.className="primary";send.hidden=true;
-  const prepare=action("Prepara una risposta",async()=>{const r=await call("recovery_draft",{jid:x.jid,mid:x.mid},90000);if(!r.draft)throw Error("Qui serve una tua decisione: scrivi tu la risposta.");editor(r.draft).dataset.touched="1"});
-  controls.append(send,prepare,action("Apri",()=>openPerson({jid:x.jid,name:x.name})),action("Non serve",async()=>{await call("waiting_skip",{jid:x.jid,mid:x.mid});el.remove();await refreshToday()}));
-  el.append(head,node("p",x.incoming||"Allegato"),field,controls);
-  if(x.reply)editor(x.reply);
+  send.className="primary";
+  const prepare=action("Falla scrivere a Bea",async()=>{const r=await call("recovery_draft",{jid:x.jid,mid:x.mid},90000);if(!r.draft)throw Error("Qui serve una tua decisione: scrivi tu la risposta.");box.value=r.draft;box.rows=Math.min(6,Math.ceil(r.draft.length/60));touch()});
+  el.dataset.jid=x.jid;
+  const sync=()=>{send.hidden=!box.value.trim();prepare.hidden=!send.hidden};
+  const touch=()=>{if(box.value.trim())box.dataset.touched="1";else delete box.dataset.touched;sync()};
+  box.oninput=touch;sync();
+  const skip=action("Non serve",async()=>{await call("waiting_skip",{jid:x.jid,mid:x.mid});unsure.delete(key);el.remove();await refreshToday()});skip.className="quiet";
+  if(maybe){box.value=maybe;box.readOnly=true;controls.append(node("small","Forse non è partito: controlla la chat","warn"),skip)}else controls.append(skip,prepare,send);
+  el.append(head,bubble(x.incoming||"Allegato","theirs"),box,controls);
   return el;
 }
 const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
+// A thing to do: the circle closes it, the title opens it.
+function taskRow({title,who,meta,late,done,open,extra=[]}){
+  const el=node("div",null,"task"),check=action("",done),text=node("div",null,"task-text"),more=node("div",null,"task-more");
+  check.className="task-check";check.title="Fatto";check.setAttribute("aria-label","Fatto: "+title);
+  if(open){const b=action(title,open);b.className="link";text.append(b)}else text.append(node("strong",title));
+  text.append(node("small",[who,meta].filter(Boolean).join(" · "),late?"warn":""));
+  more.append(...extra);el.append(check,text,more);return el;
+}
 function loopRow(x){
-  const controls=node("div",null,"actions");
-  controls.append(action("Fatto",async()=>{await call("open_loop_done",{key:x.key});await refreshToday()}),action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()}));
-  if(x.chat_jid)controls.append(action("Apri",()=>openPerson({jid:x.chat_jid,name:x.person})));
-  return row([x.person,x.title].filter(Boolean).join(": "),(LOOP_KIND[x.kind]||"Aperto")+(x.at?" · "+fmt(new Date(x.at)/1000):"")+(x.state==="told"?" · Bea te ne ha parlato":""),controls);
+  return taskRow({title:x.title||LOOP_KIND[x.kind]||"Aperto",who:x.person,late:x.kind==="late",
+    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Bea te ne ha parlato":""].filter(Boolean).join(" · "),
+    done:async()=>{await call("open_loop_done",{key:x.key});await refreshToday()},
+    open:x.chat_jid?()=>openPerson({jid:x.chat_jid,name:x.person}):null,
+    extra:[action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()})]});
 }
 function workRow(w){
-  const at=v=>fmt(new Date(v)/1000),d=w.data||{},buttons=node("div",null,"actions");
+  const at=v=>fmt(new Date(v)/1000),d=w.data||{},proposed=d.state==="proposed";
   const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
-  if(d.state==="proposed")buttons.append(action("Conferma",()=>update("open")),action("Rifiuta",()=>update("skip")));
-  else buttons.append(action("Fatto",()=>update("done")));
-  buttons.append(action("Modifica",()=>editWork(w)));
-  return row(d.title||"Impegno",[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Da confermare"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),buttons);
+  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Bea l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
+    late:!!d.due_at&&new Date(d.due_at)<new Date(),done:()=>update("done"),open:()=>editWork(w),
+    extra:proposed?[action("Tieni",()=>update("open")),action("Scarta",()=>update("skip"))]:[]});
+  return el;
 }
 function proposalRow(p){
   const el=row(p.proposal?.summary||"Proposta da esaminare",p.state==="approved"?"Approvata, non eseguita":p.state==="unknown"?"Esito da verificare, non ripetere":"In attesa");
@@ -1086,57 +1140,110 @@ function proposalRow(p){
   if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
   return el;
 }
+// The sentence next to the switch, and the few facts that say whether Bea is well.
+function renderHealth(){
+  const h=today?.autopilot_health,alone=(state?.contacts||[]).filter(c=>c.level==="risponde").length;
+  $("today-health").textContent=[modeText(currentMode),alone?"Risponde da sola in "+alone+(alone===1?" chat":" chat"):"",h?h.accepted+(h.accepted===1?" messaggio":" messaggi")+" in 24 ore":""].filter(Boolean).join(" · ");
+  const line=(name,ok,text)=>{const el=node("p",null,ok===null?"":ok?"good":"warn");el.append(node("span",name),node("span",text));return el};
+  const g=guardianView(today?.guardian),b=state?.backup,rows=[];
+  if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
+  if(today)rows.push(line("Guardian",g.ok,g.title),...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))));
+  const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
+  if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
+  if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
+  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Bea non riceve e non scrive finché non si ricollega."}:null);
+  $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text)]:[]));
+  const more=action("Vedi i dettagli",()=>showPage("settings","advanced"));more.className="quiet";
+  $("today-status").replaceChildren(...rows,more);
+}
 let todayBusy=false;
-const todayVisible=()=>!$("today-page").hidden||(!$("settings-page").hidden&&["bea","advanced"].some(n=>!$("setting-"+n).hidden));
 async function refreshToday(){
-  if(todayBusy||!authenticated||!todayVisible())return;todayBusy=true;
+  if(todayBusy||!authenticated)return;todayBusy=true;
   const epoch=generation;
   try{
     const [d,open]=await Promise.all([voiceCall("today"),call("open_loops").catch(()=>null)]);
-    if(epoch!==generation||!authenticated||!todayVisible())return;
-    const health=d.autopilot_health;
-    $("today-health").textContent=[!d.connected?"WhatsApp non è connesso":d.paused?"Bea è in pausa":"Bea è attiva",health?health.accepted+" messaggi inviati nelle ultime 24 ore":"",health?.technical_failures?health.technical_failures+" errori tecnici":""].filter(Boolean).join(" · ");
-    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode),loadBrain()]);
     if(epoch!==generation||!authenticated)return;
+    today=d;
+    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode),loadBrain(),loadLessons()]);
+    if(epoch!==generation||!authenticated)return;
+    renderHealth();
     const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length||!empty?rows:[node("p",empty,"muted")]));
     const chat=x=>{const c=x.chat||{};return {jid:c.jid,mid:c.last_message_id,name:c.name,incoming:c.last_message,at:c.last_message_time?Date.parse(c.last_message_time)/1000:0}};
     const ready=d.ready||[],known=new Set(ready.map(x=>x.jid)),waiting=[...ready,...(d.attention?.reply||[]).map(chat).filter(x=>!known.has(x.jid))];
     const shown=new Set(waiting.map(x=>x.jid));
-    $("waiting-count").textContent=String(waiting.length);$("waiting-count").hidden=!waiting.length;
-    // Never throw away a reply the owner is editing.
-    if(!$("today-waiting").querySelector("textarea[data-touched]"))fill("today-waiting",waiting.map(waitingRow),"Nessuno aspetta una tua risposta.");
+    $("waiting-count").textContent=String(waiting.length);$("waiting-count").hidden=!waiting.length;document.title=(waiting.length?"("+waiting.length+") ":"")+"Bea";
+    // Never throw away a reply the owner is editing: then only chats not on screen are added.
+    const list=$("today-waiting");
+    if(list.querySelector("textarea[data-touched],textarea:focus")){const there=new Set([...list.children].map(el=>el.dataset.jid));list.append(...waiting.filter(x=>!there.has(x.jid)).map(waitingRow))}
+    else fill("today-waiting",waiting.map(waitingRow),"Nessuno aspetta una tua risposta.");
     const review=(d.attention?.review||[]).map(chat).filter(x=>!shown.has(x.jid));
-    $("home-review").hidden=!review.length;fill("today-review",review.map(x=>row(x.name||"Conversazione",x.incoming||"Allegato",action("Apri",()=>openPerson(x)))));
+    $("home-review").hidden=!review.length;fill("today-review",review.map(x=>{const el=node("article",null,"entry"),head=node("div",null,"entry-head");head.append(personLink(x.jid,x.name),node("time",ago(x.at)));el.append(head,node("p",x.incoming||"Allegato","muted clamp"));return el}));
     organizerSettings(d.organizer);
     const loops=(open?.loops||[]).filter(x=>x.state!=="dismissed"&&!(x.kind==="unanswered"&&shown.has(x.chat_jid))),inLoops=new Set(loops.map(x=>x.work_id));
     fill("open-loop-list",loops.map(loopRow));
     const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
     fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
-    renderActualReplies((d.actual_auto_replies?.items||[]).slice(0,5));
-    fill("today-decisions",(d.recent_decisions||[]).map(decisionFeedbackRow),"Nessuna decisione registrata.");
-    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),voiceLabels[c.state]||c.state,action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
+    renderReplies();renderDecisions();
+    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Bea",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
     const proposals=d.pending?.actions||[];
     if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
     const meter=d.provider_usage?.provider_meter?.by_model_kind,sum=k=>meter.reduce((a,v)=>a+v[k],0).toLocaleString("it-IT");
-    fill("today-integrations",[row("Guardian",guardianSummary(d.guardian)),row("Uso dell’AI",meter?`${sum("requests")} richieste · ${sum("input_tokens")} token letti · ${meter.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} scritti · non è una fattura`:"Dati non disponibili"),row("Decisioni, ultimi 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} USD stimati`:"Dati non disponibili"),row("Valutazioni",adaptiveSummary(d.system1,d.adaptive_feedback))]);
+    fill("today-integrations",[row("Guardian",guardianView(d.guardian).title+(d.guardian?.runtime?.restarts?.length?" · ultimo riavvio automatico "+fmt(Math.max(...d.guardian.runtime.restarts)):"")),row("Uso dell’AI",meter?`${sum("requests")} richieste · ${sum("input_tokens")} token letti · ${meter.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} scritti · non è una fattura`:"Dati non disponibili"),row("Decisioni, ultimi 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} USD stimati`:"Dati non disponibili"),row("Valutazioni",adaptiveSummary(d.system1,d.adaptive_feedback))]);
   }finally{todayBusy=false}
 }
-function renderActualReplies(items){
-  const rows=items.map(r=>{
-    const name=r.name||"Contatto WhatsApp";
-    const title=r.kind==="sticker"?"Sticker":r.kind==="reaction"?"Reazione":"Risposta";
-    const el=row(name+" · "+title,[fmt(r.at),r.delivery_verified?"Consegna verificata":"Invio accettato · consegna non verificata",r.model||"Modello non registrato"].join(" · "),action("Apri chat",()=>openPerson({jid:r.jid,name})));
-    if(r.reply)el.append(node("p",r.kind==="sticker"?"Sticker inviato":r.reply));return el;
-  });
-  $("today-real-replies").replaceChildren(...(rows.length?rows:[node("p","Nessuna risposta automatica accettata da WhatsApp registrata.","muted")]));
+// What Bea understood from the owner's corrections. An older server does not know the
+// action, so without an answer the block stays hidden.
+let lessons=null,lessonsShown=3;
+function lessonsTrend(weeks){
+  const week=n=>(weeks||[]).find(w=>w.weeks_ago===n&&w.sent>0),share=w=>w.corrected+" su "+w.sent+" ("+Math.round(100*w.corrected/w.sent)+"%)",now=week(0),before=week(1);
+  return [now&&"Messaggi di Bea che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
 }
-$("today-more-replies").onclick=()=>manage($("today-more-replies"),async()=>{const d=await call("actual_auto_replies");renderActualReplies(d.items||[])});
+function lessonRow(x){
+  const el=node("article",null,"entry"),head=node("div",null,"entry-head"),more=node("details"),t=x.lesson||"Hai corretto questo messaggio";
+  head.append(personLink(x.jid,x.name),node("time",ago(x.at_ms/1000)));
+  more.append(node("summary","Prima e dopo"));
+  if(x.incoming)more.append(bubble(x.incoming,"theirs"));
+  more.append(node("small",x.kind==="own_words"?"Bea proponeva":"Bea","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
+  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Bea non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
+  const line=node("div",null,"lesson");line.append(node("p",t[0].toUpperCase()+t.slice(1)),no);
+  el.append(head,line,more);return el;
+}
+function renderLessons(){
+  const items=lessons?.items||[];
+  $("lessons-panel").hidden=!lessons;$("lessons-trend").textContent=lessonsTrend(lessons?.weeks);
+  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Bea, qui trovi cosa ha capito.","muted")]));
+  $("lessons-more").hidden=items.length<=lessonsShown;
+}
+async function loadLessons(){
+  const epoch=generation,d=await call("corrections").catch(()=>null);
+  if(epoch!==generation||!authenticated)return;
+  // Unchanged: leave the page alone, so an open "Prima e dopo" stays open.
+  if(d&&JSON.stringify(d)===JSON.stringify(lessons))return;
+  lessons=Array.isArray(d?.items)?d:null;renderLessons();
+}
+$("lessons-more").onclick=()=>{lessonsShown=Infinity;renderLessons()};
+function renderReplies(){renderActualReplies((today?.actual_auto_replies?.items||[]).slice(0,repliesShown))}
+function renderActualReplies(items){
+  const decisions=new Map((today?.recent_decisions||[]).map(r=>[decisionKey(r),r]));
+  const rows=items.map(r=>{
+    const decision=decisions.get(decisionKey(r)),el=node("article",null,"entry"),head=node("div",null,"entry-head");
+    const time=node("time",ago(r.at)),receipt=node("span",r.delivery_verified?"✓✓":"✓","receipt");
+    time.title=[fmt(r.at),r.model].filter(Boolean).join(" · ");receipt.title=r.delivery_verified?"Consegnato":"Inviato, consegna non ancora confermata";receipt.setAttribute("aria-label",receipt.title);
+    head.append(personLink(r.jid,r.name||"Contatto WhatsApp"));
+    if(decision?.reason==="started_by_bea")head.append(node("small","ha scritto per prima"));
+    head.append(time,receipt);
+    el.append(head,bubble(r.kind==="sticker"?"Sticker":r.reply||"Reazione","mine"));
+    const rate=rateControls(decision);if(rate)el.append(rate);return el;
+  });
+  $("today-real-replies").replaceChildren(...(rows.length?rows:[node("p","Bea non ha ancora scritto a nessuno.","muted")]));
+  $("today-more-replies").hidden=repliesShown>8||(today?.actual_auto_replies?.items||[]).length<=8;
+}
+$("today-more-replies").onclick=()=>manage($("today-more-replies"),async()=>{repliesShown=100;const d=await call("actual_auto_replies");if(today)today.actual_auto_replies=d;renderActualReplies(d.items||[])});
 
 $("nav-today").onclick=()=>manage($("nav-today"),async()=>{showPage("today");await refreshToday()});
-$("nav-people").onclick=()=>{showPage("people");$("chat-back").click?.();refresh().catch(e=>notice(e.message))};
-$("home-call").onclick=()=>manage($("home-call"),async()=>{showPage("voice");await refreshVoice(true);$("voice-recipient").focus()});
-$("today-calls").onclick=()=>manage($("today-calls"),async()=>{showPage("voice");await refreshVoice(true)});
-for(const id of ["voice-back","search-back"])$(id).onclick=()=>manage($(id),async()=>{showPage("today");await refreshToday()});
+$("nav-people").onclick=()=>{showPage("people");refresh().catch(e=>notice(e.message))};
+$("home-call").onclick=()=>manage($("home-call"),async()=>{leavePerson();showPage("voice");await refreshVoice(true);$("voice-recipient").focus()});
+$("today-calls").onclick=()=>manage($("today-calls"),async()=>{leavePerson();showPage("voice");await refreshVoice(true)});
 let eventStream=null,eventHealthy=false,eventTimer=0,eventTopics=new Set();
 function stopEvents(){if(eventStream)eventStream.close();eventStream=null;eventHealthy=false;clearTimeout(eventTimer);eventTimer=0;eventTopics.clear()}
 function startEvents(){
@@ -1164,7 +1271,7 @@ setInterval(()=>{
   if(connectionSettingsVisible()&&Date.now()-lastPairRefresh>4000){lastPairRefresh=Date.now();refreshPair().catch(e=>voiceNotice(e.message));}
 },1200);
 
-async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true}else{showPage("today");await refreshToday()}}
+async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true;$("native-notices").scrollIntoView?.()}else{showPage("today");await refreshToday()}}
 window.addEventListener("hashchange",()=>{if(authenticated)openNotificationRoute().catch(e=>notice(e.message))});
 let passwordConfigured=null,setupSession=false;
 let enrollmentCode=/^#setup=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]||"";
@@ -1174,10 +1281,9 @@ if(enrollmentCode||resetCode)history.replaceState(null,"",window.location.pathna
 function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled=false,mail=false){
   $("recovery-mail").hidden=!mail;
   const usable=configured&&passkeysEnabled&&passkeyCount>0&&passkeySupported();
-  $("passkey-login").disabled=!usable;
-  $("passkey-recover").disabled=!usable;
-  $("passkey-login-status").textContent=!configured?"Disponibile dopo la prima configurazione.":!passkeySupported()?"Questo browser non supporta le passkey.":!passkeysEnabled?"Passkey non ancora abilitate sul server.":passkeyCount===0?"Nessuna passkey registrata. Configurala in Impostazioni → Accesso.":"Usa la passkey salvata sul dispositivo.";
-  $("recovery-toggle").disabled=!configured;
+  $("passkey-login").hidden=!usable;
+  $("passkey-recover").hidden=!usable;
+  $("recovery-toggle").disabled=!configured;$("recovery-toggle").hidden=!configured;
   passwordConfigured=configured;setupSession=session;
   if(!configured){$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false")}
   if(configured)enrollmentCode="";
@@ -1190,13 +1296,13 @@ function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled
   $("bootstrap-field").hidden=!requireCode;$("access").required=requireCode;
   $("login-password").autocomplete=configured?"current-password":"new-password";
   $("login-password").minLength=configured?0:4;
-  $("login-intro").textContent=configured?"Il tuo spazio privato.":"Primo accesso: crea la tua password personale.";
+  $("login-intro").textContent=configured?"":"Primo accesso: crea la tua password personale.";
   $("login-submit").textContent=configured?"Accedi":"Crea password e accedi";
-  $("login-note").textContent=configured?"L’accesso rimane valido per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
+  $("login-note").textContent=configured?"Resti collegato per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
 }
 async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Bea non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
 async function enterSession(){
-  const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=$("logout").hidden=$("nav-search").hidden=false;forgetOldAccess();
+  const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=false;forgetOldAccess();
   showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));
   return s;
 }
@@ -1222,8 +1328,8 @@ function recoveryPassword(){
 async function finishRecovery(){
   $("recovery-code").value=$("recovery-password").value=$("recovery-confirm").value="";
   $("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");
-  for(const id of ["login-form","login-alternatives","recovery-help","recovery-code-field","passkey-recover"])$(id).hidden=false;
-  await enterSession();notice("Accesso recuperato. Controlla le passkey e salva una nuova chiave di recupero in Impostazioni → Accesso.");
+  for(const id of ["login-form","login-alternatives","recovery-help","recovery-code-field"])$(id).hidden=false;
+  await enterSession();notice("Fatto, sei dentro. La nuova password vale su tutti i dispositivi.");
 }
 $("recovery-mail-send").onclick=()=>manage($("recovery-mail-send"),async()=>{
   const d=await call("account_recovery_mail",{},20000);
@@ -1298,7 +1404,7 @@ async function loadAccountSettings(){
   $("current-password-field").hidden=!configured;$("current-password").required=configured;
   $("recovery-key-form").hidden=!configured;
   $("recovery-key-status").textContent=d.recovery_key_configured===true?"Chiave di recupero attiva. Puoi sostituirla se l’hai persa.":"Nessuna chiave di recupero attiva. Creane una e salvala.";
-  $("account-status").textContent=configured?"Password personale attiva.":"Imposta una password personale. Non sarà più necessario usare la chiave Railway.";
+  $("account-status").textContent=configured?"":"Imposta una password personale. Non sarà più necessario usare la chiave del server.";
   $("account-save").textContent=configured?"Cambia password":"Crea password";
 }
 submit("account-form",async()=>{
@@ -1307,7 +1413,7 @@ submit("account-form",async()=>{
   const d=await call("account_status");
   await call(d.password_configured?"account_change":"account_setup",{password,current_password:$("current-password").value},20000);
   $("current-password").value=$("new-password").value=$("confirm-password").value="";
-  stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Le altre sessioni, le passkey e la precedente chiave di recupero sono state revocate.");
+  stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Sugli altri dispositivi entra con quella nuova.");
 });
 async function restoreSession(){
   const attempt=generation;
@@ -1317,11 +1423,9 @@ async function restoreSession(){
 function updatePrivacyShield(){
   const enabled=$("privacy-shield").checked;
   document.documentElement.classList.toggle("privacy-shield-active",authenticated&&enabled&&(document.hidden||!document.hasFocus()));
-  $("lock-app").hidden=!authenticated;
 }
-try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")!=="off"}catch{}
+try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")==="on"}catch{}
 $("privacy-shield").onchange=()=>{try{localStorage.setItem("bea_privacy_shield",$("privacy-shield").checked?"on":"off")}catch{}updatePrivacyShield()};
-$("lock-app").onclick=()=>manage($("lock-app"),async()=>{await call("session_logout");clearSession();notice("Bea bloccata. Accedi nuovamente.");});
 window.addEventListener("blur",updatePrivacyShield);window.addEventListener("focus",updatePrivacyShield);document.addEventListener("visibilitychange",updatePrivacyShield);
 restoreSession().finally(updatePrivacyShield);
 setInterval(()=>{if(authenticated&&!$("app").hidden&&!document.hidden){refresh().catch(e=>notice(e.message));refreshToday().catch(e=>notice(e.message));refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}},30000);

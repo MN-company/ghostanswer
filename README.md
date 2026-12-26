@@ -30,11 +30,13 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 
 ## What it does
 
-- **Replies.** Each chat has a level: Bea only observes, proposes a draft, or replies by itself. It stops when you step in.
+- **Replies.** Each chat has a level: Bea only observes, proposes a draft, or replies by itself, and in those chats it may also write first. It stops when you step in.
 - **Memory.** It learns facts from your conversations and keeps the message each one came from. A fact learned in one chat is not used in another.
+- **Corrections.** When you rewrite or delete what it sent, it learns why, and shows you the lesson so you can refuse it.
 - **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, and does what you ask it there.
 - **Calls, voice notes, photos and documents.** It can answer or place calls, and understand what people send you.
 - **Calendar and mail.** iCloud or Google availability; Gmail read only, just for you.
+- **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
 - **MCP.** 95 tools for ChatGPT, Claude or any MCP client, at `/mcp` on your own address.
 
 ## How it is made
@@ -52,4 +54,4 @@ A language model proposes; code decides. Who can receive a message, whether Bea 
 
 Bea connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta, and your account could be restricted. Text given to the AI features goes to the providers you configure. This is a personal project in active development: tests run on every change, but they cannot prove how your account, calls or phone will behave.
 
-Released under the [MIT license](LICENSE). See also [Security](SECURITY.md).
+Released under the [MIT license](LICENSE); the fonts keep their own open license, next to each file. See also [Security](SECURITY.md).

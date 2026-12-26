@@ -110,7 +110,7 @@ function renderV18Connection(item,ready){
   secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
   const feedback=node("p","","connection-feedback");feedback.setAttribute("role","status");
-  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Sostituisci":"Collega","primary");
+  const actions=node("div",null,"connection-card-actions"),save=node("button",item.configured?"Salva la nuova chiave":"Collega","primary");
   save.type="submit";save.disabled=!ready;actions.append(save);
   let busy=false;
   async function change(disable){
@@ -136,7 +136,8 @@ function renderV18Connection(item,ready){
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
   if(!ready){secret.disabled=true;if(account)account.disabled=true;}
-  card.append(form);return card;
+  if(!item.configured){card.append(form);return card}
+  const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
 }
 async function loadV18Connections(){
  const epoch=generation,local=++v18ConnectionEpoch;cancelV18Credential();

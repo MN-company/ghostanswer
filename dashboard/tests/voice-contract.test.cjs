@@ -19,7 +19,7 @@ function fixture(hash=""){
   const ids=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(x=>[x[1],new El()]));
   const document={getElementById:id=>{if(!ids.has(id))throw Error("missing "+id);return ids.get(id)},createElement:()=>new El(),addEventListener(){},hidden:false,documentElement:new El(),hasFocus(){return true}};
   const sampleCall={id:"call-fixture",recipient:"123@s.whatsapp.net",name:"Test",direction:"inbound",created:Date.now()/1000-5,active:true,state:"media_ready",media_verified:true};
-  const requests=[];
+  const requests=[],reply={};
   const models={text:"gemini-3.5-flash-lite",fallback:"gemini-3.8-flash",media:"gemini-3.5-flash-lite",learning:"gemini-3.5-flash-lite",reasoning:"gemini-3.8-flash",search:"gemini-3.5-flash-lite",live:"gemini-3.8-live"};
   const options=Object.fromEntries(Object.keys(models).map(r=>[r,r==="live"?[models[r]]:["gemini-3.5-flash-lite","gemini-3.6-flash","gemini-3.8-flash"]]));
   const modelSettings=()=>({selection:{...models},options,last_test:{}});
@@ -49,13 +49,13 @@ function fixture(hash=""){
       case "memory_review_list":data={records:[]};break;
       case "security_fixture_late":return {status:200,ok:true,json:()=>new Promise(resolve=>{late=resolve})};
       case "voice_routing":data={default_delay:15,unknown_delay:20,rules:{"123@s.whatsapp.net":"manual"}};break;
-      default:throw Error(a.action);
+      default:if(!reply[a.action])throw Error(a.action);data=reply[a.action];
     }
     return {status:200,ok:true,json:async()=>data};
   };
-  const fn=new Function("document","navigator","window","fetch","setInterval","setTimeout","clearTimeout","AbortController","sessionStorage",js.replace("restoreSession().finally(updatePrivacyShield);","")+"\nreturn {start(){authenticated=true;showPage('voice')},refreshIncoming,refreshLive,renderRouting,loadRouting,resetVoice,openNotificationRoute,loadModelSettings,showSettingsArea,showPage,renderLoginMode,loadAccountSettings,clearSession,call,choose,contactButton,filter:v=>v===undefined?levelFilter:(levelFilter=v)};");
+  const fn=new Function("document","navigator","window","fetch","setInterval","setTimeout","clearTimeout","AbortController","sessionStorage",js.replace("restoreSession().finally(updatePrivacyShield);","")+"\nreturn {start(){authenticated=true;showPage('voice')},refreshIncoming,refreshLive,renderRouting,loadRouting,resetVoice,openNotificationRoute,loadModelSettings,showStatus,closePanel,refreshToday,loadLessons,showSettingsArea,showPage,renderLoginMode,loadAccountSettings,clearSession,call,choose,contactButton};");
   const api=fn(document,{}, {location:{hash},addEventListener(){}},mock,()=>0,()=>0,()=>{},class{signal={};abort(){}},{getItem(){return null},removeItem(){}});
-  return {api,ids,requests,calls,finishLate(){late({private:"fixture"});}};
+  return {api,ids,requests,calls,reply,finishLate(){late({private:"fixture"});}};
 }
 test("every literal DOM ID exists and IDs are unique",()=>{
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);
@@ -93,7 +93,7 @@ test("model selector tests and saves the chosen role; real replies render and cl
  assert.equal(ids.get("gemini-text").value,"gemini-3.6-flash");
  await ids.get("today-more-replies").onclick();
  assert.ok(JSON.stringify(ids.get("today-real-replies").children).includes("Risposta fixture"));
- assert.ok(JSON.stringify(ids.get("today-real-replies").children).includes("Consegna verificata"));
+ assert.ok(JSON.stringify(ids.get("today-real-replies").children).includes("Consegnato"));
  api.clearSession();assert.equal(ids.get("today-real-replies").children.length,0);assert.equal(ids.get("gemini-text").children.length,0);
 });
 
@@ -104,7 +104,7 @@ test("mobile settings retain direct navigation and show login alternatives",asyn
  assert.equal(ids.get("setting-advanced").hidden,false);assert.equal(ids.get("setting-security").hidden,true);
  await api.showSettingsArea("security");assert.equal(ids.get("setting-advanced").hidden,true);assert.equal(ids.get("setting-security").hidden,false);
  assert.equal(ids.get("current-password-field").hidden,false);
- api.renderLoginMode(true);assert.equal(ids.get("bootstrap-field").hidden,true);assert.equal(ids.get("access").required,false);assert.equal(ids.get("recovery-toggle").disabled,false);assert.equal(ids.get("passkey-login").disabled,true);
+ api.renderLoginMode(true);assert.equal(ids.get("bootstrap-field").hidden,true);assert.equal(ids.get("access").required,false);assert.equal(ids.get("recovery-toggle").hidden,false);assert.equal(ids.get("passkey-login").hidden,true);
  api.renderLoginMode(false);assert.equal(ids.get("bootstrap-field").hidden,false);assert.equal(ids.get("access").required,true);assert.equal(ids.get("recovery-toggle").disabled,true);
  await api.showSettingsArea(null);assert.equal(ids.get("settings-page").hidden,false);
 });
@@ -125,11 +125,42 @@ test("a level is one explicit tap, and answering alone needs a second one",async
  api.clearSession();assert.equal(ids.get("level-options").children.length,0);assert.equal(ids.get("scope").value,"");
 });
 
-test("a chat Bea could not finish is marked in the list, and signing out clears the filter",()=>{
- const {api}=fixture();api.start();
+test("a chat Bea could not finish is marked in the list, and chats are grouped by what Bea may do",()=>{
+ const {api,ids}=fixture();api.start();
  for(const state of ["needs_owner","expired","media_failed","failed_no_retry","unknown_no_retry"]){
-  const [,info,dot]=api.contactButton({jid:"1@lid",name:"Fixture",level:"propone",latest:{state}}).children;
-  assert.match(dot.className,/warn/,state);assert.notEqual(info.children[1].textContent,state);
+  const [,info,time]=api.contactButton({jid:"1@lid",name:"Fixture",level:"propone",latest:{state}}).children;
+  assert.match(time.className,/warn/,state);assert.notEqual(info.children[1].textContent,state);
  }
- api.filter("risponde");api.clearSession();assert.equal(api.filter(),"");
+ api.showStatus({whatsapp:true,paused:false,contacts:[{jid:"1@lid",name:"Uno",level:"osserva"},{jid:"2@lid",name:"Due",level:"risponde"},{jid:"3@lid",name:"Tre",level:"propone"}]});
+ const list=()=>ids.get("contacts").children;
+ assert.deepEqual(list().filter(e=>/group-title/.test(e.className)).map(e=>e.className.split(" ")[1]),["risponde","propone","osserva"]);
+ ids.get("name").value="due";ids.get("name").oninput();assert.equal(list().length,2);
+ api.clearSession();assert.equal(list().length,0);assert.equal(ids.get("name").value,"");
+});
+
+test("the board stays while the panel opens, and closing returns where the person was",async()=>{
+ const {api,ids}=fixture();api.start();api.showPage("people");await api.choose({jid:"123@lid",name:"Fixture"});
+ assert.equal(ids.get("panel").hidden,false);assert.equal(ids.get("panel-title").textContent,"Fixture");assert.equal(ids.get("today-page").hidden,false);
+ await ids.get("person-memory").onclick();assert.equal(ids.get("memory-page").hidden,false);
+ api.closePanel();assert.equal(ids.get("person-page").hidden,false);
+ api.closePanel();assert.equal(ids.get("panel").hidden,true);
+});
+
+test("lessons show before and after, can be refused, and stay hidden on an older server",async()=>{
+ const {api,ids,calls,reply}=fixture();await api.start();
+ await api.loadLessons();assert.equal(ids.get("lessons-panel").hidden,true);
+ reply.corrections={items:[{jid:"1@lid",id:"b1",name:"Uno",kind:"answered",incoming:"Ci sei?",bea:"",owner:"sì",lesson:"rispondi quando chiede conferma",at_ms:Date.now()}],weeks:[{weeks_ago:0,sent:20,corrected:1},{weeks_ago:1,sent:0,corrected:0}]};
+ await api.loadLessons();assert.equal(ids.get("lessons-panel").hidden,false);
+ assert.match(ids.get("lessons-trend").textContent,/1 su 20 \(5%\)\.$/);
+ const [item]=ids.get("lessons").children;assert.equal(item.children[1].children[0].textContent,"Rispondi quando chiede conferma");
+ reply.correction_forget={forgotten:true};await item.children[1].children[1].onclick();
+ const sent=calls.find(c=>c.action==="correction_forget");assert.equal(sent.jid,"1@lid");assert.equal(sent.id,"b1");
+ api.clearSession();assert.equal(ids.get("lessons").children.length,0);assert.equal(ids.get("lessons-panel").hidden,true);
+});
+
+test("health says what is wrong, never that a missing check is fine",async()=>{
+ const {api,ids}=fixture();api.start();api.showStatus({whatsapp:false,paused:true,contacts:[]});
+ const rows=()=>ids.get("today-status").children.filter(e=>e.children.length===2).map(e=>[e.className||"",e.children[1].textContent]);
+ assert.deepEqual(rows(),[["warn","Non connesso"],["","Non ancora verificato"]]);
+ assert.equal(ids.get("pause-label").textContent,"In pausa");
 });

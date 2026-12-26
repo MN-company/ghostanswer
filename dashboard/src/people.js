@@ -17,30 +17,32 @@ function contactButton(c) {
   const name=c.name||"Contatto", avatar=node("span",name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"C","avatar");
   avatar.setAttribute("aria-hidden","true");
   const trouble=TROUBLE.includes(c.latest?.state),active=c.level==="risponde"&&!state?.paused&&!ownerIsWriting(c);
-  const info=node("div");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):chatStatus(c)));
-  b.append(avatar,info,node("span",null,"dot "+(trouble?"warn":active?"good":"")));
+  const note=c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):ownerIsWriting(c)?chatStatus(c):"";
+  const info=node("span",null,"contact-text");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",note,trouble&&!c.match_reason?"warn":""));
+  b.append(avatar,info,node("span",ago(lastSeen(c)),"contact-time"+(trouble?" warn":active?" good":"")));
   b.onclick=()=>manage(b,()=>choose(c));return b;
 }
-let levelFilter="";
-function renderFilter(){
-  $("level-filter").replaceChildren(...[["","Tutte"],...Object.entries(LEVELS).map(([k,v])=>[k,v[0]])].map(([key,text])=>{
-    const b=node("button",text,"tab"+(key===levelFilter?" active":""));b.type="button";b.setAttribute("aria-pressed",String(key===levelFilter));
-    b.onclick=()=>{levelFilter=key;renderContacts()};return b;
-  }));
-}
+// The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
+const lastSeen=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
+const GROUPS=[["risponde","Risponde da sola"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
+let showAllContacts=false;
 function renderContacts(){
-  renderFilter();
-  const recent=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
-  const list=(state?.contacts||[]).filter(c=>!levelFilter||c.level===levelFilter).sort((a,b)=>isFavorite(b.jid)-isFavorite(a.jid)||recent(b)-recent(a));
-  $("contacts").replaceChildren(...list.map(contactButton));
-  if(!list.length)$("contacts").append(node("p",levelFilter?"Nessuna chat a questo livello.":"Le chat compaiono qui appena arrivano i primi messaggi.","muted"));
+  const query=$("name").value.trim().toLocaleLowerCase("it"),parts=[];
+  const list=(state?.contacts||[]).filter(c=>!query||(c.name||"").toLocaleLowerCase("it").includes(query)).sort((a,b)=>isFavorite(b.jid)-isFavorite(a.jid)||lastSeen(b)-lastSeen(a));
+  for(const [level,title] of GROUPS){
+    const all=list.filter(c=>(LEVELS[c.level]?c.level:"osserva")===level);if(!all.length)continue;
+    const cut=level==="osserva"&&!query&&!showAllContacts?15:all.length,head=node("h2",title+" ","group-title "+level);
+    head.append(node("span",String(all.length),"count"));parts.push(head,...all.slice(0,cut).map(contactButton));
+    if(all.length>cut){const more=action("Mostra tutte",()=>{showAllContacts=true;renderContacts()});more.className="quiet";parts.push(more)}
+  }
+  $("contacts").replaceChildren(...parts);
+  if(!parts.length)$("contacts").append(node("p",query?"Nessuno con questo nome fra le chat recenti. Premi Invio per cercare in rubrica.":"Le chat compaiono qui appena arrivano i primi messaggi.","muted"));
 }
 function showStatus(d) {
   state=d;
   if(selected){const latest=(d.contacts||[]).find(c=>c.jid===selected.jid);if(latest){selected.latest=latest.latest;selected.owner_active_until=latest.owner_active_until;if(!person)selected.level=latest.level;showChatState();}}
-  $("connection").textContent=d.whatsapp?"WhatsApp connesso":"WhatsApp non connesso";
-  $("connection").className="connection "+(d.whatsapp?"good":"warn");$("connection").hidden=false;
-  $("pause").textContent=d.paused?"Riattiva Bea":"Metti in pausa";$("pause").classList.toggle("primary",d.paused===true);
+  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Bea":"Metti Bea in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attiva";
+  renderHealth();
   renderNativeNotices(d.notifications||[]);renderIssues(d.issues||[]);
   const gemini=d.gemini,backup=d.backup;
   $("system-state").textContent=(!d.whatsapp||gemini?.ok===false||backup?.ok===false)?"Da verificare":"";
@@ -68,7 +70,7 @@ function replyRow(item, heading, button) {
     const type=item.message.media_type;
     if(type){
       const media=node("div",null,"attachment");
-      const mediaLabel={image:"Foto",audio:"Vocale",ptt:"Vocale",voice:"Vocale",video:"Video",document:"Documento"}[type]||type;
+      const mediaLabel=MEDIA[type]||type;
       media.append(node("strong",mediaLabel));
       const caption=item.message.caption??item.message.preview;
       if(caption){media.append(node("p","Didascalia originale","caption"),node("p",caption));}
@@ -111,32 +113,44 @@ function renderIssues(list){
 async function refresh() {
   if(refreshing)return;
   refreshing=true;
-  try{showStatus(await call("status"));if(selected&&$("activity-view").open&&!$("people-page").hidden)await events();}
+  try{showStatus(await call("status"));if(selected&&$("activity-view").open&&!$("person-page").hidden)await events();}
   finally{refreshing=false;}
 }
 // One person: level, instructions and knowledge arrive together; the rest on request.
 let person=null,policySnapshot=null;
 function resetPerson(){
-  person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();
+  person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();$("person-messages").replaceChildren();
   $("level-confirm").hidden=true;$("level-note").textContent="";$("scope").value="";$("policy-stop-phrases").value="";$("person-save").disabled=true;$("policy-fields").disabled=true;$("person-profile").hidden=true;
   for(const id of ["activity-view","history-view","person-advanced"])$(id).open=false;
 }
-async function openPerson(c){showPage("people");await choose(c)}
+const openPerson=c=>choose(c);
+function leavePerson(){selected=null;resetPerson();$("details").hidden=true;if(state)renderContacts()}
 async function choose(c) {
-  $("chat-workspace").classList.add("chat-open");resetPerson();selected={...c};
-  $("details").hidden=false;$("empty-chat").hidden=true;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
+  resetPerson();selected={...c};showPage("person");
+  $("details").hidden=false;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
   const group=c.jid.endsWith("@g.us");
   $("person-favorite").hidden=$("person-call").hidden=$("brain-panel").hidden=$("person-form").hidden=group;
   $("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";
   $("history-results").replaceChildren();$("events").replaceChildren();
   if(state)renderContacts();
-  if(window.matchMedia?.("(max-width:799px)").matches)window.scrollTo?.(0,0);
   const mine=selected,v=await call("person",{jid:c.jid});
-  if(selected===mine)renderPerson(v,true);
+  if(selected!==mine)return;renderPerson(v,true);
+  await recentMessages(mine);
+}
+// The last messages of the chat, to decide without picking up the phone.
+async function recentMessages(c){
+  const list=await call("history",{jid:c.jid,query:"",before:null,page:0}).catch(()=>null);if(selected!==c)return;
+  const at=m=>Date.parse(m.timestamp),last=(list||[]).slice().sort((a,b)=>at(a)-at(b)).slice(-8);
+  $("person-messages").replaceChildren(...(last.length?last.map(messageBubble):[node("p",list?"Nessun messaggio sincronizzato.":"Messaggi non disponibili.","muted")]));
+}
+const MEDIA={image:"Foto",audio:"Vocale",ptt:"Vocale",voice:"Vocale",video:"Video",document:"Documento",sticker:"Sticker"};
+function messageBubble(m){
+  const el=bubble(m.content||MEDIA[m.media_type]||"Allegato",m.is_from_me?"mine":"theirs");
+  el.append(node("small",ago(Date.parse(m.timestamp)/1000)));return el;
 }
 function showChatState(){if(selected){$("chat-state").textContent=chatStatus(selected);$("chat-state").className="muted"+(selected.level==="risponde"&&!state?.paused?" good":"")}}
 function renderPerson(v,fill){
-  person=v;selected.level=v.level;if(v.name)$("detail-title").textContent=selected.name=v.name;
+  person=v;selected.level=v.level;if(v.name){$("detail-title").textContent=selected.name=v.name;if(!$("person-page").hidden)$("panel-title").textContent=v.name}
   const listed=state?.contacts?.find(c=>c.jid===v.jid);if(listed)listed.level=v.level;
   showChatState();if(state)renderContacts();
   $("level-confirm").hidden=true;
@@ -159,7 +173,7 @@ function renderPerson(v,fill){
 async function saveLevel(level){
   const mine=selected,v=await call("person_level",{jid:mine.jid,level,expected_revision:person.revision,confirmed:true});
   if(selected!==mine)return;renderPerson(v,false);if(policySnapshot)await loadPolicy(mine);
-  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in Oggi.",risponde:"Da ora Bea risponde qui come te."}[level]);
+  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Bea risponde qui come te."}[level]);
 }
 $("level-yes").onclick=()=>manage($("level-yes"),()=>saveLevel("risponde"));
 $("level-no").onclick=()=>{$("level-confirm").hidden=true};
@@ -202,7 +216,7 @@ submit("find",async()=>{
   }));
   if(!unique.length)$("results").append(node("p","Nessun contatto trovato.","muted"));
 });
-$("name").oninput=()=>{if(!$("name").value.trim())$("results").replaceChildren()};
+$("name").oninput=()=>{$("results").replaceChildren();renderContacts()};
 function policyDays(){return Array.from($("policy-days").querySelectorAll('input[type="checkbox"]'))}
 function fillPolicy(c,p){
   if(selected?.jid!==c.jid)return;
@@ -254,7 +268,7 @@ async function renderHistory(page){
   const list=await call("history",{jid:c.jid,query:$("history-query").value,before:$("before").value||null,page});
   if(selected!==c)return;
   historyPage=page;historySelection=c.jid;
-  $("history-results").replaceChildren(...list.map(m=>row(m.content||("["+m.media_type+"]"),new Date(m.timestamp).toLocaleString("it-IT",{timeZone:"Europe/Rome"})+(m.is_from_me?" · Tu":"")+" · ID "+m.id)));
+  $("history-results").replaceChildren(...list.map(m=>row(m.content||MEDIA[m.media_type]||"Allegato",(m.is_from_me?"Tu · ":"")+new Date(m.timestamp).toLocaleString("it-IT",ROME))));
   if(!list.length)$("history-results").append(node("p","Nessun risultato sincronizzato.","muted"));
   $("history-prev").disabled=page===0;$("history-next").disabled=list.length<25;
   $("history-status").textContent="Pagina "+(page+1)+" · Lo storico remoto può essere incompleto.";
@@ -272,7 +286,6 @@ $("history-request").onclick=()=>manage($("history-request"),async()=>{
   $("history-status").textContent="Richiesta: "+(r.state||"ricevuta")+". La disponibilità dei messaggi dipende dal telefono. Non ripetere automaticamente.";
 });
 
-$("chat-back").onclick=()=>{$("chat-workspace").classList.remove("chat-open");selected=null;resetPerson();$("details").hidden=true;$("empty-chat").hidden=false;window.scrollTo?.(0,0);if(state)renderContacts()};
 
 const BRAINS={classic:"Attuale",single:"Nuovo"};
 const brainSays=v=>v.decision==="skip"?"nessuna risposta":v.decision==="needs_owner"?`chiede a te: ${v.question||"cosa rispondo?"}${v.text?` (bozza: «${v.text}»)`:""}`:v.decision==="error"?"non riuscito":v.text||v.decision;

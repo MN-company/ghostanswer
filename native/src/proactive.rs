@@ -216,8 +216,9 @@ pub async fn run(s: Arc<App>) {
         s.guardian.begin("proactive_shadow");
         let outcome = if !s.guardian.maintenance_allowed() { Outcome::Skipped } else {
             let spoke = crate::companion::speak(&s).await;
-            if matches!(spoke, Ok(true)) { crate::events::publish("work") }
-            if spoke.is_ok() { Outcome::Healthy } else { Outcome::Failed }
+            let wrote = crate::outreach::turn(&s).await;
+            if matches!(spoke, Ok(true)) || matches!(wrote, Ok(true)) { crate::events::publish("work") }
+            if spoke.is_ok() && wrote.is_ok() { Outcome::Healthy } else { Outcome::Failed }
         };
         let delay: Duration = s.guardian.finish("proactive_shadow", outcome);
         tokio::time::sleep(delay).await;

@@ -73,7 +73,7 @@ async fn deliver(client:&Client,notice:&Notice)->Result<()>{
     anyhow::bail!("Bark outcome unknown")
 }
 fn http()->Result<Client>{Ok(Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(5)).build()?)}
-fn enabled(st:&Store)->bool{key().is_some()&&st.dash_setting("bark_enabled").is_ok_and(|v|v==true)}
+pub(crate) fn enabled(st:&Store)->bool{key().is_some()&&st.dash_setting("bark_enabled").is_ok_and(|v|v==true)}
 fn previews(st:&Store)->bool{st.dash_setting("bark_previews").is_ok_and(|v|v==true)}
 pub(crate) fn init(c:&mut diesel::SqliteConnection)->Result<()>{
  sql_query("CREATE TABLE IF NOT EXISTS bark_delivery(seq INTEGER PRIMARY KEY,state TEXT NOT NULL,attempts INTEGER NOT NULL,next_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL)").execute(c)?;Ok(())
@@ -146,14 +146,8 @@ impl Store{
     fn bark_notice(&self,e:&Event,preview:bool)->Result<Option<Notice>>{
         let n=match e.kind.as_str(){
             "bark_guardian"=>{
-                let component=match e.record_id.as_str(){
-                    "runtime"=>"Runtime Bea","queue_repair"=>"Riparazione coda","efficiency"=>"Prestazioni","operational_log"=>"Registro operativo","calendar_adapter_health"=>"Adattatore calendario","external_recovery_point"=>"Ripristino esterno","proactive_shadow"=>"Messaggi di Bea","group_directory"=>"Directory gruppi","backup_local"=>"Backup locale","backup_external"=>"Backup esterno","icloud_contacts"=>"Rubrica iCloud","calendar_availability"=>"Calendario iCloud","memory_backfill"=>"Memoria storica","memory_consolidation"=>"Consolidamento memorie","semantic_index"=>"Indice semantico","style_training"=>"Profilo di scrittura","adaptive_feedback"=>"Apprendimento","learning_queue"=>"Coda apprendimento","functional:autopilot_job_errors"=>"Errori Autopilot","functional:autopilot_jobs_dropped"=>"Job Autopilot persi","functional:autopilot_queue_expired"=>"Scadenze coda Autopilot",_=>return Ok(None)
-                };
-                match e.state.as_str(){
-                    "attention"=>Notice{kind:"Guardian",title:"Anomalia rilevata",subtitle:component.into(),body:"Guardian sta verificando o tentando il recupero. Apri Bea per lo stato effettivo.".into(),route:"today",urgent:true},
-                    "healthy"=>Notice{kind:"Guardian",title:"Ripristino verificato",subtitle:component.into(),body:"Il controllo successivo ha confermato il ripristino del componente.".into(),route:"today",urgent:false},
-                    _=>return Ok(None)
-                }
+                let Some((title,body))=crate::guardian::problems::notice(self,&e.record_id,&e.state)?else{return Ok(None)};
+                Notice{kind:"Guardian",title,subtitle:"Bea".into(),body,route:"today",urgent:e.state=="attention"}
             }
             "bark_auto"=>{
                 let v:Value=serde_json::from_str(&e.record_id)?;let chat=v["chat"].as_str().context("chat")?;let id=v["id"].as_str().context("message")?;
@@ -287,25 +281,12 @@ pub async fn run(s:Arc<App>){
     assert!(review["body"].as_str().unwrap().contains("Risposta non sufficientemente verificata"));
     assert!(review["body"].as_str().unwrap().contains("richiesta verificabile"));
  }
- #[test]fn v20_guardian_alerts_are_not_silently_discarded(){
+ #[test]fn a_guardian_incident_reaches_the_phone_in_plain_words(){
     let st=Store::open(std::path::Path::new(":memory:")).unwrap();
-    for (component,label) in [
-        ("queue_repair","Riparazione coda"),
-        ("efficiency","Prestazioni"),
-        ("operational_log","Registro operativo"),
-        ("calendar_adapter_health","Adattatore calendario"),
-        ("external_recovery_point","Ripristino esterno"),
-        ("proactive_shadow","Messaggi di Bea"),
-    ]{
-        let event=Event{seq:1,kind:"bark_guardian".into(),record_id:component.into(),state:"attention".into()};
-        let notice=st.bark_notice(&event,false).unwrap().expect("Guardian incident must reach owner");
-        let p=notice.payload("fixture_key");
-        assert_eq!(p["subtitle"],label);
-        assert_eq!(p["level"],"timeSensitive");
-        assert!(!p["body"].as_str().unwrap().contains('@'));
-    }
-    let unknown=Event{seq:2,kind:"bark_guardian".into(),record_id:"unregistered".into(),state:"attention".into()};
-    assert!(st.bark_notice(&unknown,false).unwrap().is_none());
+    let event=|key:&str|Event{seq:1,kind:"bark_guardian".into(),record_id:key.into(),state:"attention".into()};
+    let p=st.bark_notice(&event("whatsapp_logged_out"),false).unwrap().unwrap().payload("fixture_key");
+    assert_eq!(p["title"],"WACOPILOT · WhatsApp ha scollegato Bea");assert_eq!(p["level"],"timeSensitive");assert!(p["body"].as_str().unwrap().contains("QR"));
+    assert!(st.bark_notice(&event("runtime"),false).unwrap().is_none());
  }
  #[test]fn technical_failure_never_claims_delivery(){
     let v=auto_notice("Test","failed_no_retry","provider_timeout","video","","",false).payload("fixture_key");assert!(v["body"].as_str().unwrap().contains("Gemini non ha risposto"));assert!(!v["title"].as_str().unwrap().contains("accettata"));

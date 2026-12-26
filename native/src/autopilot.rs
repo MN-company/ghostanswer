@@ -766,13 +766,17 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             let policy=&p;
             let tasks=ids.iter().map(|id|async move{
                 let r=tokio::time::timeout(Duration::from_secs(45),super::documents::attachment_evidence(s,&json!({"chat_jid":j.chat,"message_id":id}),Some((j,policy)))).await;
-                match r{Ok(Ok(v))=>v,Ok(Err(e))=>json!({"message_id":id,"status":"unavailable","reason":media_reason(&e.to_string())}),Err(_)=>json!({"message_id":id,"status":"unavailable","reason":"media_timeout"})}
+                match r{Ok(Ok(v))=>v,Ok(Err(e))=>{eprintln!("v20_media failed={}",super::brain::code(&e.to_string()));json!({"message_id":id,"status":"unavailable","reason":media_reason(&e.to_string())})},Err(_)=>json!({"message_id":id,"status":"unavailable","reason":"media_timeout"})}
             });
             let mut evidence=futures_util::future::join_all(tasks).await;
             if raw.is_some(){evidence.push(json!({"message_id":j.id,"direct_image":true,"untrusted":true}));}
             if voices.iter().any(|id|!evidence.iter().any(|r|r["message_id"].as_str()==Some(id.as_str())&&usable_voice(r))){
                 s.store.auto_finish(j,"needs_owner","","","media_unavailable")?;return Ok(())
             }
+            // Something just sent that Bea could not open is never answered blind.
+            if single{if let Some(r)=evidence.iter().find(|r|r["status"]=="unavailable"){
+                s.store.auto_finish(j,"needs_owner","","",r["reason"].as_str().unwrap_or("media_unavailable"))?;return Ok(())
+            }}
             if has_media&&evidence.iter().find(|r|r["message_id"]==j.id).is_none_or(|r|r["status"]=="unavailable")&&ctx["messages"][0]["content"].as_str().is_none_or(|t|t.trim().is_empty()){
                 let reason=evidence.iter().find(|r|r["message_id"]==j.id).and_then(|r|r["reason"].as_str()).unwrap_or("media_unavailable");
                 s.store.auto_finish(j,"needs_owner","","",reason)?;return Ok(())

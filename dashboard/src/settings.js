@@ -1,10 +1,12 @@
 let favorites=[];
 async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[]}
 const modeDescriptions={normal:"Rispetta tutte le regole per contatto.",manual:"Sospende tutte le risposte automatiche. Le azioni manuali restano disponibili."};
-let modeDirty=false;
+let modeDirty=false,currentMode=null;
+const MODES={studio:"studio",meeting:"riunione",night:"notte",manual:"manuale",vacation:"vacanza"};
+const modeText=m=>MODES[m?.mode]?"Modalità "+MODES[m.mode]+(m.until?" fino a "+fmt(m.until):""):"";
 const ruleLabel=r=>r==="authorized"?"solo autorizzazioni esistenti":r==="selected"?"solo eccezioni selezionate":"sospese";
 async function previewMode(){const mode=$("mode-select").value;$("mode-minutes").disabled=mode==="normal";if(modeDescriptions[mode]){$("mode-preview").textContent=modeDescriptions[mode];return}try{const p=await call("global_mode_profile",{mode});if($("mode-select").value===mode)$("mode-preview").textContent="Messaggi: "+ruleLabel(p.messages)+" · chiamate: "+ruleLabel(p.calls)}catch(e){if($("mode-select").value===mode)$("mode-preview").textContent=e.message}}
-function renderMode(m){$("mode-status").textContent=m.until?m.mode+" attiva fino alle "+fmt(m.until):"Modalità normale";if(!modeDirty&&$("mode-select").value!==m.mode){$("mode-select").value=m.mode;previewMode()}}
+function renderMode(m){currentMode=m;$("mode-status").textContent=modeText(m)||"Modalità normale";renderHealth();if(!modeDirty&&$("mode-select").value!==m.mode){$("mode-select").value=m.mode;previewMode()}}
 $("mode-select").onchange=()=>{modeDirty=true;previewMode()};$("mode-minutes").oninput=()=>{modeDirty=true};
 submit("mode-form",async()=>{const r=await call("global_mode_save",{mode:$("mode-select").value,minutes:Number($("mode-minutes").value)});modeDirty=false;renderMode(r);await previewMode();notice("Modalità aggiornata.")});
 function profileChecks(root,selected){const list=[...new Map([...favorites,...selected.map(jid=>({jid,name:"Contatto •"+jid.split("@")[0].slice(-4)}))].map(x=>[x.jid,x])).values()];root.replaceChildren(...list.map(c=>{const l=node("label",null,"check"),i=node("input");i.type="checkbox";i.value=c.jid;i.checked=selected.includes(c.jid);l.append(i,node("span",c.name));return l}));}
@@ -34,7 +36,7 @@ async function showSettingsArea(area){
   if(next==="voice"||next==="links"){await refreshVoice(true);if(next==="links")await refreshPair()}
 }
 for(const name of SETTING_AREAS)$("settings-"+name+"-open").onclick=()=>manage($("settings-"+name+"-open"),()=>showSettingsArea(name));
-$("nav-settings").onclick=()=>{showPage("settings",selectedSetting)};
+for(const id of ["nav-settings","open-settings"])$(id).onclick=()=>{showPage("settings",selectedSetting)};
 $("voice-settings-shortcut").onclick=()=>{showPage("settings","voice")};
 $("voice-model-settings").onclick=()=>{showPage("settings","advanced")};
 

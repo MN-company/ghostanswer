@@ -381,6 +381,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "v18_cost_status"=>s.store.v18_cost_status(),
         "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["audio_micros"].as_i64().context("audio reserve required")?,a["expected_revision"].as_i64().context("revision required")?)},
         "brain"=>Ok(super::brain::status(&s.store)),
+        "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
+        "correction_forget"=>super::corrections::forget(&s.store,&jid(&a)?,a["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=300).context("correction required")?),
         "brain_configure"=>super::brain::configure(&s.store,&a),
         "brain_cases"=>super::brain::cases(&s.store,&jid(&a)?,a["limit"].as_u64().unwrap_or(10) as usize),
         "brain_compare"=>{ensure!(a["confirmed"]==true,"explicit historical simulation required");super::brain::compare(&s,&jid(&a)?,a["mid"].as_str().context("message required")?).await},

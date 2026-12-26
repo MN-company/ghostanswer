@@ -31,6 +31,7 @@ mod backup;
 mod external_backup;
 mod autopilot;
 mod brain;
+mod outreach;
 mod rhythm;
 mod learning;
 mod agent;
@@ -59,6 +60,7 @@ mod triage;
 mod guardian;
 mod provider_circuit;
 mod adaptive_feedback;
+mod corrections;
 mod memory_consolidation;
 mod memory_backfill;
 mod proactive;
@@ -606,7 +608,7 @@ async fn audio_out(State(s):State<Arc<App>>,Path(id):Path<String>)->ApiResult<Re
         _=>Ok(StatusCode::NO_CONTENT.into_response())
     }
 }
-// Recreate the runtime and client after a terminal pairing/transport verdict.
+// After a terminal pairing/transport verdict the process starts again from scratch.
 // A completed BotHandle is single-use; do not spawn another on the old client.
 fn main()->Result<()> {
     // Worker modes must precede all service initialization and telemetry.
@@ -624,13 +626,13 @@ fn main()->Result<()> {
     if std::env::args().nth(1).as_deref()==Some("extract-pdf-worker"){return documents::pdf_worker()}
     if std::env::args().nth(1).as_deref()==Some("extract-office-worker"){return documents::office_worker(&std::env::args().nth(2).context("document type required")?)}
     if std::env::args().nth(1).as_deref()==Some("train-bea-personal"){anyhow::bail!("local model training retired by V17 release policy")}
-    loop {
-        let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let restart=runtime.block_on(run_once())?;
-        // Drop all old tasks and resources before reopening the same state directory.
-        drop(runtime);
-        if !restart{return Ok(())}
-    }
+    guardian::watchdog();
+    let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let restart=runtime.block_on(run_once())?;
+    // A stuck blocking task must not hold back the restart.
+    runtime.shutdown_timeout(Duration::from_secs(10));
+    if restart{return Err(guardian::start_again())}
+    Ok(())
 }
 async fn operator_shutdown_signal(){
     #[cfg(unix)]
@@ -696,6 +698,16 @@ async fn run_once()->Result<bool> {
         .on_message(move|ctx|{let st=st.clone();let errs=errs.clone();async move{
             if ctx.ephemeral_expiration.unwrap_or(0)>0||ctx.message.is_view_once()||ctx.message.is_ephemeral(){return;}
             let base=ctx.message.get_base_message();
+            // An edit or a deletion changes a message already here; it is not a new, empty one.
+            // Other protocol messages carry no text and are the client's business, as in history.rs.
+            if base.protocol_message.is_set(){
+                let own=ctx.info.source.is_from_me;
+                if let Some((id,after))=corrections::revision(&ctx.message,own){
+                    let (chat,sender)=(ctx.info.source.chat.to_string(),ctx.info.source.sender.to_string());
+                    if !matches!(tokio::task::spawn_blocking(move||corrections::revised(&st,&chat,&id,own,&sender,after.as_deref(),chrono::Utc::now().timestamp_millis())).await,Ok(Ok(_))){errs.fetch_add(1,Ordering::Relaxed);}
+                }
+                return
+            }
             let (media,filename)=if base.image_message.is_set(){("image",String::new())}else if base.video_message.is_set(){("video",String::new())}else if base.audio_message.is_set(){("audio",String::new())}else if let Some(d)=base.document_message.as_option(){("document",d.file_name.clone().unwrap_or_default())}else if base.sticker_message.is_set(){("sticker",String::new())}else{("",String::new())};
             let name=ctx.info.push_name.to_string();
             let m=Message{chat:ctx.info.source.chat.to_string(),sender:ctx.info.source.sender.to_string(),id:ctx.info.id.to_string(),timestamp:ctx.info.timestamp.as_millis().to_string(),own:i32::from(ctx.info.source.is_from_me),text:ctx.message.text_content().or_else(||ctx.message.get_caption()).unwrap_or_default().to_string()};
@@ -719,29 +731,32 @@ async fn run_once()->Result<bool> {
     let _learning_queue=tokio::spawn(guardian::supervise_local(state.clone(),"learning_queue",learning::run));
     let _group_directory=tokio::spawn(guardian::supervise_local(state.clone(),"group_directory",reads::run_group_directory));
     let _backup=tokio::spawn(guardian::supervise_local(state.clone(),"backup_local",|s|async move{backup::scheduled(s.root.clone(),s.guardian.clone()).await}));
-    let _bark=tokio::spawn(bark::run(state.clone()));
+    let _bark=tokio::spawn(guardian::critical(state.clone(),"notifications",false,bark::run(state.clone())));
     let _icloud_contacts=tokio::spawn(guardian::supervise_local(state.clone(),"icloud_contacts",contacts_icloud::run));
     let monitor_state=state.clone();
-    let _monitor=tokio::spawn(async move{let mut tick=tokio::time::interval(Duration::from_secs(300));loop{tick.tick().await;let st=monitor_state.store.clone();let connected=monitor_state.connected.load(Ordering::Acquire);let errors=monitor_state.ingest_errors.load(Ordering::Relaxed);let usage=st.provider_usage().unwrap_or(Value::Null);let rss=std::fs::read_to_string("/proc/self/status").ok().and_then(|v|v.lines().find(|l|l.starts_with("VmRSS:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|v|v.parse::<u64>().ok()));println!("v13_monitor connected={connected} ingest_errors={errors} rss_kb={rss:?} provider_requests={} vectors={}",usage["reserved_provider_requests"],usage["cached_memory_vectors"]);}});
-    let _auto=tokio::spawn(auto_answer(state.clone()));
-    let _autopilot=tokio::spawn(autopilot::run(state.clone(),job_rx));
-    let _organizer=tokio::spawn(organizer::run(state.clone()));
+    let _monitor=tokio::spawn(async move{let mut tick=tokio::time::interval(Duration::from_secs(300));loop{tick.tick().await;let st=monitor_state.store.clone();let connected=monitor_state.connected.load(Ordering::Acquire);let errors=monitor_state.ingest_errors.load(Ordering::Relaxed);let usage=st.provider_usage().unwrap_or(Value::Null);let rss=std::fs::read_to_string("/proc/self/status").ok().and_then(|v|v.lines().find(|l|l.starts_with("VmRSS:")).and_then(|l|l.split_whitespace().nth(1)).and_then(|v|v.parse::<u64>().ok()));println!("v20_grants {}",outreach::grants(&st).unwrap_or(Value::Null));println!("v13_monitor connected={connected} ingest_errors={errors} rss_kb={rss:?} provider_requests={} vectors={}",usage["reserved_provider_requests"],usage["cached_memory_vectors"]);}});
+    let _auto=tokio::spawn(guardian::critical(state.clone(),"calls",false,auto_answer(state.clone())));
+    let _autopilot=tokio::spawn(guardian::critical(state.clone(),"autopilot",autopilot::enabled()||learning::enabled(),autopilot::run(state.clone(),job_rx)));
+    let _organizer=tokio::spawn(guardian::critical(state.clone(),"reminders",true,organizer::run(state.clone())));
     let _proactive=tokio::spawn(guardian::supervise_local(state.clone(),"proactive_shadow",proactive::run));
+    let _trial=tokio::spawn(brain::trial(state.clone()));
     let _memory_index=tokio::spawn(guardian::supervise_local(state.clone(),"semantic_index",semantic::index_worker));
     let _identity_index=tokio::spawn(people::identity_worker(state.clone()));
     let _style_training=tokio::spawn(guardian::supervise_local(state.clone(),"style_training",style_training::run));
     let _calendar_availability=tokio::spawn(guardian::supervise_local(state.clone(),"calendar_availability",calendar::availability_worker));
-    let _selfchat=tokio::spawn(organizer::run_self(state.clone(),self_rx));
+    let _selfchat=tokio::spawn(guardian::critical(state.clone(),"owner_chat",true,organizer::run_self(state.clone(),self_rx)));
     struct AbortWorkers(Vec<tokio::task::AbortHandle>);impl Drop for AbortWorkers{fn drop(&mut self){for h in &self.0{h.abort();}}}
-    let _workers=AbortWorkers(vec![_history.abort_handle(),_guardian_monitor.abort_handle(),_proactive.abort_handle(),_adaptive_feedback.abort_handle(),_memory_consolidation.abort_handle(),_memory_backfill.abort_handle(),_learning_queue.abort_handle(),_group_directory.abort_handle(),_backup.abort_handle(),_monitor.abort_handle(),_auto.abort_handle(),_autopilot.abort_handle(),_organizer.abort_handle(),_memory_index.abort_handle(),_identity_index.abort_handle(),_style_training.abort_handle(),_calendar_availability.abort_handle(),_bark.abort_handle(),_icloud_contacts.abort_handle(),_selfchat.abort_handle()]);
+    let _workers=AbortWorkers(vec![_history.abort_handle(),_guardian_monitor.abort_handle(),_proactive.abort_handle(),_trial.abort_handle(),_adaptive_feedback.abort_handle(),_memory_consolidation.abort_handle(),_memory_backfill.abort_handle(),_learning_queue.abort_handle(),_group_directory.abort_handle(),_backup.abort_handle(),_monitor.abort_handle(),_auto.abort_handle(),_autopilot.abort_handle(),_organizer.abort_handle(),_memory_index.abort_handle(),_identity_index.abort_handle(),_style_training.abort_handle(),_calendar_availability.abort_handle(),_bark.abort_handle(),_icloud_contacts.abort_handle(),_selfchat.abort_handle()]);
     let app=Router::new().route("/mcp",post(mcp::handle)).route("/mcp/",post(mcp::handle)).route("/mcp/compact",post(mcp::handle)).route("/mcp/compact/",post(mcp::handle)).route("/mcp/adaptive",post(mcp::handle)).route("/mcp/adaptive/",post(mcp::handle)).route("/mcp/full",post(mcp::handle)).route("/mcp/full/",post(mcp::handle)).route("/v12/pair.svg",get(operator::qr_svg)).route("/v12/health",get(health)).route("/v12/pair",get(pairing)).route("/v12/messages",get(recent)).route("/v12/send",post(send)).route("/v12/offers",get(pending_offers)).route("/v12/calls",post(dial)).route("/v12/calls/{id}/accept",post(answer)).route("/v12/calls/{id}/end",post(end)).route("/v12/calls/{id}/audio",post(audio_in).get(audio_out)).layer(axum::extract::DefaultBodyLimit::max(7_000_000)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state.clone()).merge(operator::public_routes()).merge(dashboard::routes(state.clone())).merge(calendar::routes(state.clone())).merge(Router::new().route("/readyz",get(|State(s):State<Arc<App>>|async move{if s.connected.load(Ordering::Acquire){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}})).with_state(state.clone()));
     let mut handle=bot.spawn();
     println!("v13: HTTP serving on {bind}:{port}");
     let server=axum::serve(listener,app).into_future();
     tokio::pin!(server);
     // A terminal WhatsApp verdict must never remove the operator UI or be polled twice.
+    let mut repair=false;
     let bot_finished=tokio::select!{
         _=&mut handle=>true,
+        _=state.guardian.restart_requested()=>{repair=true;false},
         r=&mut server=>{r.context("HTTP server stopped")?;false},
         _=operator_shutdown_signal()=>false
     };
@@ -760,9 +775,10 @@ async fn run_once()->Result<bool> {
         if restart{println!("v13: restarting native runtime with persistent session");}
         return Ok(restart);
     }else{
-        let _=handle.shutdown().await;
+        if repair{state.client_running.store(false,Ordering::Release);println!("guardian: starting again with the same session");}
+        let _=tokio::time::timeout(Duration::from_secs(if repair{15}else{60}),handle.shutdown()).await;
     }
-    Ok(false)
+    Ok(repair)
 }
 
 #[cfg(test)]mod tests{use super::*;#[test]fn ids(){assert!(!valid_id("short"));assert!(valid_id("fixture-request-0001"));assert!(!valid_id("fixture/request/0001"));}}

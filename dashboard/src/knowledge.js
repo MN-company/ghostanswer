@@ -1,8 +1,7 @@
 async function openTranscript(id){showPage("voice");await refreshVoice(false);selectLive(id)}
 $("nav-search").onclick=()=>{showPage("search");$("universal-query").focus()};
-$("open-memory").onclick=()=>manage($("open-memory"),async()=>{memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
-$("memory-back").onclick=()=>{showPage("people")};
-document.addEventListener("keydown",e=>{if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
+$("open-memory").onclick=()=>manage($("open-memory"),async()=>{leavePerson();memoryGroup=null;memoryPage=0;showPage("memory");await loadMemory()});
+document.addEventListener("keydown",e=>{if(authenticated&&e.key==="Escape"&&!$("panel").hidden){closePanel();return}if(authenticated&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();showPage("search");$("universal-query").focus()}});
 submit("universal-form",async()=>{
  const q=$("universal-query").value.trim();const d=await call("universal_search",{query:q});
  const root=$("universal-results");root.replaceChildren();

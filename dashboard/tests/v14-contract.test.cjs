@@ -8,8 +8,8 @@ const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);
 assert.equal(new Set(ids).size,ids.length);
 for(const [,id] of js.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(id),"missing HTML element: "+id);
 for(const id of ["nav-today","nav-people","nav-settings","settings-page","nav-search","home-call","level-options","today-waiting","mode-form","today-work","today-decisions","mode-profile-form","policy-timezone","policy-days"])assert(ids.includes(id),"release UI contract missing: "+id);
-assert.equal([...html.matchAll(/class="app-tab/g)].length,3,"three areas");
-assert(js.includes('const PAGES={today:"today",voice:"today",search:"today",people:"people",memory:"people",settings:"settings"}'));
+assert.equal([...html.matchAll(/class="app-tab/g)].length,3,"three areas on the phone");
+assert(js.includes('const VIEWS=["today","people"]')&&js.includes('const PANELS={voice:'),"one board, everything else in the panel");
 for(const id of ["work-form","work-title","work-remind","organizer-form","organizer-reminders","policy-organize"])assert(ids.includes(id),"organizer UI missing: "+id);
 assert(js.includes('call("organizer_work_save"')&&js.includes('call("organizer_configure"'));
 assert(js.includes('call("memory_scope",{kind:r.kind,record_id:r.record_id,expected_data:info,confirmed:true,scope}')&&js.includes('type==="follow_up"'));
@@ -24,7 +24,7 @@ assert.deepEqual(patch(prior,{...prior}),{});
 assert.deepEqual(patch({mode:"on_request",media_default:true},{mode:"on_request",media_enabled:true,active_window:null}),{});
 assert.deepEqual(patch({mode:"on_request",media_default:true},{mode:"automatic",media_enabled:false,active_window:null}),{mode:"automatic",media_enabled:false});
 assert(js.includes("provider_output_limit")&&js.includes("media_download_failed"));
-assert(js.includes("health?.technical_failures")&&js.includes("delivery_verified"));
+assert(js.includes("h.technical_failures")&&js.includes("delivery_verified"));
 assert.deepEqual(patch(prior,{...prior,scope:"modified"}),{scope:"modified"});
 assert.deepEqual(patch(prior,{...prior,paused:false}),{paused:false});
 assert.deepEqual(patch(prior,{...prior,active_window:null}),{active_window:null});
@@ -36,14 +36,16 @@ assert(catalog.find(t=>t.name==="update_conversation_settings").inputSchema.prop
 const vercel=path.join(root,"vercel.json"),config=fs.existsSync(vercel)&&JSON.parse(fs.readFileSync(vercel,"utf8"));
 assert(!config||config.rewrites.some(r=>r.source==="/api/events"));
 assert(js.includes("EventSource")&&js.includes("if(!eventHealthy)refreshIncoming"));
-const ga=js.indexOf("function guardianSummary("),gb=js.indexOf("function adaptiveSummary(",ga);
+// The server owns the Guardian's words; missing evidence is never shown as health.
+const ga=js.indexOf("function guardianView("),gb=js.indexOf("function adaptiveSummary(",ga);
 assert(ga>=0&&gb>ga);
-const gs=new Function(js.slice(ga,gb)+"\nreturn guardianSummary;")();
-assert.equal(gs(undefined),"Stato non disponibile");
-assert(gs({state:"checking"}).includes("iniziale"));
-assert(gs({state:"needs_attention",mode:"bounded_local_recovery",workers:{backup_local:{state:"running",consecutive_failures:1}}}).includes("Backup locale da controllare"));
-assert(gs({state:"no_observed_fault",mode:"observe_only"}).includes("controlli coperti"));
-assert(js.includes('row("Guardian",guardianSummary(d.guardian))'));
+const gv=new Function(js.slice(ga,gb)+"\nreturn guardianView;")();
+assert.equal(gv(undefined).ok,null);assert.equal(gv({state:"no_observed_fault"}).ok,null);
+assert.equal(gv({summary:{level:"ok",title:"Tutto funziona",problems:[]}}).ok,true);
+for(const level of ["checking","repairing"])assert.equal(gv({summary:{level,title:"x"}}).ok,null);
+assert.equal(gv({summary:{level:"degraded",title:"x"}}).urgent,null);
+const scollegata=gv({summary:{level:"needs_owner",title:"WhatsApp ha scollegato Bea",problems:[{title:"a"},{title:"b",text:"Scansiona il QR",owner_must_act:true}]}});
+assert.equal(scollegata.ok,false);assert.equal(scollegata.urgent.text,"Scansiona il QR");
 // Every place that shows a reason uses the one dictionary, never the raw code.
 const reasonOf=new Function(js.match(/function decisionReason[^\n]+/)[0]+";return decisionReason")();
 for(const code of ["outgoing_message","deadline","worker_restart","bridge_ack_reconciled","dispatch_not_verified","owner_active"])assert.notEqual(reasonOf(code),code);
@@ -59,11 +61,3 @@ assert(js.includes('call("decision_feedback_save"')&&js.includes("event_updated_
 
 assert(js.includes("expected_updated_ms:r.updated_ms")&&js.includes("expected_data:info"),"Memory review must bind the displayed revision");
 assert(js.includes("Possibile duplicato nella stessa chat")&&js.includes("Nessuna unione automatica"),"Duplicate review must not imply automatic merging");
-
-// Guardian cannot present missing evidence as health or a failed probe as recovery.
-assert(gs({state:"no_observed_fault",mode:"bounded_local_recovery",runtime:{functional_sample_complete:false}}).includes("Verifica funzionale incompleta"));
-const recovered=gs({state:"no_observed_fault",mode:"bounded_local_recovery",runtime:{functional_sample_complete:true,provider_probe:{enabled:true,verified:true}}});
-assert(recovered.includes("Recupero autonomo attivo")&&recovered.includes("Ripristino provider verificato"));
-const incident=gs({state:"needs_attention",mode:"bounded_local_recovery",runtime:{faults:["autopilot_queue_expired"],queue:{chats_near_deadline:2},provider_probe:{enabled:true,attempted:true,verified:false}}});
-assert(incident.includes("Messaggi scaduti")&&incident.includes("2 chat a rischio")&&incident.includes("Tentativo provider non verificato"));
-assert(!incident.includes("Ripristino provider verificato"));

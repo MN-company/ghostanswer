@@ -26,16 +26,27 @@ function resetVoice(){
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
 }
-// Three areas; calls, search and memory are rooms inside them.
-const PAGES={today:"today",voice:"today",search:"today",people:"people",memory:"people",settings:"settings"};
+// The board (people, now, pending) never goes away: everything else opens in the panel beside it.
+const PANELS={voice:"Chiamate",search:"Cerca",person:"Persona",memory:"Cosa sa Bea",settings:"Impostazioni"};
+const VIEWS=["today","people"];
+let view="today",panelOpener=null;
 function showPage(name,settingsArea=null){
-  const next=PAGES[name]?name:"today";
-  for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
-  for(const n of new Set(Object.values(PAGES))){const active=PAGES[next]===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
-  if(next==="people"&&!selected)$("chat-workspace").classList.remove("chat-open");
+  const next=PANELS[name]||VIEWS.includes(name)?name:"today";
+  if(VIEWS.includes(next)&&next!==view){view=next;$("today-page").scrollTop=0}
+  for(const n of Object.keys(PANELS))$(n+"-page").hidden=n!==next;
+  if($("panel").hidden&&PANELS[next])panelOpener=document.activeElement;
+  $("panel").hidden=!PANELS[next];$("panel-title").textContent=next==="person"&&selected?.name||PANELS[next]||"";$("panel-body").scrollTop=0;
+  $("app").classList.toggle("panel-open",!!PANELS[next]);$("app").classList.toggle("view-people",view==="people");
+  for(const n of [...VIEWS,"settings"]){const active=(next==="settings"?next:view)===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
+  if(!["person","memory","voice"].includes(next)&&selected)leavePerson();
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
-  window.scrollTo?.(0,0);
 }
+function closePanel(){
+  // Memory and calls opened from a person go back to that person.
+  if($("person-page").hidden&&selected&&($("memory-page").hidden===false||$("voice-page").hidden===false)){showPage("person");return}
+  showPage(view);panelOpener?.focus?.();panelOpener=null;
+}
+$("panel-close").onclick=closePanel;
 function voiceSettingsVisible(){return !$("settings-page").hidden&&!$("setting-voice").hidden}
 function connectionSettingsVisible(){return !$("settings-page").hidden&&!$("setting-links").hidden}
 function voiceContextVisible(){return !$("voice-page").hidden||voiceSettingsVisible()||connectionSettingsVisible()}

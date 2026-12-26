@@ -4,7 +4,7 @@
 
 - **Osserva:** Bea reads and learns, and never writes.
 - **Propone:** Bea prepares a reply and waits for you.
-- **Risponde:** Bea replies by itself.
+- **Risponde:** Bea replies by itself. It may also write first when there is a reason, for example after a long silence, and never twice without an answer.
 
 You choose the level in the dashboard, chat by chat. If you write in a chat yourself, Bea leaves it to you. **Metti in pausa** stops everything at once.
 
@@ -17,6 +17,10 @@ You choose the level in the dashboard, chat by chat. If you write in a chat your
 5. Right before sending, code repeats the checks of step 1.
 
 If someone sincerely asks whether they are talking to a bot, Bea does not deny it: it stops and leaves the chat to you.
+
+## Learning from your corrections
+
+When you rewrite, edit or delete a message Bea sent, change a draft, or answer where Bea stayed silent, Bea looks at what it got wrong and keeps a short lesson for that chat. Lessons about the way of writing, without names or facts, can apply everywhere. The dashboard shows them and lets you refuse each one.
 
 ## Memory
 
