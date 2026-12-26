@@ -8,8 +8,7 @@ use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 static RUNNING:AtomicBool=AtomicBool::new(false);
 struct Worker;impl Drop for Worker{fn drop(&mut self){RUNNING.store(false,Ordering::Release);}}
 fn now()->i64{chrono::Utc::now().timestamp_millis()}
-pub fn self_enabled()->bool{crate::config::on("V13_ENABLE_SELF_CHAT")}
-pub fn status(st:&Store)->Value{json!({"worker_running":RUNNING.load(Ordering::Acquire),"self_chat_enabled":self_enabled(),"settings":settings(st),"third_party_sends":false})}
+pub fn status(st:&Store)->Value{json!({"worker_running":RUNNING.load(Ordering::Acquire),"self_chat_enabled":true,"settings":settings(st),"third_party_sends":false})}
 /// Saved choices over the defaults: Bea speaks first, quiet at night, brief at eight.
 pub fn settings(st:&Store)->Value{
  let mut v=json!({"reminders_enabled":true,"proactive":true,"digest_hour":8,"quiet_from":23,"quiet_to":7,"timezone":"Europe/Rome"});
@@ -230,7 +229,7 @@ fn failure(reason:&str)->&'static str{match reason{
 }}
 pub async fn run_self(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<SelfJob>){
  while let Some(j)=rx.recv().await{
-  if !self_enabled()||!owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-600_000||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
+  if !owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-600_000||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
   // Only process a real, already materialized owner message in the exact self chat.
   let mut found=false;for _ in 0..20{if let Ok(v)=s.store.context(&j.id,Some(&j.chat),0,0){let m=&v["message"];let media_ok=if j.media_kind.is_empty(){m["media_type"]==""&&j.media_marker.is_none()}else{let actual=m["media_type"].as_str().unwrap_or("");let kind_ok=actual==j.media_kind||(j.media_kind=="audio"&&matches!(actual,"voice"|"ptt"));kind_ok&&j.media_marker.as_ref().is_some_and(|marker|s.store.descriptor(&j.chat,&j.id).is_ok_and(|d|d.self_marker()==*marker))};if m["is_from_me"]==true&&m["content"]==j.text&&media_ok{found=true;break}}tokio::time::sleep(std::time::Duration::from_millis(100)).await;}
   if !found||!s.store.claim_self(&j).unwrap_or(false){continue}

@@ -136,8 +136,8 @@ fn retain_best(ranked:&mut Vec<(f32,Value)>,score:f32,row:Value,capacity:usize){
 /// embedding work is performed in the response path.
 pub(crate) async fn rank_cached_subset(s:&App,q:&str,rows:Vec<Value>,limit:usize,prefer_local:bool)->Vec<Value>{
         let lexical=lexical_rank(q,rows.clone(),limit.saturating_mul(3).min(120));
-    if !crate::config::ai("V12_ENABLE_SEMANTIC"){return fuse(&lexical,vec![],limit)}
-    if prefer_local&&crate::config::on("V17_SELECTIVE_LEXICAL")&&crate::gemini_decisions::enabled()&&lexical.len()>=limit&&lexical[0]["lexical_score"].as_f64().unwrap_or(0.0)>=2.0{return fuse(&lexical,vec![],limit)}
+    if !crate::config::ai(){return fuse(&lexical,vec![],limit)}
+    if prefer_local&&crate::gemini_decisions::enabled()&&lexical.len()>=limit&&lexical[0]["lexical_score"].as_f64().unwrap_or(0.0)>=2.0{return fuse(&lexical,vec![],limit)}
     // A cold index must not spend an embedding request. Check for a usable
     // vector without retaining the entire index in process memory.
     let st=s.store.clone();
@@ -164,7 +164,7 @@ pub(crate) async fn rank_cached_subset(s:&App,q:&str,rows:Vec<Value>,limit:usize
 }
 pub async fn retrieve(s:&App,q:&str,chat:Option<&str>,limit:usize,lexical:Vec<Value>)->(Vec<Value>,Value){
     let fallback=|| (current_results(&s.store,fuse(&lexical,Vec::new(),limit),chat),json!({"mode":"lexical","lexical_ranker":"bm25","semantic_verified":false}));
-    if !crate::config::ai("V12_ENABLE_SEMANTIC"){return fallback()}
+    if !crate::config::ai(){return fallback()}
     let result=tokio::time::timeout(Duration::from_secs(22),async{
         let candidates=s.store.owner_memory_candidates(chat)?;
         if candidates.is_empty(){return Ok::<_,anyhow::Error>((Vec::new(),0usize,None))}
@@ -217,7 +217,7 @@ fn row(id:&str,text:&str,chat:&str)->Value{json!({"kind":"memory","record_id":id
 /// The existing semantic opt-in and provider budget remain authoritative.
 async fn index_cycle(s:&App)->Result<crate::guardian::Outcome>{
     use crate::guardian::Outcome;
-    if !s.guardian.maintenance_allowed()||!crate::config::ai("V12_ENABLE_SEMANTIC")||s.store.pause()?{return Ok(Outcome::Skipped)}
+    if !s.guardian.maintenance_allowed()||!crate::config::ai()||s.store.pause()?{return Ok(Outcome::Skipped)}
     // One sticker that cannot be read must not stop the memories.
     let mut made=crate::stickers::refresh(s,1).await.unwrap_or(0);
     let rows=s.store.owner_memory_candidates(None)?;

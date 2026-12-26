@@ -97,7 +97,7 @@ pub async fn consider(s: &App, chat: &str, p: &Value) -> Result<(Value, Value, V
 fn permitted(s: &App, chat: &str, p: &Value) -> Result<()> {
     let now = chrono::Utc::now().timestamp_millis();
     ensure!(crate::autopilot::enabled() && crate::allow_write(s).is_ok() && !s.store.pause()?, "writes paused");
-    ensure!(s.store.policy(chat)? == *p && grants_first_message(chat, p) && crate::global_mode::permits_chat(&s.store, "messages", chat)
+    ensure!(s.store.policy(chat)? == *p && grants_first_message(chat, p)
         && crate::policy_window::allows(&p["active_window"], now), "policy changed");
     ensure!(s.store.owner_hold(chat)? <= now, "owner active");
     Ok(())

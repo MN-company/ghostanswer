@@ -386,7 +386,6 @@ pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
                 return crate::autopilot::simulate(&s,test).await;
             }
             if k=="sticker"{return crate::stickers::save(&s,&a).await}
-            if k=="focus"&&a["data"].get("mode_settings").is_some(){ensure!(a["record_id"].is_null()&&a["data"].as_object().is_some_and(|o|o.len()==1),"separate mode configuration required");let cfg=&a["data"]["mode_settings"];ensure!(cfg["confirmed_by_user"]==true,"explicit owner confirmation required");return match cfg["operation"].as_str(){Some("profile")=>crate::global_mode::save_profile(st,cfg),Some("activate")=>crate::global_mode::save(st,cfg),_=>bail!("invalid mode operation")};}
             if k=="notification"&&a["data"].get("integration_settings").is_some(){
                 ensure!(a["data"].as_object().is_some_and(|o|o.len()==1)&&a["record_id"].is_null(),"separate integration configuration required");let cfg=&a["data"]["integration_settings"];ensure!(cfg["confirmed_by_user"]==true,"explicit owner consent required");
                 let op=cfg["operation"].as_str().context("operation required")?;

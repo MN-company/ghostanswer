@@ -1,7 +1,7 @@
-//! The owner's mail, read only and only for the owner: what is unread, and what
-//! Bea looks up when the owner asks. Mail is read when needed and never copied to
-//! the archive. Only `companion` and the owner's dashboard call this module, so
-//! nothing here can reach a reply to a contact.
+//! The owner's mail, read only: what is unread, and what Bea looks up for the owner
+//! or for the people the owner chose. Mail is read when needed and never copied to
+//! the archive. Callers ask `plugins` first: without a choice of the owner, nothing
+//! here reaches a contact.
 use crate::calendar::Calendar;
 use anyhow::{Result, ensure};
 use base64::Engine as _;

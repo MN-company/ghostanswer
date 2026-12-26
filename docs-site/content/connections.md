@@ -1,12 +1,18 @@
 # Connections
 
-Everything is in the dashboard, under **Impostazioni, Connessioni**. Keys are checked before they are saved, stored encrypted, and never shown again.
+Everything is in the dashboard, in the **Plugin** page. Keys are checked before they are saved, stored encrypted, and never shown again.
 
 - **OpenRouter:** replies, photos, voice notes, search and memory.
 - **Gemini:** calls, and some checks on automatic replies.
 - **iCloud calendar:** your Apple ID and an app-specific password. Bea sees when you are free.
 - **Google calendar and Gmail:** see below.
 - **Bark:** notifications on iPhone.
+- **Resend:** an email with a link when you forget the password.
+- **Claude:** optional. The guardian can call a Claude Code routine of yours when its own repairs are not enough; it sends codes, durations and counts, never names or messages.
+
+## What each plugin may do
+
+For the calendar and Gmail you choose where Bea may use them: with you, in chats, on calls, and with whom. At first the calendar tells people only whether you are free, and mail is for you alone. Bea adds an event only if you allow it, and then only after your approval.
 
 ## Google calendar and Gmail
 
@@ -15,4 +21,4 @@ Everything is in the dashboard, under **Impostazioni, Connessioni**. Keys are ch
 3. Set the consent screen to "In production". In "Testing" Google ends the access after 7 days.
 4. Put the client ID and secret in the dashboard and choose **Collega Google**.
 
-Bea reads free and busy times and unread mail. It never sends mail and never uses mail in replies to other people.
+Gmail is read only: Bea cannot send, delete or mark as read.

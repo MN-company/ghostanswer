@@ -7,8 +7,9 @@ use diesel::sql_types::{Text,BigInt};
 use serde_json::{Value,json};
 use std::collections::HashSet;
 const DEBOUNCE_MS:i64=15_000;
-fn adaptive_enabled()->bool{crate::config::on("V17_ADAPTIVE_DEBOUNCE")}
-fn quiet_delay(text:&str,count:i64,media:&str)->i64{if !media.is_empty()||count!=1||crate::memory_backfill::credential_hint(text){return DEBOUNCE_MS}let t=text.trim();if t.ends_with('?')&&t.split_whitespace().count()>=5{5000}else{DEBOUNCE_MS}}
+// One complete question needs no wait for a second message.
+const QUESTION_MS:i64=5_000;
+fn quiet_delay(text:&str,count:i64,media:&str)->i64{if !media.is_empty()||count!=1||crate::memory_backfill::credential_hint(text){return DEBOUNCE_MS}let t=text.trim();if t.ends_with('?')&&t.split_whitespace().count()>=5{QUESTION_MS}else{DEBOUNCE_MS}}
 // Longer than the longest wait the owner would normally take (rhythm.rs).
 pub const FRESH_MS:i64=90*60_000;
 // Rolling, per-chat handover. Never mutate the owner's permanent automation policy.
@@ -136,7 +137,7 @@ impl Store{
             if !expired{
                 if !ready||limit==0{return Ok(vec![])}
                 #[derive(QueryableByName)]struct Candidate{#[diesel(sql_type=Text)]chat:String}
-                let rows=sql_query("SELECT j.chat FROM live_jobs j WHERE j.state='queued' GROUP BY j.chat HAVING MAX(j.queued_ms)<=? AND MIN(j.queued_ms+j.delay_ms)<=? AND NOT EXISTS(SELECT 1 FROM live_jobs k WHERE k.chat=j.chat AND k.state='claimed')").bind::<BigInt,_>(t-if adaptive_enabled(){5000}else{DEBOUNCE_MS}).bind::<BigInt,_>(t).load::<Candidate>(&mut *r)?;
+                let rows=sql_query("SELECT j.chat FROM live_jobs j WHERE j.state='queued' GROUP BY j.chat HAVING MAX(j.queued_ms)<=? AND MIN(j.queued_ms+j.delay_ms)<=? AND NOT EXISTS(SELECT 1 FROM live_jobs k WHERE k.chat=j.chat AND k.state='claimed')").bind::<BigInt,_>(t-QUESTION_MS).bind::<BigInt,_>(t).load::<Candidate>(&mut *r)?;
                 let mut possible=false;
                 for row in rows{if !active.contains(&row.chat)&&owner_hold_until(&mut *r,&row.chat,t)?<=t{possible=true;break}}
                 if !possible{return Ok(vec![])}
@@ -150,20 +151,18 @@ impl Store{
             let (expired,superseded,handled)=cleanup_queued(c,t)?;
             if !ready||limit==0{return Ok((vec![],expired>0||superseded>0||handled>0))}
             // Latest per chat after quiet window. Never discard work from a different chat.
-            let rows=sql_query("SELECT j.chat,j.id,j.timestamp_ms,j.queued_ms FROM live_jobs j WHERE j.state='queued' AND NOT EXISTS(SELECT 1 FROM live_jobs claimed WHERE claimed.chat=j.chat AND claimed.state='claimed') AND NOT EXISTS(SELECT 1 FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued' AND (k.timestamp_ms>j.timestamp_ms OR (k.timestamp_ms=j.timestamp_ms AND (COALESCE((SELECT rowid FROM messages WHERE chat=k.chat AND id=k.id),0)>COALESCE((SELECT rowid FROM messages WHERE chat=j.chat AND id=j.id),0) OR (COALESCE((SELECT rowid FROM messages WHERE chat=k.chat AND id=k.id),0)=COALESCE((SELECT rowid FROM messages WHERE chat=j.chat AND id=j.id),0) AND (k.queued_ms>j.queued_ms OR (k.queued_ms=j.queued_ms AND k.id>j.id))))))) AND (SELECT MAX(k.queued_ms) FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued')<=? AND (SELECT MIN(k.queued_ms+k.delay_ms) FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued')<=? ORDER BY j.timestamp_ms,j.queued_ms,j.chat LIMIT 2048").bind::<BigInt,_>(t-if adaptive_enabled(){5000}else{DEBOUNCE_MS}).bind::<BigInt,_>(t).load::<Entry>(c)?;
+            let rows=sql_query("SELECT j.chat,j.id,j.timestamp_ms,j.queued_ms FROM live_jobs j WHERE j.state='queued' AND NOT EXISTS(SELECT 1 FROM live_jobs claimed WHERE claimed.chat=j.chat AND claimed.state='claimed') AND NOT EXISTS(SELECT 1 FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued' AND (k.timestamp_ms>j.timestamp_ms OR (k.timestamp_ms=j.timestamp_ms AND (COALESCE((SELECT rowid FROM messages WHERE chat=k.chat AND id=k.id),0)>COALESCE((SELECT rowid FROM messages WHERE chat=j.chat AND id=j.id),0) OR (COALESCE((SELECT rowid FROM messages WHERE chat=k.chat AND id=k.id),0)=COALESCE((SELECT rowid FROM messages WHERE chat=j.chat AND id=j.id),0) AND (k.queued_ms>j.queued_ms OR (k.queued_ms=j.queued_ms AND k.id>j.id))))))) AND (SELECT MAX(k.queued_ms) FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued')<=? AND (SELECT MIN(k.queued_ms+k.delay_ms) FROM live_jobs k WHERE k.chat=j.chat AND k.state='queued')<=? ORDER BY j.timestamp_ms,j.queued_ms,j.chat LIMIT 2048").bind::<BigInt,_>(t-QUESTION_MS).bind::<BigInt,_>(t).load::<Entry>(c)?;
             let mut out=Vec::new();let mut changed=expired>0||superseded>0||handled>0;
             for row in rows.into_iter().filter(|r|!active.contains(&r.chat)){
                 if out.len()>=limit{break}
                 // Keep the latest incoming input queued during the owner's activity;
                 // regular freshness and latest-target checks still apply on resume.
                 if owner_hold_until(c,&row.chat,t)?>t{continue}
-                if adaptive_enabled(){
-                    #[derive(QueryableByName)]struct Input{#[diesel(sql_type=Text)]content:String,#[diesel(sql_type=Text)]media:String,#[diesel(sql_type=BigInt)]n:i64}
-                    let input=sql_query("SELECT COALESCE(m.text,'') AS content,COALESCE(x.media_type,'') AS media,(SELECT COUNT(*) FROM live_jobs k WHERE k.chat=? AND k.state='queued') AS n FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND m.id=?").bind::<Text,_>(&row.chat).bind::<Text,_>(&row.chat).bind::<Text,_>(&row.id).load::<Input>(c)?.pop();
-                    let delay=if crate::autopilot::private_chat(&row.chat){input.map(|v|quiet_delay(&v.content,v.n,&v.media)).unwrap_or(DEBOUNCE_MS)}else{DEBOUNCE_MS};
-                    let last=sql_query("SELECT COALESCE(MAX(queued_ms),0) AS n FROM live_jobs WHERE chat=? AND state='queued'").bind::<Text,_>(&row.chat).get_result::<Count>(c)?.n;
-                    if last>t-delay{continue}
-                }
+                #[derive(QueryableByName)]struct Input{#[diesel(sql_type=Text)]content:String,#[diesel(sql_type=Text)]media:String,#[diesel(sql_type=BigInt)]n:i64}
+                let input=sql_query("SELECT COALESCE(m.text,'') AS content,COALESCE(x.media_type,'') AS media,(SELECT COUNT(*) FROM live_jobs k WHERE k.chat=? AND k.state='queued') AS n FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND m.id=?").bind::<Text,_>(&row.chat).bind::<Text,_>(&row.chat).bind::<Text,_>(&row.id).load::<Input>(c)?.pop();
+                let delay=if crate::autopilot::private_chat(&row.chat){input.map(|v|quiet_delay(&v.content,v.n,&v.media)).unwrap_or(DEBOUNCE_MS)}else{DEBOUNCE_MS};
+                let last=sql_query("SELECT COALESCE(MAX(queued_ms),0) AS n FROM live_jobs WHERE chat=? AND state='queued'").bind::<Text,_>(&row.chat).get_result::<Count>(c)?.n;
+                if last>t-delay{continue}
                 // Record coalesced inputs, never claim they were answered.
                 let coalesced=sql_query("INSERT OR IGNORE INTO auto_reply_events(chat,message_id,state,reply,remote,reason,created_ms,updated_ms) SELECT chat,id,'superseded','','','coalesced_newer_input',queued_ms,? FROM live_jobs WHERE chat=? AND state='queued' AND id!=?").bind::<BigInt,_>(t).bind::<Text,_>(&row.chat).bind::<Text,_>(&row.id).execute(c)?;
                 changed|=coalesced>0;
@@ -203,7 +202,7 @@ impl Store{
         let latest_min=sql_query("SELECT COALESCE(MIN(latest),0) AS n FROM (SELECT MAX(timestamp_ms) AS latest FROM live_jobs WHERE state='queued' GROUP BY chat)").get_result::<Count>(&mut *c)?.n;
         let risk=sql_query("SELECT COUNT(*) AS n FROM (SELECT MAX(timestamp_ms) AS latest FROM live_jobs WHERE state='queued' GROUP BY chat) WHERE latest<=?").bind::<BigInt,_>(t-FRESH_MS*4/5).get_result::<Count>(&mut *c)?.n;
         let oldest=if latest_min>0{Some(t.saturating_sub(latest_min).max(0))}else{None};
-        Ok(json!({"pending":n,"claimed":active,"expired_total":expired,"expired_last_hour":expired_hour,"expired_last_24h":expired_day,"successful_terminal_total":success,"latest_input_oldest_age_ms":oldest,"chats_near_deadline":risk,"deadline_warning_ms":FRESH_MS*4/5,"debounce_ms":DEBOUNCE_MS,"adaptive_debounce":adaptive_enabled(),"adaptive_question_ms":5000,"freshness_ms":FRESH_MS,"owner_quiet_ms":OWNER_QUIET_MS,"owner_read_quiet_ms":OWNER_READ_QUIET_MS,"persistent":true}))
+        Ok(json!({"pending":n,"claimed":active,"expired_total":expired,"expired_last_hour":expired_hour,"expired_last_24h":expired_day,"successful_terminal_total":success,"latest_input_oldest_age_ms":oldest,"chats_near_deadline":risk,"deadline_warning_ms":FRESH_MS*4/5,"debounce_ms":DEBOUNCE_MS,"adaptive_debounce":true,"adaptive_question_ms":QUESTION_MS,"freshness_ms":FRESH_MS,"owner_quiet_ms":OWNER_QUIET_MS,"owner_read_quiet_ms":OWNER_READ_QUIET_MS,"persistent":true}))
     }
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn queue_is_durable_and_coalesces_without_dispatch(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let t=now()-1000;let a=Job{chat:"111@lid".into(),id:"a".into(),timestamp_ms:t};let b=Job{chat:a.chat.clone(),id:"b".into(),timestamp_ms:t+1};assert!(st.enqueue_live(&a).unwrap());assert!(!st.enqueue_live(&a).unwrap());assert!(st.enqueue_live(&b).unwrap());assert!(st.queue_claim(&HashSet::new(),1,false).unwrap().is_empty());{let mut c=st.0.lock().unwrap();sql_query("UPDATE live_jobs SET queued_ms=queued_ms-16000").execute(&mut *c).unwrap();}let r=st.queue_claim(&HashSet::new(),1,true).unwrap();assert_eq!(r.len(),1);assert_eq!(r[0].id,"b");assert_eq!(st.reply_events(&a.chat,10).unwrap()["events"][0]["state"],"superseded");st.queue_finish(&b).unwrap();assert_eq!(st.queue_status().unwrap()["pending"],0);}}

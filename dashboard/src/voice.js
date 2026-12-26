@@ -22,37 +22,38 @@ function resetVoice(){
   routing=null;routeChosen=null;incomingSignature="";$("voice-incoming").hidden=true;$("voice-incoming-list").replaceChildren();$("voice-route-list").replaceChildren();$("voice-route-results").replaceChildren();$("voice-route-rule").hidden=true;
   clearQr();voiceSettings=null;voicePending=null;voiceChosen=null;voiceBusy=false;liveSelected=null;liveDismissed=null;liveSignature="";liveHistorySignature="";$("voice-live-panel").hidden=true;$("voice-live-transcript").replaceChildren();$("voice-live-summary").replaceChildren();
   for(const id of ["voice-recipient","voice-objective","voice-instructions"])$(id).value="";
-  $("voice-confirm").checked=false;
+  closeCall();newestCalls=[];olderCalls=[];$("voice-older").hidden=true;
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
 }
-// The board (people, now, pending) never goes away: everything else opens in the panel beside it.
-const PANELS={voice:"Chiamate",search:"Cerca",person:"Persona",memory:"Cosa sa Bea",settings:"Impostazioni"};
-const VIEWS=["today","people"];
-let view="today",panelOpener=null;
-function showPage(name,settingsArea=null){
-  const next=PANELS[name]||VIEWS.includes(name)?name:"today";
-  if(VIEWS.includes(next)&&next!==view){view=next;$("today-page").scrollTop=0}
-  for(const n of Object.keys(PANELS))$(n+"-page").hidden=n!==next;
-  if($("panel").hidden&&PANELS[next])panelOpener=document.activeElement;
-  $("panel").hidden=!PANELS[next];$("panel-title").textContent=next==="person"&&selected?.name||PANELS[next]||"";$("panel-body").scrollTop=0;
-  $("app").classList.toggle("panel-open",!!PANELS[next]);$("app").classList.toggle("view-people",view==="people");
-  for(const n of [...VIEWS,"settings"]){const active=(next==="settings"?next:view)===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
-  if(!["person","memory","voice"].includes(next)&&selected)leavePerson();
-  if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+// Five places in the floating bar; search, memory and settings open over them and lead back.
+const PAGES={today:"Bea",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Bea",settings:"Impostazioni"};
+const TABS=["today","learn","people","voice","plugins"];
+let view="today",trail=[];
+function showPage(name,settingsArea=null,back=false){
+  const next=PAGES[name]?name:"today";
+  if(next!==view){trail=back?trail.slice(0,-1):TABS.includes(next)?[]:[...trail.filter(v=>v!==next),view];view=next;$("view").scrollTop=0}
+  if(!["people","memory"].includes(next)&&selected)leavePerson();
+  for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
+  // Bea's own page and the list of people open with their own heading.
+  $("page-head").hidden=next==="today"||next==="people";$("panel-title").textContent=PAGES[next];$("panel-close").hidden=TABS.includes(next);
+  for(const n of TABS){const active=next===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
+  showPerson();
+  if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));
+  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+  if(next==="learn")loadFeed().catch(e=>notice(e.message));
 }
 function closePanel(){
-  // Memory and calls opened from a person go back to that person.
-  if($("person-page").hidden&&selected&&($("memory-page").hidden===false||$("voice-page").hidden===false)){showPage("person");return}
-  showPage(view);panelOpener?.focus?.();panelOpener=null;
+  if(view==="people"&&selected)leavePerson();
+  else if(!TABS.includes(view))showPage(trail.at(-1)||"today",null,true);
 }
-$("panel-close").onclick=closePanel;
+$("panel-close").onclick=closePanel;$("person-back").onclick=()=>leavePerson();
 function voiceSettingsVisible(){return !$("settings-page").hidden&&!$("setting-voice").hidden}
-function connectionSettingsVisible(){return !$("settings-page").hidden&&!$("setting-links").hidden}
-function voiceContextVisible(){return !$("voice-page").hidden||voiceSettingsVisible()||connectionSettingsVisible()}
+function connectionSettingsVisible(){return !$("plugins-page").hidden}
+function voiceContextVisible(){return !$("voice-page").hidden||!$("call-sheet").hidden||voiceSettingsVisible()||connectionSettingsVisible()}
 function renderVoiceSettings(s,fill){
   voiceSettings=s;
-  $("voice-release").textContent=s.backend_release?`Runtime ${s.backend_release} · ${s.incoming_auto_answer?.mode==="all"?"Risposta automatica attiva":"Assistente vocale"}`:"Versione runtime non comunicata";
+  $("voice-release").hidden=!(s.live_model||s.model);$("voice-release").textContent="Voce: "+(s.live_model||s.model||"");
   const caps=s.capabilities||{}; $("voice-capabilities").replaceChildren(...[["Ragionamento",caps.public_reasoning?(s.gemini?.reasoning?.ok?"Verificato":s.reasoning_model||"Configurato"):"Non verificato"],["Ricerca pubblica",caps.public_search?(s.gemini?.public_search?.ok?"Verificata":"Configurata · da verificare"):"Non verificata"],["Memoria",caps.scoped_memory?"Solo dati autorizzati":"Non verificata"],["Calendario in ingresso",caps.incoming_calendar_configured?"Contatti autorizzati":"Non autorizzato"],["Trascrizione",caps.live_transcript?"Live · nessun audio grezzo":"Non verificata"]].map(([a,b])=>row(a,b)));
   $("voice-state").textContent=voiceReady(s)?(s.gemini?.ok?"Chiamate abilitate":"Abilitate · verifica audio consigliata"):s.paired&&s.gemini?.ok?"Pronto · in pausa":s.saved_auth?"WhatsApp collegato · "+(s.pairing_active?"verifica in corso":"motore da verificare"):"Da collegare";
   $("voice-state").className="voice-state "+(voiceReady(s)&&s.gemini?.ok?"good":"");
@@ -61,7 +62,7 @@ function renderVoiceSettings(s,fill){
   $("voice-pair").disabled=!!s.paired||!s.worker_installed||!!s.pairing_active||s.gemini?.status==="checking";
   $("voice-pair").textContent=s.saved_auth&&!["requires_qr","whatsapp_401","whatsapp_403","whatsapp_440"].includes(s.voip_reason)?"Verifica sessione salvata":"Genera QR";
   $("voice-pair-help").textContent=s.saved_auth?"La sessione WhatsApp è salvata. Non occorre ripetere il QR, salvo revoca del dispositivo.":"Usa WhatsApp → Dispositivi collegati → Collega un dispositivo. Il QR resta nella sessione privata.";
-  $("voice-dial").disabled=voiceBusy||!voiceReady(s);
+  $("voice-dial").disabled=voiceBusy||!voiceReady(s);$("voice-dial-note").textContent=voiceReady(s)?"Bea chiama appena premi. Leggi la conversazione mentre avviene.":"Le telefonate sono spente o non collegate: controlla in Plugin.";
   $("voice-duration").max=String(s.max_seconds);
   if(fill){
     $("voice-duration").value=String(Math.min(s.max_seconds,Number($("voice-duration").value)||s.max_seconds));
@@ -74,26 +75,13 @@ function renderVoiceSettings(s,fill){
     $("voice-day").value=s.max_daily_seconds/60;
     $("voice-month").value=s.max_monthly_seconds/60;
   }
-  $("voice-models").replaceChildren(...(s.gemini?.available_models||[]).map(model=>{const el=node("option");el.value=model;return el}));
+  $("voice-models").replaceChildren(...(s.gemini?.available_models||[]).filter(m=>!/3\.8.*live/.test(m)).map(model=>{const el=node("option");el.value=model;return el}));
   $("voice-connections").replaceChildren(
     row("Autenticazione WhatsApp",s.saved_auth?"Collegata · credenziali salvate":"Non abbinata"),
     row("Motore VoIP",s.paired?"Pronto · verificato":s.pairing_active?"Verifica: "+(s.voip_stage||"avvio"):s.voip_reason?failureLabel(s.voip_reason):s.worker_installed?"Installato · da verificare":"Non disponibile"),
     row("Gemini Live",s.gemini?.ok?s.model+" · audio sintetico verificato":s.gemini?.status==="checking"?"Verifica audio in corso":s.key_configured?s.model+" · "+failureLabel(s.gemini?.reason):"Chiave non configurata"),
-    row("Chiamate reali",s.live_call_verified?"Collaudate":"Da collaudare"),
-    row("Google · agenda e posta",googleSummary(s.google_calendar)));
-  const google=s.google_calendar||{},linked=google.connected||google.mail;
-  if(google.configured){
-    if(!(google.connected&&google.mail)||google.mail_failing)$("voice-connections").append(action(linked?"Collega di nuovo Google":"Collega Google",async()=>{
-      const grant=await voiceCall("voice_google_connect");
-      if(grant.status!=="consent_required")throw Error("Configura prima OAuth Google.");
-      const url=new URL(grant.authorization_url);if(url.origin!=="https://accounts.google.com")throw Error("Indirizzo OAuth non valido");
-      window.location.assign(url.href);
-    }));
-    if(linked)$("voice-connections").append(action("Scollega Google",async()=>{
-      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
-      await voiceCall("voice_google_disconnect");await refreshVoice(false);
-    }));
-  }
+    row("Chiamate reali",s.live_call_verified?"Collaudate":"Da collaudare"));
+  renderGoogle();
   const usage=(title,reserved,max)=>{
     const el=node("div",null,"usage-item"),top=node("div",null,"usage-top");
     top.append(node("span",title),node("strong",voiceMinutes(reserved)+" / "+voiceMinutes(max)));
@@ -154,6 +142,7 @@ function renderLiveDetail(d,c){
     if(!groups.length)transcript.append(node("p",isActive(c)?"In attesa della prima frase…":"Nessuna trascrizione disponibile.","muted"));
     if(wasNearBottom)transcript.scrollTop=transcript.scrollHeight;
     const summary=$("voice-live-summary");summary.replaceChildren();
+    if(d.metrics?.model)summary.append(node("p","Voce: "+d.metrics.model,"muted"));
     if(d.summary?.summary)summary.append(node("h3","Riepilogo"),node("p",d.summary.summary,"voice-summary"));
     for(const p of d.proposals||[]){summary.append(row("Proposta · "+(p.state||"da verificare"),p.proposal?.summary||""))}
     const metrics=d.metrics;
@@ -181,17 +170,28 @@ async function refreshLive(){
     if(epoch===generation&&authenticated&&liveSelected===id&&!$("voice-page").hidden){ $("voice-live-panel").hidden=false;renderLiveDetail(detail,selected)}
   }finally{liveBusy=false}
 }
-function renderCalls(calls){
+// The server sends the newest thirty; older ones are asked for and stay below them.
+let olderCalls=[];
+$("voice-older").onclick=()=>manage($("voice-older"),async()=>{
+  const shown=[...newestCalls,...olderCalls],before=Math.min(...shown.map(c=>c.created)),epoch=generation;
+  const d=await voiceCall("voice_overview",{before});if(epoch!==generation||!authenticated)return;
+  const fresh=(d.calls||[]).filter(c=>c.created<before&&!shown.some(x=>x.id===c.id));
+  olderCalls=[...olderCalls,...fresh];liveHistorySignature="";renderCalls(newestCalls);
+  if(!fresh.length){$("voice-older").hidden=true;notice("Non ci sono chiamate precedenti.")}
+});
+let newestCalls=[];
+function renderCalls(latest){
+  newestCalls=latest;const calls=[...latest,...olderCalls.filter(c=>!latest.some(x=>x.id===c.id))];$("voice-older").hidden=calls.length<30;
   const parent=$("voice-history");
   const signature=JSON.stringify(calls);if(signature===liveHistorySignature)return;liveHistorySignature=signature;
   const items=calls.map(c=>{
-    const item=node("article",null,"voice-record"),top=node("div",null,"voice-record-top"),meta=node("div");
+    const item=node("article",null,"voice-record call"),top=node("div",null,"voice-record-top"),meta=node("div");
     meta.append(node("strong",callerName(c)),node("small",(c.direction==="inbound"?"Entrata":"Uscita")+" · "+fmt(c.created)));
     const status=node("span",voiceLabels[c.state]||c.state,"voice-record-state"+(c.state==="completed"?" good":""));
     top.append(meta,status);item.append(top,node("p",c.objective||""));
     if(c.summary)item.append(node("p",c.summary,"voice-summary"));
     for(const proposal of c.proposed_actions||[]){
-      const box=node("div",null,"attachment");box.append(node("strong","Proposta per ChatGPT · non eseguita"),node("p",proposal.title),node("small",[proposal.details,proposal.start,proposal.end,(proposal.participants||[]).join(", ")].filter(Boolean).join(" · ")));item.append(box);
+      const box=node("div",null,"attachment");box.append(node("strong","Proposta · da confermare"),node("p",proposal.title),node("small",[proposal.details,proposal.start,proposal.end,(proposal.participants||[]).join(", ")].filter(Boolean).join(" · ")));item.append(box);
     }
     item.append(action(isActive(c)?"Segui in diretta":"Apri conversazione",()=>selectLive(c.id)));
     if(isActive(c)){
@@ -204,7 +204,7 @@ function renderCalls(calls){
   if(!items.length){const empty=node("div",null,"voice-empty");empty.append(node("h3","Nessuna chiamata"),node("p","Gli esiti delle chiamate compariranno qui.","muted"));parent.append(empty)}
 }
 function googleSummary(g){
-  if(!g?.configured)return "Da configurare qui sopra, in Google OAuth";
+  if(!g?.configured)return "Inserisci qui sotto il client Google.";
   if(!g.connected&&!g.mail)return "Da collegare. Bea legge soltanto: non invia e non cancella email.";
   if(g.mail&&g.mail_failing)return "La posta non risponde: collega di nuovo Google";
   return g.connected&&g.mail?"Agenda e posta collegate, sola lettura":g.mail?"Collegata solo la posta":"Collegata solo l’agenda";
@@ -219,10 +219,28 @@ async function refreshVoice(fill=false){
     if(!$("voice-page").hidden){await refreshIncoming().catch(()=>{});await refreshLive().catch(()=>{});}if(voiceSettingsVisible()&&(fill||!routing))await loadRouting();if(connectionSettingsVisible())await refreshIntegrations().catch(e=>voiceNotice(e.message));
   }finally{voiceLoading=false}
 }
+// The call sheet: who, what, one press. The press is the authorization for that one call.
+async function openCall(c){
+  $("call-sheet").hidden=false;$("home-call").setAttribute("aria-expanded","true");
+  if(c)selectCandidate(c);
+  (c?$("voice-objective"):$("voice-recipient")).focus();await refreshVoice(true);
+}
+function closeCall(){$("call-sheet").hidden=true;$("home-call").setAttribute("aria-expanded","false")}
+$("home-call").onclick=()=>manage(null,async()=>{if($("call-sheet").hidden)await openCall();else closeCall()});
+$("call-close").onclick=()=>{closeCall();$("home-call").focus()};
+function nameDial(name){$("voice-dial").textContent=name?"Chiama "+name:"Chiama"}
 function selectCandidate(c){
-  voiceChosen=c.chat_jid;
-  $("voice-recipient").value=c.name||c.whatsapp_name||c.chat_jid;
-  $("voice-candidates").replaceChildren(node("small","Contatto selezionato •"+c.chat_jid.split("@")[0].slice(-4)));
+  const name=c.name||c.whatsapp_name||c.chat_jid;
+  voiceChosen=c.chat_jid;$("voice-recipient").value=name;$("voice-candidates").replaceChildren();nameDial(name);
+}
+function peopleNamed(text){
+  const q=text.trim().toLocaleLowerCase("it");
+  return q?(state?.contacts||[]).filter(c=>!c.jid.endsWith("@g.us")&&(c.name||"").toLocaleLowerCase("it").includes(q)).sort((a,b)=>lastSeen(b)-lastSeen(a)).slice(0,4):[];
+}
+// The people Bea already knows appear while typing; the rest of the address book after the press.
+function suggestPeople(){
+  voiceChosen=null;nameDial("");
+  $("voice-candidates").replaceChildren(...peopleNamed($("voice-recipient").value).map(c=>{const b=action("",()=>{selectCandidate({chat_jid:c.jid,name:c.name});$("voice-objective").focus()});b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
 }
 function renderCandidates(matches){
   const parent=$("voice-candidates");
@@ -267,10 +285,9 @@ submit("voice-agent-form",async()=>{
   const changes={language:$("voice-language").value,voice:$("voice-name").value,instructions:$("voice-instructions").value,live_model:model===voiceSettings?.model?(voiceSettings?.live_model||""):model};
   renderVoiceSettings(await voiceCall("voice_save",{changes}),true);voiceNotice("Preferenze salvate.");
 });
-$("voice-recipient").addEventListener("input",()=>{voiceChosen=null;$("voice-candidates").replaceChildren()});
+$("voice-recipient").addEventListener("input",suggestPeople);
 submit("voice-call-form",async()=>{
   if(voiceBusy||!voiceReady(voiceSettings))return;
-  if(!$("voice-confirm").checked)throw Error("Autorizza questa chiamata.");
   voiceBusy=true;
   const args={recipient:voiceChosen||$("voice-recipient").value.trim(),objective:$("voice-objective").value.trim(),max_duration_seconds:Number($("voice-duration").value),confirmed:true};
   const fingerprint=JSON.stringify(args);
@@ -280,8 +297,8 @@ submit("voice-call-form",async()=>{
     const d=await voiceCall("voice_start",{...args,request_id:voicePending.id});
     voicePending=null;
     if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
-    $("voice-confirm").checked=false;$("voice-objective").value="";$("voice-candidates").replaceChildren();
-    voiceNotice("Richiesta ricevuta. Controlla lo stato nello storico.");
+    $("voice-objective").value=$("voice-recipient").value="";voiceChosen=null;nameDial("");$("voice-candidates").replaceChildren();closeCall();showPage("voice");
+    voiceNotice("Bea sta chiamando. La conversazione compare qui sotto.");
     await refreshVoice(false);
   }catch(e){
     // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
@@ -290,7 +307,7 @@ submit("voice-call-form",async()=>{
     const id=voicePending?.id;
     try{
       const data=await voiceCall("voice_overview");
-      if(data.calls.some(c=>c.id===id)){voicePending=null;$("voice-confirm").checked=false}
+      if(data.calls.some(c=>c.id===id))voicePending=null
       renderVoiceSettings(data.settings,false);renderCalls(data.calls);
     }catch{}
   }finally{voiceBusy=false;await refreshVoice(false).catch(()=>{})}

@@ -110,15 +110,18 @@ fn preferences(st: &Store) -> Result<Vec<Value>> {
 fn brief_loops(rows: &[Value], tz: chrono_tz::Tz) -> Vec<Value> {
     rows.iter().map(|v| json!({"key":v["key"],"kind":v["kind"],"person":v["person"],"text":v["title"],"when":local(v["at_ms"].as_i64().unwrap_or(0),tz),"unconfirmed":v["to_confirm"],"state":v["state"]})).collect()
 }
+fn mine(st: &Store, plugin: &str) -> bool { crate::plugins::allows(st, plugin, crate::plugins::Place::Owner, &[]) == crate::plugins::Access::Full }
 async fn base(s: &App, loops: &[Value], tz: chrono_tz::Tz) -> Result<Value> {
+    let agenda = if mine(&s.store, "calendar") { crate::calendar::owner_agenda(&s.calendar, 7).await } else { json!({"turned_off_by_owner":true}) };
     let now = chrono::Utc::now().with_timezone(&tz);
     Ok(json!({"now":now.format("%Y-%m-%d %H:%M %A").to_string(),"timezone":tz.name(),"utc_offset":now.format("%:z").to_string(),
         "open_loops_meaning":{"unanswered":"they wrote last and wait for the owner","silent":"the owner asked and got no answer","owed":"someone owes the owner","promise":"the owner said they would do it","due":"expires within a day","late":"expired","mail":"an unread email: most need nothing, speak up for deadlines, money, appointments and people who wait for an answer"},
-        "open_loops":brief_loops(loops,tz),"agenda":crate::calendar::owner_agenda(&s.calendar,7).await,
+        "open_loops":brief_loops(loops,tz),"agenda":agenda,
         "owner_preferences":preferences(&s.store)?}))
 }
 async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
     let mail = q["mail"].as_str().unwrap_or("").trim();
+    if !mail.is_empty() && !mine(&s.store, "gmail") { return Ok(json!({"mail":mail,"turned_off_by_owner":true})) }
     if !mail.is_empty() { return Ok(json!({"mail":mail,"emails":crate::gmail::search(&s.calendar, mail).await?})) }
     let words = q["query"].as_str().unwrap_or("").trim().chars().take(128).collect::<String>();
     let who = q["person"].as_str().unwrap_or("").trim().chars().take(128).collect::<String>();
@@ -309,7 +312,7 @@ pub(crate) async fn tell(s: &Arc<App>, text: &str) -> Result<bool> {
 /// comes up with the next proactive message.
 pub async fn ask_owner(s: &Arc<App>, chat: &str, message_id: &str, incoming: &str, need: &Value, fp: &str) -> Result<Option<String>> {
     let cfg = crate::organizer::settings(&s.store);
-    if !crate::organizer::self_enabled() || cfg["proactive"] != true || !s.writes || !s.connected.load(Ordering::Acquire) || s.store.pause()? { return Ok(None) }
+    if cfg["proactive"] != true || !s.writes || !s.connected.load(Ordering::Acquire) || s.store.pause()? { return Ok(None) }
     if quiet(&cfg, chrono::Utc::now().with_timezone(&zone(&s.store)).hour() as u64) { return Ok(None) }
     let Some(own) = own_chat(s) else { return Ok(None) };
     let person = s.store.memory_contact_name(chat)?;
@@ -329,7 +332,7 @@ pub async fn ask_owner(s: &Arc<App>, chat: &str, message_id: &str, incoming: &st
 /// One proactive turn. Returns true when Bea wrote something.
 pub async fn speak(s: &Arc<App>) -> Result<bool> {
     let cfg = crate::organizer::settings(&s.store);
-    if !crate::organizer::self_enabled() || cfg["proactive"] != true || !s.writes || !s.connected.load(Ordering::Acquire) || s.store.pause()? { return Ok(false) }
+    if cfg["proactive"] != true || !s.writes || !s.connected.load(Ordering::Acquire) || s.store.pause()? { return Ok(false) }
     let Some(chat) = own_chat(s) else { return Ok(false) };
     let tz = zone(&s.store);
     let now = chrono::Utc::now().with_timezone(&tz);

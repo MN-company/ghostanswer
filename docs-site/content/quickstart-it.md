@@ -21,11 +21,11 @@ Alla fine compare un link privato, valido un'ora. Aprilo e scegli una password. 
 
 ## 3. Collega WhatsApp
 
-Nella dashboard scegli **Genera QR**. Sul telefono apri WhatsApp, Dispositivi collegati, Collega un dispositivo, e inquadra il codice.
+La prima pagina dice che WhatsApp non è connesso: scegli **Collega WhatsApp**, poi **Genera QR**. Sul telefono apri WhatsApp, Dispositivi collegati, Collega un dispositivo, e inquadra il codice.
 
 ## 4. Aggiungi l'AI
 
-In **Impostazioni, Connessioni** incolla una chiave [OpenRouter](https://openrouter.ai/settings/keys). Basta per risposte, foto, vocali e memoria. Aggiungi anche una chiave Gemini se vuoi le chiamate, che usano la voce dal vivo di Gemini.
+Nella pagina **Plugin**, sotto **Chiavi dei servizi**, incolla una chiave [OpenRouter](https://openrouter.ai/settings/keys). Basta per risposte, foto, vocali e memoria. Aggiungi anche una chiave Gemini se vuoi le chiamate, che usano la voce dal vivo di Gemini.
 
 ## 5. Permetti gli invii
 

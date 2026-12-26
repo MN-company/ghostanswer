@@ -13,7 +13,7 @@ static INPUT_TOKENS:AtomicU64=AtomicU64::new(0);
 static QUALIFIED:AtomicBool=AtomicBool::new(false);
 static MEDIA_QUALIFIED:AtomicBool=AtomicBool::new(false);
 pub fn direct_media_enabled()->bool{enabled()&&MEDIA_QUALIFIED.load(Ordering::Acquire)&&crate::config::allowed("V17_DIRECT_MEDIA")}
-pub fn configured()->bool{crate::config::google("V16_GEMINI_DECISIONS")}
+pub fn configured()->bool{crate::config::google()}
 pub fn enabled()->bool{configured()&&QUALIFIED.load(Ordering::Acquire)}
 pub fn status()->Value{json!({"enabled":enabled(),"configured":configured(),"startup_probe_passed":QUALIFIED.load(Ordering::Acquire),"direct_image_qualified":MEDIA_QUALIFIED.load(Ordering::Acquire),"direct_image_enabled":direct_media_enabled(),"model":MODEL,"direct_google":true,"calls":CALLS.load(Ordering::Relaxed),"valid_responses":VALID.load(Ordering::Relaxed),"reported_input_tokens":INPUT_TOKENS.load(Ordering::Relaxed),"scope":"current_process","actual_billing_verified":false})}
 pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{

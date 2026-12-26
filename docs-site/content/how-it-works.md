@@ -6,7 +6,7 @@
 - **Propone:** Bea prepares a reply and waits for you.
 - **Risponde:** Bea replies by itself. It may also write first when there is a reason, for example after a long silence, and never twice without an answer.
 
-You choose the level in the dashboard, chat by chat. If you write in a chat yourself, Bea leaves it to you. **Metti in pausa** stops everything at once.
+You choose the level in the dashboard, chat by chat. If you write in a chat yourself, Bea leaves it to you. The switch at the top of the dashboard pauses everything at once.
 
 ## How a reply is made
 

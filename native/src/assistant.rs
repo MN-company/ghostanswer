@@ -278,7 +278,7 @@ pub(crate) async fn reply(s:Arc<App>,j:String,target:String,fp:String,text:Strin
     let task=tokio::spawn(async move{
         let preflight=async{
             allow_write(&s).map_err(|_|anyhow::anyhow!("writes paused before reply"))?;
-            if let Some(g)=guard.as_ref(){if crate::autopilot::group_chat(&j){ensure!(s.store.group_target_verified(&g.job)?,"group target not verified");}ensure!(s.store.owner_hold(&j)?<=now(),"owner active");let p=&g.policy;ensure!(super::context_engine::grants_current(&s.store,&j,&g.memory),"memory grant changed");ensure!(g.job.chat==j&&g.job.id==target&&super::autopilot::eligible(p,&g.job)&&s.store.policy(&j)?==*p&&super::autopilot::enabled()&&super::global_mode::permits_chat(&s.store,"messages",&j)&&p["expires_at"].as_str().is_none_or(|v|chrono::DateTime::parse_from_rfc3339(v).is_ok_and(|t|t.timestamp_millis()>now()))&&super::policy_window::allows(&p["active_window"],now()),"autopilot policy changed or expired");}
+            if let Some(g)=guard.as_ref(){if crate::autopilot::group_chat(&j){ensure!(s.store.group_target_verified(&g.job)?,"group target not verified");}ensure!(s.store.owner_hold(&j)?<=now(),"owner active");let p=&g.policy;ensure!(super::context_engine::grants_current(&s.store,&j,&g.memory),"memory grant changed");ensure!(g.job.chat==j&&g.job.id==target&&super::autopilot::eligible(p,&g.job)&&s.store.policy(&j)?==*p&&super::autopilot::enabled()&&p["expires_at"].as_str().is_none_or(|v|chrono::DateTime::parse_from_rfc3339(v).is_ok_and(|t|t.timestamp_millis()>now()))&&super::policy_window::allows(&p["active_window"],now()),"autopilot policy changed or expired");}
             let current=s.store.conversation(&j,20)?;
             ensure!(current["context_fingerprint"]==fp&&current["reply_to"]==target,"stale context before send");
             Ok::<(),anyhow::Error>(())
@@ -304,7 +304,7 @@ fn batch_preflight(s:&App,g:&AutoReplyGuard,fp:&str,prefix:&[String])->Result<()
     let j=&g.job.chat;
     ensure!(s.store.owner_hold(j)?<=now(),"owner active");
     ensure!(super::context_engine::grants_current(&s.store,j,&g.memory),"memory grant changed");
-    ensure!(super::autopilot::enabled()&&super::autopilot::eligible(&g.policy,&g.job)&&s.store.policy(j)?==g.policy&&super::global_mode::permits_chat(&s.store,"messages",j),"policy changed");
+    ensure!(super::autopilot::enabled()&&super::autopilot::eligible(&g.policy,&g.job)&&s.store.policy(j)?==g.policy,"policy changed");
     let mut db=s.store.read()?;let rows=snapshot(&mut *db,j,20+prefix.len() as i32)?;
     ensure!(batch_context_matches(&rows,j,fp,&g.job.id,prefix),"stale context");
     Ok(())
@@ -377,7 +377,7 @@ async fn resolve_with_hint(s:&Arc<App>,q:&str,hint:Option<&str>)->Result<Value>{
     Ok(json!({"ambiguous":true,"candidates":r["contacts"],"recommended_contact":r["recommended_contact"],"requires_owner_selection":true,"history_complete":false,"resolution_method":r["resolution_method"]}))
 }
 async fn gemini(s:Arc<App>,a:Value)->Result<Value>{
-    ensure!(crate::config::ai("V12_ENABLE_GEMINI_DRAFT"),"Gemini drafts disabled");
+    ensure!(crate::config::ai(),"Gemini drafts disabled");
     let r=resolve(&s,strarg(&a,"recipient",128)?).await?;if r["ambiguous"]==true{return Ok(r)}
     let j=r["chat_jid"].as_str().context("missing chat")?;
     let instruction=a["instruction"].as_str().unwrap_or("Answer the latest messages.");

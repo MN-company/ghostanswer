@@ -32,9 +32,9 @@ submit("organizer-form",async()=>{const h=$("organizer-hour").value;const d=awai
 // The server writes the Guardian's verdict and its words; the page only shows them.
 // An older server sends no summary: that is "unknown", never "all fine".
 function guardianView(g){
-  const v=g?.summary;if(!v)return {title:"Non disponibile",ok:null,problems:[],urgent:null};
+  const v=g?.summary;if(!v)return {title:"Non disponibile",ok:null,repairs:null,problems:[],urgent:null};
   const problems=v.problems||[],ok=v.level==="ok"?true:["needs_owner","degraded"].includes(v.level)?false:null;
-  return {title:v.title||"Stato non disponibile",ok,problems,urgent:v.level==="needs_owner"?problems.find(p=>p.owner_must_act)||problems[0]||{title:v.title,text:""}:null};
+  return {title:v.title||"Stato non disponibile",ok,repairs:typeof v.self_repair==="boolean"?v.self_repair:null,problems,urgent:v.level==="needs_owner"?problems.find(p=>p.owner_must_act)||problems[0]||{title:v.title,text:""}:null};
 }
 function adaptiveSummary(s,f){
   if(!f||f.state!=="evaluated")return "Valutazione decisionale in attesa";
@@ -42,53 +42,32 @@ function adaptiveSummary(s,f){
 }
 const decisionFeedbackLabels={correct:"Corretta",should_reply:"Doveva rispondere",should_skip:"Doveva tacere",should_review:"Doveva chiedermi"};
 const decisionKey=r=>r.jid+" "+r.mid;
-let rating=null,repliesShown=8;
-// One tap says whether Bea decided well; the reason is asked only when she did not.
-function rateControls(r){
-  if(!r||!(r.reviewable||r.feedback))return null;
-  const el=node("div",null,"rate"),save=async value=>{await call("decision_feedback_save",{jid:r.jid,mid:r.mid,event_updated_ms:r.event_updated_ms,label:value});rating=null;await refreshToday()};
-  if(r.feedback){const undo=action("Rimuovi valutazione",()=>save("remove"));el.append(node("small","Per te: "+(decisionFeedbackLabels[r.feedback]||"registrata").toLowerCase()),undo);return el}
-  if(rating!==decisionKey(r)){el.append(action("Giusto",()=>save("correct")),action("Sbagliato",()=>{rating=decisionKey(r);renderReplies();renderDecisions()}));return el}
-  for(const [value,name] of Object.entries(decisionFeedbackLabels))if(value!=="correct"&&!(r.state==="accepted"&&value==="should_reply")&&!(r.state==="skipped"&&value==="should_skip"))el.append(action(name,()=>save(value)));
-  el.append(action("Annulla",()=>{rating=null;renderReplies();renderDecisions()}));return el;
-}
 function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerson({jid,name:name||"Conversazione"}));b.className="link";return b}
 const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
-function decisionFeedbackRow(r){
-  const el=node("article",null,"entry"),head=node("div",null,"entry-head");
-  head.append(personLink(r.jid,nameOf(r.jid)),node("time",ago(r.at)));
-  el.append(head,node("p",[r.state==="draft_ready"?"Bozza pronta":label(r.state==="skipped"?"no_reply":r.state),decisionReason(r.reason)].filter((x,i,a)=>x&&a.indexOf(x)===i).join(" · "),"muted"));
-  const rate=rateControls(r);if(rate)el.append(rate);return el;
-}
-function renderDecisions(){
-  const rows=(today?.recent_decisions||[]).filter(r=>r.state!=="accepted");
-  $("today-decisions").replaceChildren(...(rows.length?rows.map(decisionFeedbackRow):[node("p","Nessun caso recente.","muted")]));
-}
-// A chat that waits for the owner: their message, then the answer to send, written by Bea or by hand.
+const bodyOf=t=>t?t[0].toUpperCase()+t.slice(1):"";
+function resetBoard(){feed=[];feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
+// What Bea prepared for a chat on "Propone": it is sent from the person's page, never by itself.
 const unsure=new Map();
-function resetBoard(){repliesShown=8;rating=null;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
-function waitingRow(x){
-  const key=decisionKey(x),maybe=unsure.get(key);
-  const el=node("article",null,"entry waiting"),head=node("div",null,"entry-head"),controls=node("div",null,"actions"),box=node("textarea");
-  head.append(personLink(x.jid,x.name),node("time",ago(x.at)));
-  box.value=x.reply||"";box.rows=x.reply?Math.min(6,Math.max(1,Math.ceil(x.reply.length/60))):1;box.maxLength=5000;box.className="bubble mine";box.placeholder="Scrivi la risposta";box.setAttribute("aria-label","Risposta per "+(x.name||"questa chat"));
+function renderDraft(){
+  const box=$("person-draft"),x=selected&&(today?.ready||[]).find(r=>r.jid===selected.jid);
+  if(box.querySelector("textarea[data-touched],textarea:focus"))return;
+  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Bea propone"),draftRow(x)]:[]));
+}
+function draftRow(x){
+  const key=decisionKey(x),maybe=unsure.get(key),el=node("div",null,"draft"),controls=node("div",null,"actions"),box=node("textarea");
+  box.value=maybe||x.reply||"";box.readOnly=!!maybe;box.rows=2;box.maxLength=5000;box.setAttribute("aria-label","Risposta proposta");
+  box.oninput=()=>{box.dataset.touched="1"};
   const send=action("Manda",async()=>{
     const text=box.value.trim();if(!text)throw Error("Scrivi la risposta.");
     const r=await call("reply_send",{jid:x.jid,mid:x.mid,text,confirmed:true},45000);
     // Not confirmed: the text stays readable, but nothing here can send it twice.
     if(!r.accepted)unsure.set(key,text);
-    el.replaceWith(...(r.accepted?[]:[waitingRow(x)]));notice(r.accepted?"Inviato a "+(x.name||"questa chat")+".":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
+    delete box.dataset.touched;el.replaceWith(...(r.accepted?[]:[draftRow(x)]));notice(r.accepted?"Inviato.":"Non so se è partito, quindi non lo rimando. Controlla la chat.");await refreshToday();
   });
   send.className="primary";
-  const prepare=action("Falla scrivere a Bea",async()=>{const r=await call("recovery_draft",{jid:x.jid,mid:x.mid},90000);if(!r.draft)throw Error("Qui serve una tua decisione: scrivi tu la risposta.");box.value=r.draft;box.rows=Math.min(6,Math.ceil(r.draft.length/60));touch()});
-  el.dataset.jid=x.jid;
-  const sync=()=>{send.hidden=!box.value.trim();prepare.hidden=!send.hidden};
-  const touch=()=>{if(box.value.trim())box.dataset.touched="1";else delete box.dataset.touched;sync()};
-  box.oninput=touch;sync();
   const skip=action("Non serve",async()=>{await call("waiting_skip",{jid:x.jid,mid:x.mid});unsure.delete(key);el.remove();await refreshToday()});skip.className="quiet";
-  if(maybe){box.value=maybe;box.readOnly=true;controls.append(node("small","Forse non è partito: controlla la chat","warn"),skip)}else controls.append(skip,prepare,send);
-  el.append(head,bubble(x.incoming||"Allegato","theirs"),box,controls);
-  return el;
+  controls.append(...(maybe?[node("small","Forse non è partito: controlla la chat","warn"),skip]:[send,skip]));
+  el.append(bubble(x.incoming||"Allegato","theirs"),box,controls);return el;
 }
 const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
 // A thing to do: the circle closes it, the title opens it.
@@ -120,21 +99,33 @@ function proposalRow(p){
   if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
   return el;
 }
-// The sentence next to the switch, and the few facts that say whether Bea is well.
+// Her state in one sentence, a few numbers, and the facts that say whether she is well.
 function renderHealth(){
-  const h=today?.autopilot_health,alone=(state?.contacts||[]).filter(c=>c.level==="risponde").length;
-  $("today-health").textContent=[modeText(currentMode),alone?"Risponde da sola in "+alone+(alone===1?" chat":" chat"):"",h?h.accepted+(h.accepted===1?" messaggio":" messaggi")+" in 24 ore":""].filter(Boolean).join(" · ");
+  const h=today?.autopilot_health,people=state?.contacts||[],alone=people.filter(c=>c.level==="risponde").length,asks=people.filter(c=>c.level==="propone").length;
+  const chats=n=>n+(n===1?" chat":" chat");
+  $("bea-now").textContent=!state?"Un momento…":state.paused?"Bea è in pausa":alone?"Bea risponde da sola in "+chats(alone):asks?"Bea propone le risposte in "+chats(asks):"Bea osserva e impara";
+  const week=(lessons?.weeks||[]).find(w=>w.weeks_ago===0&&w.sent>0);
+  const stat=(value,name,go)=>{const b=action("",go);b.className="stat";b.append(node("strong",value),node("span",name));return b};
+  $("bea-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
   const line=(name,ok,text)=>{const el=node("p",null,ok===null?"":ok?"good":"warn");el.append(node("span",name),node("span",text));return el};
   const g=guardianView(today?.guardian),b=state?.backup,rows=[];
   if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
-  if(today)rows.push(line("Guardian",g.ok,g.title),...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))));
+  const repairs=(today?.guardian?.runtime?.restarts||[]).slice().sort((a,b)=>b-a);
+  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da sola",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
   const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
   if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
   if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
   const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Bea non riceve e non scrive finché non si ricollega."}:null);
-  $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text)]:[]));
+  // The QR lives among the plugins: whoever reads that WhatsApp is off gets there in one tap.
+  const link=action("Collega WhatsApp",()=>{showPage("plugins");const fold=$("voice-pair").closest("details");fold.open=true;fold.scrollIntoView({block:"center"})});
+  $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text),...(state&&!state.whatsapp?[link]:[])]:[]));
+  // The Guardian's verdict leads; without it only a real fault may speak, never "all fine".
+  const down=!!state&&!state.whatsapp,bad=down||g.ok===false||(g.ok===null&&h?.technical_failures>0);
+  const verdict=node("div",null,"verdict "+(bad?"warn":g.ok?"good":""));
+  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Bea adesso"));
   const more=action("Vedi i dettagli",()=>showPage("settings","advanced"));more.className="quiet";
-  $("today-status").replaceChildren(...rows,more);
+  $("today-status").replaceChildren(verdict,...rows,more);
+  const word=verdict.children[0].textContent;$("today-health").textContent=word;$("today-health").className=bad?"warn":"";
 }
 let todayBusy=false;
 async function refreshToday(){
@@ -144,26 +135,16 @@ async function refreshToday(){
     const [d,open]=await Promise.all([voiceCall("today"),call("open_loops").catch(()=>null)]);
     if(epoch!==generation||!authenticated)return;
     today=d;
-    await Promise.allSettled([loadFavorites(),call("global_mode").then(renderMode),loadBrain(),loadLessons()]);
+    await Promise.allSettled([loadFavorites(),loadBrain(),loadLessons(),view==="learn"?loadFeed():null]);
     if(epoch!==generation||!authenticated)return;
     renderHealth();
     const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length||!empty?rows:[node("p",empty,"muted")]));
-    const chat=x=>{const c=x.chat||{};return {jid:c.jid,mid:c.last_message_id,name:c.name,incoming:c.last_message,at:c.last_message_time?Date.parse(c.last_message_time)/1000:0}};
-    const ready=d.ready||[],known=new Set(ready.map(x=>x.jid)),waiting=[...ready,...(d.attention?.reply||[]).map(chat).filter(x=>!known.has(x.jid))];
-    const shown=new Set(waiting.map(x=>x.jid));
-    $("waiting-count").textContent=String(waiting.length);$("waiting-count").hidden=!waiting.length;document.title=(waiting.length?"("+waiting.length+") ":"")+"Bea";
-    // Never throw away a reply the owner is editing: then only chats not on screen are added.
-    const list=$("today-waiting");
-    if(list.querySelector("textarea[data-touched],textarea:focus")){const there=new Set([...list.children].map(el=>el.dataset.jid));list.append(...waiting.filter(x=>!there.has(x.jid)).map(waitingRow))}
-    else fill("today-waiting",waiting.map(waitingRow),"Nessuno aspetta una tua risposta.");
-    const review=(d.attention?.review||[]).map(chat).filter(x=>!shown.has(x.jid));
-    $("home-review").hidden=!review.length;fill("today-review",review.map(x=>{const el=node("article",null,"entry"),head=node("div",null,"entry-head");head.append(personLink(x.jid,x.name),node("time",ago(x.at)));el.append(head,node("p",x.incoming||"Allegato","muted clamp"));return el}));
+    renderDraft();
     organizerSettings(d.organizer);
-    const loops=(open?.loops||[]).filter(x=>x.state!=="dismissed"&&!(x.kind==="unanswered"&&shown.has(x.chat_jid))),inLoops=new Set(loops.map(x=>x.work_id));
+    const loops=(open?.loops||[]).filter(x=>x.state!=="dismissed"&&x.kind!=="unanswered"),inLoops=new Set(loops.map(x=>x.work_id));
     fill("open-loop-list",loops.map(loopRow));
     const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
     fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
-    renderReplies();renderDecisions();
     fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Bea",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
     const proposals=d.pending?.actions||[];
     if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
@@ -185,7 +166,7 @@ function lessonRow(x){
   if(x.incoming)more.append(bubble(x.incoming,"theirs"));
   more.append(node("small",x.kind==="own_words"?"Bea proponeva":"Bea","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
   const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Bea non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
-  const line=node("div",null,"lesson");line.append(node("p",t[0].toUpperCase()+t.slice(1)),no);
+  const line=node("div",null,"lesson");line.append(node("p",bodyOf(t)),no);
   el.append(head,line,more);return el;
 }
 function renderLessons(){
@@ -202,25 +183,99 @@ async function loadLessons(){
   lessons=Array.isArray(d?.items)?d:null;renderLessons();
 }
 $("lessons-more").onclick=()=>{lessonsShown=Infinity;renderLessons()};
-function renderReplies(){renderActualReplies((today?.actual_auto_replies?.items||[]).slice(0,repliesShown))}
-function renderActualReplies(items){
-  const decisions=new Map((today?.recent_decisions||[]).map(r=>[decisionKey(r),r]));
-  const rows=items.map(r=>{
-    const decision=decisions.get(decisionKey(r)),el=node("article",null,"entry"),head=node("div",null,"entry-head");
-    const time=node("time",ago(r.at)),receipt=node("span",r.delivery_verified?"✓✓":"✓","receipt");
-    time.title=[fmt(r.at),r.model].filter(Boolean).join(" · ");receipt.title=r.delivery_verified?"Consegnato":"Inviato, consegna non ancora confermata";receipt.setAttribute("aria-label",receipt.title);
-    head.append(personLink(r.jid,r.name||"Contatto WhatsApp"));
-    if(decision?.reason==="started_by_bea")head.append(node("small","ha scritto per prima"));
-    head.append(time,receipt);
-    el.append(head,bubble(r.kind==="sticker"?"Sticker":r.reply||"Reazione","mine"));
-    const rate=rateControls(decision);if(rate)el.append(rate);return el;
-  });
-  $("today-real-replies").replaceChildren(...(rows.length?rows:[node("p","Bea non ha ancora scritto a nessuno.","muted")]));
-  $("today-more-replies").hidden=repliesShown>8||(today?.actual_auto_replies?.items||[]).length<=8;
+// The feed: what Bea wrote, proposed or left unanswered. Two judgements each: was the choice
+// right, and what would the owner have written. An older server knows only the first one.
+let feed=[],feedMore=false,feedFull=null,feedFilter="all",teaching=null,feedBusy=false;
+const FILTERS={all:"Tutto",wrote:"Ha scritto",silent:"Non ha scritto",taught:"Corretti da te"};
+const wrote=x=>x.state==="accepted"||x.state==="sent";
+const feedShows=x=>feedFilter==="wrote"?wrote(x):feedFilter==="silent"?!wrote(x):feedFilter==="taught"?!!x.taught||!!x.feedback&&x.feedback!=="correct":true;
+function olderFeed(){
+  const seen=new Map((today?.recent_decisions||[]).map(r=>[decisionKey(r),r]));
+  const said=(today?.actual_auto_replies?.items||[]).map(r=>{const d=seen.get(decisionKey(r));seen.delete(decisionKey(r));return {...d,jid:r.jid,mid:r.mid,name:r.name,bea:r.kind==="sticker"?"Sticker":r.reply||"Reazione",state:"accepted",reason:d?.reason,at_ms:r.at*1000}});
+  return [...said,...[...seen.values()].map(d=>({...d,bea:"",at_ms:d.at*1000}))].sort((a,b)=>b.at_ms-a.at_ms);
 }
-$("today-more-replies").onclick=()=>manage($("today-more-replies"),async()=>{repliesShown=100;const d=await call("actual_auto_replies");if(today)today.actual_auto_replies=d;renderActualReplies(d.items||[])});
+async function loadFeed(more=false){
+  if(feedBusy||teaching&&!more)return;feedBusy=true;const epoch=generation;
+  try{
+    const last=feed.at(-1),args=more?{limit:30,before_ms:last?.event_updated_ms}:{limit:Math.min(100,Math.max(30,feed.length))};
+    const d=await call("decisions",args).catch(e=>{if(e.status===401)throw e;return null});
+    if(epoch!==generation||!authenticated)return;
+    feedFull=Array.isArray(d?.items);
+    $("learn-intro").textContent=feedFull?"Dille se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Dille se ha scelto bene.";
+    if(feedFull){feed=more?[...feed,...d.items]:d.items;feedMore=!!d.more}else{feed=olderFeed();feedMore=false}
+    if(!teaching||more)renderFeed();
+  }finally{feedBusy=false}
+}
+function renderFeed(){
+  $("learn-filter").replaceChildren(...Object.entries(FILTERS).map(([key,name])=>{const b=node("button",name,feedFilter===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(feedFilter===key));b.onclick=()=>{feedFilter=key;teaching=null;renderFeed()};return b}));
+  const list=feed.filter(feedShows);
+  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Bea scrive o decide di non scrivere.","muted")]));
+  $("learn-more").hidden=!feedMore;
+}
+function feedRow(x){
+  const el=node("article",null,"said"),head=node("div",null,"entry-head"),body=node("div",null,"said-body"),name=x.name||nameOf(x.jid);
+  head.append(personLink(x.jid,name));
+  const how=x.reason==="started_by_bea"?"ha scritto per prima":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
+  head.append(node("time",ago(x.at_ms/1000)));
+  if(x.incoming||x.media)body.append(bubble(x.incoming||MEDIA[x.media]||"Allegato","theirs"));
+  body.append(x.bea?bubble(x.bea,"mine"):node("p",[wrote(x)?"":"Non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who"));
+  if(x.taught?.answer)body.append(node("small","Tu avresti risposto","who"),bubble(x.taught.answer,"mine yours"));
+  if(x.taught?.note)body.append(node("small",(x.taught.everywhere?"Regola per tutti: ":"Regola per questa chat: ")+x.taught.note,"who"));
+  if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
+  el.append(avatar(name),head,body);return el;
+}
+async function saveChoice(x,label){
+  await call("decision_feedback_save",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,label});
+  x.feedback=label==="remove"?null:label;
+}
+function judge(x){
+  const el=node("div",null,"rate"),mark=(b,on)=>{b.classList.toggle("active",on);b.setAttribute("aria-pressed",String(on));return b};
+  const right=x.feedback==="correct",wrong=!!x.feedback&&!right;
+  el.append(mark(action("Giusto",async()=>{await saveChoice(x,right?"remove":"correct");renderFeed()}),right&&!x.taught?.answer),
+    mark(action("Sbagliato",()=>{teaching=decisionKey(x);renderFeed()}),wrong||!!x.taught?.answer));
+  if(feedFull)el.append(action(x.taught?"Modifica la tua risposta":"Io avrei risposto così",()=>{teaching=decisionKey(x);renderFeed()}));
+  if(wrong)el.append(node("small",decisionFeedbackLabels[x.feedback]||""));
+  return el;
+}
+function teachForm(x){
+  const form=node("form",null,"teach"),chips=node("div",null,"chips"),write=node("div"),answer=node("textarea"),note=node("input"),all=node("input"),everywhere=node("label",null,"check");
+  // The same words to the owner, the labels the server measures.
+  const options=wrote(x)||x.state==="draft_ready"?[["correct","Rispondere, ma in un altro modo"],["should_skip","Non rispondere"],["should_review","Chiedere a me"]]:[["should_reply","Rispondere"],x.state==="skipped"?["should_review","Chiedere a me"]:["should_skip","Non rispondere"]];
+  if(!feedFull&&options[0][0]==="correct")options.shift();
+  let choice=options.some(([k])=>k===x.feedback)?x.feedback:options[0][0];
+  const paint=()=>{chips.replaceChildren(...options.map(([key,name])=>{const b=node("button",name,choice===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(choice===key));b.onclick=()=>{choice=key;paint()};return b}));write.hidden=!feedFull||!["correct","should_reply"].includes(choice)};
+  answer.value=x.taught?.answer||x.bea||"";answer.rows=3;answer.maxLength=1500;answer.setAttribute("aria-label","Io avrei risposto così");
+  note.value=x.taught?.note||"";note.maxLength=400;note.placeholder="Es. non fissare mai un orario senza chiedermelo";note.setAttribute("aria-label","Regola o motivo");
+  all.type="checkbox";all.checked=!!x.taught?.everywhere;everywhere.append(all,node("span","La regola vale con tutti"));
+  write.append(node("label","Io avrei risposto così"),answer);
+  const save=node("button","Insegna a Bea","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
+  form.append(node("strong","Che cosa doveva fare?"),chips,write);
+  if(feedFull)form.append(node("label","Regola o motivo (facoltativo)"),note,everywhere);
+  form.append(buttons);paint();
+  form.onsubmit=e=>{e.preventDefault();manage(save,async()=>{
+    const words=write.hidden||answer.value.trim()===(x.bea||"").trim()?"":answer.value.trim(),rule=note.value.trim();
+    if(choice==="correct"&&!words&&!rule)throw Error("Scrivi come avresti risposto tu, oppure una regola.");
+    // The decision moved on while the owner was writing: take the new one, keep the words.
+    const again=async e=>{
+      const d=feedFull&&e.status!==401?await call("decisions",{limit:100}).catch(()=>null):null,now=d?.items?.find(i=>decisionKey(i)===decisionKey(x));
+      if(!now||now.event_updated_ms===x.event_updated_ms)throw e;
+      Object.assign(x,now);throw Error("Bea ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Bea.");
+    };
+    if((x.reviewable||x.feedback)&&choice!==x.feedback)await saveChoice(x,choice).catch(again);
+    let said="Segnato.";
+    if(feedFull&&(words||rule||x.taught)){
+      const r=await call("answer_teach",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,answer:words,note:rule,everywhere:!!rule&&all.checked}).catch(again);
+      x.taught=words||rule?{answer:words,note:rule,everywhere:!!r.everywhere}:null;
+      said=rule&&all.checked&&!r.everywhere?"Bea la usa solo in questa chat: la regola contiene nomi o numeri.":"Bea lo usa dalla prossima risposta.";
+    }
+    teaching=null;renderFeed();notice(said);await loadLessons();
+  })};
+  return form;
+}
+$("learn-more").onclick=()=>manage($("learn-more"),()=>loadFeed(true));
 
-$("nav-today").onclick=()=>manage($("nav-today"),async()=>{showPage("today");await refreshToday()});
-$("nav-people").onclick=()=>{showPage("people");refresh().catch(e=>notice(e.message))};
-$("home-call").onclick=()=>manage($("home-call"),async()=>{leavePerson();showPage("voice");await refreshVoice(true);$("voice-recipient").focus()});
-$("today-calls").onclick=()=>manage($("today-calls"),async()=>{leavePerson();showPage("voice");await refreshVoice(true)});
+$("nav-today").onclick=()=>manage(null,async()=>{showPage("today");await refreshToday()});
+$("nav-learn").onclick=()=>showPage("learn");
+$("nav-people").onclick=()=>{leavePerson();showPage("people");refresh().catch(e=>notice(e.message))};
+$("nav-voice").onclick=()=>manage(null,async()=>{showPage("voice");await refreshVoice(true)});
+$("nav-plugins").onclick=()=>showPage("plugins");

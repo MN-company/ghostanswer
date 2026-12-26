@@ -1,6 +1,7 @@
 //! Isolated v12 qualification daemon. No automatic messages or call answering.
 mod store;
 mod gemini;
+mod voice_delegate;
 mod gmail;
 mod config;
 mod operator;
@@ -41,7 +42,6 @@ mod history;
 mod stop_signals;
 mod jpeg_privacy;
 mod policy_window;
-mod global_mode;
 mod contact_rank;
 mod live_queue;
 mod intent;
@@ -69,6 +69,7 @@ mod cost_router;
 mod cost_ledger;
 mod command_engine;
 mod contact_profile;
+mod plugins;
 mod self_context;
 mod credentials;
 mod auth_headers;
@@ -126,7 +127,7 @@ impl EventHandler for Observer {
                 });
             }
             Event::OfflineSyncInterrupted(_)=>{autopilot::transition_ready(&self.live_ready,autopilot::ReadinessEvent::Interrupted);ops_log::emit("whatsapp","sync","live_gate_closed",1,0);}
-            Event::Messages(batch) if autopilot::enabled()||learning::enabled()||organizer::self_enabled()=>{
+            Event::Messages(batch)=>{
                 for m in batch.iter(){
                     if !autopilot::allow_live_event(self.live_ready.load(Ordering::Acquire)&&self.connected.load(Ordering::Acquire),matches!(batch.origin,BatchOrigin::Live),m.info.is_offline){continue}
                     if m.ephemeral_expiration.unwrap_or(0)>0||m.message.is_view_once()||m.message.is_ephemeral(){continue}
@@ -136,7 +137,7 @@ impl EventHandler for Observer {
                         if autopilot::enabled()&&(m.message.text_content().is_some()||base.image_message.is_set()||base.audio_message.is_set()||base.video_message.is_set()||base.document_message.is_set()||base.sticker_message.is_set()){
                             let _=self.store.observe_owner_activity(&chat,&m.info.id.to_string(),m.info.timestamp.as_millis() as i64);
                         }
-                        if organizer::self_enabled()&&organizer::owner_chat(&self.client,&chat){
+                        if organizer::owner_chat(&self.client,&chat){
                             if let Some(r)=base.reaction_message.as_option(){
                                 if let Some(id)=r.key.as_option().and_then(|k|k.id.as_deref()){let _=proactive::react(&self.store,id,r.text.as_deref().unwrap_or(""));}
                                 continue
@@ -232,7 +233,7 @@ async fn auth(State(s):State<Arc<App>>,req:Request,next:Next)->Response {
     res
 }
 async fn health(State(s):State<Arc<App>>)->Json<Value> {
-    Json(json!({"release":concat!("v",env!("CARGO_PKG_VERSION"),"-native"),"guardian":s.guardian.status(),"session_count":1,"client_running":s.client_running.load(Ordering::Acquire),"connected":s.connected.load(Ordering::Acquire),"writes_enabled":s.writes,"ingest_errors":s.ingest_errors.load(Ordering::Relaxed),"production_ready":false,"mcp_parity":false,"gemini_voice_configured":crate::config::google("V12_ENABLE_GEMINI"),"gemini_voice_verified":false}))
+    Json(json!({"release":concat!("v",env!("CARGO_PKG_VERSION"),"-native"),"guardian":s.guardian.status(),"session_count":1,"client_running":s.client_running.load(Ordering::Acquire),"connected":s.connected.load(Ordering::Acquire),"writes_enabled":s.writes,"ingest_errors":s.ingest_errors.load(Ordering::Relaxed),"production_ready":false,"mcp_parity":false,"gemini_voice_configured":crate::config::google(),"gemini_voice_verified":false}))
 }
 async fn pairing(State(s):State<Arc<App>>)->ApiResult<Json<Value>>{
     let q=s.qr.lock().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -361,39 +362,11 @@ fn shareable_call_context(store:&Store,recipient:&str,grant:&Value)->Result<Valu
     ensure!(serde_json::to_string(&result)?.len()<=10000,"context size");
     Ok(json!(result))
 }
-fn incoming_shared_facts(store:&Store,identities:&[String])->Result<Vec<Value>>{
-    let mut facts=Vec::new();
-    for record in store.memory_candidates(None)?{
-        let d=&record["data"];
-        if d["shareable"]!=true||!workspace::current(&record)||!d["allowed_chat_jids"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_str().is_some_and(|id|identities.iter().any(|j|j==id)))){continue}
-        if let Some(text)=d["text"].as_str().filter(|t|!t.is_empty()&&t.len()<=500){
-            let label=d["label"].as_str().filter(|l|!l.is_empty()&&l.len()<=100).unwrap_or("owner-approved memory");
-            facts.push(json!({"label":label,"text":text,"expires_at":d["valid_until"]}));
-            if facts.len()>=12{break}
-        }
-    }
-    Ok(facts)
-}
-async fn inbound_voice_context(s:&App,peer:&str)->Vec<Value>{
+/// The chat with the person on the phone, under both of its verified addresses.
+async fn call_chats(s:&App,peer:&str)->Vec<String>{
     let mut ids=vec![peer.to_owned()];
-    if let Some((pn,lid))=native_ops::verified_identity(s,peer).await{
-        if !ids.contains(&pn){ids.push(pn)}if !ids.contains(&lid){ids.push(lid)}
-    }
-    let mut facts=incoming_shared_facts(&s.store,&ids).unwrap_or_default();
-    // Calendar sharing is OFF unless the owner explicitly configures exact recipient
-    // IDs and selected calendar aliases. A caller cannot grant access by speaking.
-    let allowed=std::env::var("V13_VOICE_CALENDAR_ALLOWLIST").unwrap_or_default();
-    let authorized=allowed.split(',').map(str::trim).any(|a|!a.is_empty()&&ids.iter().any(|j|j==a));
-    if authorized{
-        let provider=std::env::var("V13_VOICE_CALENDAR_PROVIDER").unwrap_or_default();
-        let aliases=std::env::var("V13_VOICE_CALENDAR_IDS").unwrap_or_default();
-        let aliases=aliases.split(',').map(str::trim).filter(|a|!a.is_empty()).take(5).collect::<Vec<_>>();
-        if matches!(provider.as_str(),"google"|"icloud")&&!aliases.is_empty(){
-            let now=chrono::Utc::now();let grant=json!({"provider":provider,"calendar_ids":aliases,"start":now.to_rfc3339(),"end":(now+chrono::Duration::days(7)).to_rfc3339()});
-            if let Ok(Ok(snapshot))=tokio::time::timeout(Duration::from_secs(4),calendar::call_context(&s.calendar,&grant)).await{facts.push(snapshot);}
-        }
-    }
-    facts
+    if let Some((pn,lid))=native_ops::verified_identity(s,peer).await{for id in [pn,lid]{if !ids.contains(&id){ids.push(id)}}}
+    ids
 }
 fn dial_failure(s:&App,stage:&str,status:StatusCode)->StatusCode{
     // Only fixed stage labels and HTTP status; never log contacts, objectives or secrets.
@@ -447,18 +420,18 @@ async fn dial(State(s):State<Arc<App>>,Json(q):Json<Dial>)->ApiResult<Json<Value
             context.as_array_mut().ok_or(StatusCode::UNPROCESSABLE_ENTITY)?.push(info);
         }
         config["shareable_context"]=context;}
-    if q.objective.is_some(){config["live_model"]=json!(provider_http::selected_model(&s.store,"live").map_err(|_|StatusCode::BAD_GATEWAY)?);}
+    if q.objective.is_some(){let ids=call_chats(&s,&recipient).await;config["caller"]=voice_delegate::caller(&s.store,&ids);config["chat_jids"]=json!(ids);config["live_model"]=json!(provider_http::selected_model(&s.store,"live").map_err(|_|StatusCode::BAD_GATEWAY)?);}
     let session=match q.objective.as_deref(){Some(o)=>Some(gemini::connect(&s.store,o,&config,duration).await.map_err(|e|if e.to_string().contains("budget")||e.to_string().contains("price"){dial_failure(&s,"provider_budget",StatusCode::TOO_MANY_REQUESTS)}else{dial_failure(&s,"gemini_setup",StatusCode::BAD_GATEWAY)})?),None=>None};
     allow_write(&s)?;
     if !s.store.claim_bound(&request_id,&fp).map_err(|_|StatusCode::CONFLICT)?{let mut v=s.store.replay(&request_id,&fp).map_err(|_|StatusCode::CONFLICT)?.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;v["call_id"]=v["message_id"].clone();return Ok(Json(v))}
-    let (tx,rx)=async_channel::bounded::<Vec<i16>>(3);let (out_tx,out_rx)=async_channel::bounded::<Vec<i16>>(8);
+    let (tx,rx)=async_channel::bounded::<Vec<i16>>(3);let (out_tx,out_rx)=async_channel::bounded::<Vec<i16>>(50);
     let flush=rx.clone();
     let voip=s.client.voip();
     let handle=match tokio::time::timeout(Duration::from_secs(30),voip.call(&peer).audio(rx,out_tx).start()).await{Ok(Ok(h))=>h,Err(_)=>{let _=s.store.finish(&request_id,"unknown_no_retry","");return Err(dial_failure(&s,"voip_setup_timeout",StatusCode::GATEWAY_TIMEOUT))},Ok(Err(e))=>{let _=s.store.finish(&request_id,"unknown_no_retry","");return Err(dial_failure(&s,voip_failure_stage(&e),StatusCode::BAD_GATEWAY))}};
     let ai=session.is_some();
     let id=register_call(s.clone(),&mut slot,handle,tx.clone(),out_rx.clone(),ai,&recipient,"outbound",duration).await?;
     let h=slot.as_ref().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?.handle.clone();
-    if let Some(session)=session{start_ai(h.clone(),session,out_rx,tx,flush,s.store.clone(),id.clone(),ring);}
+    if let Some(session)=session{start_ai(h.clone(),session.with_app(s.clone()),out_rx,tx,flush,s.store.clone(),id.clone(),ring);}
     drop(slot);
     // A dormant handle is not proof of relay setup. Catch immediate failure.
     let ended_early=tokio::time::timeout(Duration::from_millis(900),h.wait_ended()).await.is_ok();
@@ -478,19 +451,18 @@ async fn answer_impl(s:Arc<App>,id:String,objective:Option<String>)->ApiResult<J
         o.get(&id).filter(|(_,t)|t.elapsed()<Duration::from_secs(30)).cloned().ok_or(StatusCode::NOT_FOUND)?};
     let (duration,ring,mut config)=if objective.is_some(){s.store.call_budget(600).map_err(|_|{if let Ok(mut offers)=s.offers.lock(){offers.remove(&id);}StatusCode::FORBIDDEN})?}else{(180,30,json!({}))};
     config["call_direction"]=json!("inbound");
-    if objective.is_some(){config["shareable_context"]=json!(inbound_voice_context(&s,&call.from.to_string()).await); }
-    if objective.is_some(){config["live_model"]=json!(provider_http::selected_model(&s.store,"live").map_err(|_|StatusCode::BAD_GATEWAY)?);}
+    if objective.is_some(){let ids=call_chats(&s,&call.from.to_string()).await;config["caller"]=voice_delegate::caller(&s.store,&ids);config["chat_jids"]=json!(ids);config["live_model"]=json!(provider_http::selected_model(&s.store,"live").map_err(|_|StatusCode::BAD_GATEWAY)?);}
     let session=match objective.as_deref(){Some(o)=>match tokio::time::timeout(Duration::from_secs(30).saturating_sub(offered_at.elapsed()),gemini::connect(&s.store,o,&config,duration)).await{Ok(Ok(session))=>Some(session),_=>{if let Ok(mut offers)=s.offers.lock(){offers.remove(&id);}return Err(StatusCode::BAD_GATEWAY)}},None=>None};
     // Recheck the live offer after provider setup; a phone answer or manual decision may have removed it.
     if s.offers.lock().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.remove(&id).is_none()||offered_at.elapsed()>=Duration::from_secs(30){return Err(StatusCode::GONE)}
     allow_write(&s)?;
-    let (tx,rx)=async_channel::bounded::<Vec<i16>>(3);let (out_tx,out_rx)=async_channel::bounded::<Vec<i16>>(8);
+    let (tx,rx)=async_channel::bounded::<Vec<i16>>(3);let (out_tx,out_rx)=async_channel::bounded::<Vec<i16>>(50);
     let flush=rx.clone();
     let voip=s.client.voip();
     let handle=tokio::time::timeout(Duration::from_secs(30),voip.accept(&call).audio(rx,out_tx).start()).await.map_err(|_|StatusCode::GATEWAY_TIMEOUT)?.map_err(|_|StatusCode::BAD_GATEWAY)?;
     let ai=session.is_some();
     let id=register_call(s.clone(),&mut slot,handle,tx.clone(),out_rx.clone(),ai,&call.from.to_string(),"inbound",duration).await?;
-    if let Some(session)=session{let h=slot.as_ref().unwrap().handle.clone();start_ai(h,session,out_rx,tx,flush,s.store.clone(),id.clone(),ring);}
+    if let Some(session)=session{let h=slot.as_ref().unwrap().handle.clone();start_ai(h,session.with_app(s.clone()),out_rx,tx,flush,s.store.clone(),id.clone(),ring);}
     Ok(Json(json!({"call_id":id,"state":"accepted","media_verified":false})))
 }
 fn start_ai(handle:Arc<CallHandle>,session:gemini::Socket,source:async_channel::Receiver<Vec<i16>>,sink:async_channel::Sender<Vec<i16>>,flush:async_channel::Receiver<Vec<i16>>,store:Arc<Store>,call_id:String,ring:u64){
@@ -722,7 +694,7 @@ async fn run_once()->Result<bool> {
     let (history_jobs,history_rx)=tokio::sync::mpsc::channel(4);
     let _history=tokio::spawn(history::run(store.clone(),ingest_errors.clone(),history_rx));
     let _subscription=client.subscribe_handler(Arc::new(Observer{connected:connected.clone(),qr:qr.clone(),offers:offers.clone(),seen_offers:Mutex::new(HashMap::new()),store:store.clone(),live_ready:AtomicBool::new(false),jobs,self_jobs,history_jobs,client:client.clone(),errors:ingest_errors.clone()}));
-    let state=Arc::new(App{root:root.clone(),guardian:Arc::new(guardian::Guardian::new(crate::config::on("V14_GUARDIAN_RECOVERY"))),calendar:calendar::Calendar::new(root.clone(),store.clone())?,token,mcp_token,client,connected,qr,store,offers,call:AsyncMutex::new(None),writes:crate::config::allowed("V12_ENABLE_WRITES"),ingest_errors,client_running:AtomicBool::new(true)});
+    let state=Arc::new(App{root:root.clone(),guardian:Arc::new(guardian::Guardian::new(true)),calendar:calendar::Calendar::new(root.clone(),store.clone())?,token,mcp_token,client,connected,qr,store,offers,call:AsyncMutex::new(None),writes:crate::config::allowed("V12_ENABLE_WRITES"),ingest_errors,client_running:AtomicBool::new(true)});
     gemini_decisions::qualify_startup(&state.store).await;
     let _guardian_monitor=tokio::spawn(guardian::monitor(state.clone()));
     let _adaptive_feedback=tokio::spawn(guardian::supervise_local(state.clone(),"adaptive_feedback",adaptive_feedback::run));
@@ -798,8 +770,6 @@ mod contextual_send_tests {
 #[cfg(test)]mod call_context_tests{use super::*;#[test]fn expired_fact_rejected(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let expired=json!({"facts":[{"label":"x","text":"x","source":"owner","expires_at":"2000-01-01T00:00:00Z"}]});assert!(shareable_call_context(&st,"1@s.whatsapp.net",&expired).is_err());let valid=json!({"facts":[{"label":"x","text":"x","source":"owner","expires_at":"2099-01-01T00:00:00Z"}]});assert_eq!(shareable_call_context(&st,"1@s.whatsapp.net",&valid).unwrap().as_array().unwrap().len(),1);}}
 
 #[cfg(test)]mod outbound_voip_error_tests{use super::*;#[test]fn stable_non_pii_error_categories(){use whatsapp_rust::CallError;assert_eq!(voip_failure_stage(&CallError::MissingDeviceIdentity),"voip_missing_device_identity");assert_eq!(voip_failure_stage(&CallError::NoDevices),"voip_no_devices");assert_eq!(voip_failure_stage(&CallError::Media("no known LID for the PN callee; cannot derive media keys")),"voip_missing_peer_lid");assert_eq!(voip_failure_stage(&CallError::Setup("private payload".into())),"voip_device_or_crypto_setup");}}
-
-#[cfg(test)]mod incoming_voice_scope_tests{use super::*;#[test]fn no_memory_disclosure_without_exact_grant(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.save_record("memory",None,json!({"text":"private fixture","confirmed_by_user":true})).unwrap();s.save_record("memory",None,json!({"text":"shared fixture","confirmed_by_user":true,"shareable":true,"allowed_chat_jids":["123@s.whatsapp.net"]})).unwrap();assert!(incoming_shared_facts(&s,&["456@s.whatsapp.net".into()]).unwrap().is_empty());let f=incoming_shared_facts(&s,&["123@s.whatsapp.net".into()]).unwrap();assert_eq!(f.len(),1);assert_eq!(f[0]["text"],"shared fixture");}}
 
 #[cfg(test)]mod routing_store_tests{use super::*;#[test]fn persisted_policy_validation(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();assert_eq!(routing_settings(&st).unwrap()["default_delay"],15);let good=json!({"default_delay":15,"unknown_delay":20,"rules":{"123@lid":"manual","456@s.whatsapp.net":2}});assert_eq!(save_routing(&st,&good).unwrap(),good);assert_eq!(routing_settings(&st).unwrap(),good);assert!(save_routing(&st,&json!({"default_delay":30,"unknown_delay":20,"rules":{}})).is_err());assert!(save_routing(&st,&json!({"default_delay":15,"unknown_delay":20,"rules":{"123@g.us":2}})).is_err());assert_eq!(routing_settings(&st).unwrap(),good);}}
 

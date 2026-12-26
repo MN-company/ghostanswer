@@ -23,7 +23,7 @@ const LOOKBACK_MS:i64=i64::MAX; // all locally retained, post-consent authorized
 const LIVE_WINDOW_MS:i64=5*60_000;
 const SETTLE_MS:i64=30_000;
 const IDLE_SECS:u64=60;
-pub fn enabled()->bool{crate::config::ai("V15_MEMORY_BACKFILL")}
+pub fn enabled()->bool{crate::config::ai()}
 pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{
  // A new cursor deliberately revisits inputs that the old keyword-only scan ignored.
  sql_query("CREATE TABLE IF NOT EXISTS memory_gemini_seen(chat TEXT NOT NULL,mid TEXT NOT NULL,source_ms INTEGER NOT NULL,PRIMARY KEY(chat,mid))").execute(c)?;
@@ -124,7 +124,6 @@ fn scope_allowed_mode(st:&Store,chat:&str,p:&Value,full:bool)->Result<bool>{
  let mut c=st.read()?;
  Ok(sql_query("SELECT COUNT(*) AS n FROM group_directory WHERE jid=?").bind::<Text,_>(chat).get_result::<Count>(&mut *c)?.n==1)
 }
-fn memory_mode_allowed(st:&Store,chat:&str,full:bool)->bool{full||crate::global_mode::permits_chat(st,"messages",chat)}
 fn eligible_sql(full:bool)->String{
  if !full{return ELIGIBLE.to_owned()}
  // Preserve media, automation provenance, source identity, timestamp and cursor filters.
@@ -155,7 +154,6 @@ fn batch_window_ranked(st:&Store,now:i64,window:i64,full:bool,dense:bool)->Resul
  };
  let mut selected=Vec::new();let mut chat=None;let mut policy=Value::Null;let mut bytes=0usize;
  for head in heads{
-  if !memory_mode_allowed(st,&head.chat,full){continue}
   let p=st.policy(&head.chat)?;
   if !scope_allowed_mode(st,&head.chat,&p,full)?{continue}
   if !full&&!crate::policy_window::allows(&p["active_window"],now){continue}
@@ -303,7 +301,7 @@ async fn semantic_review(st:&Store,rows:&[Row],policy:&Value,model:&str,proposal
  if proposals.is_empty(){return Ok((proposals,0))}
  let chat=&rows[0].chat;
  let now=chrono::Utc::now().timestamp_millis();
- ensure!(!st.pause()?&&memory_mode_allowed(st,chat,full_history_provider())&&st.policy(chat)?==*policy&&scope_allowed(st,chat,policy)?&&rows.iter().all(|r|permitted(policy,r.source_ms,now)),"memory_policy_changed");
+ ensure!(!st.pause()?&&st.policy(chat)?==*policy&&scope_allowed(st,chat,policy)?&&rows.iter().all(|r|permitted(policy,r.source_ms,now)),"memory_policy_changed");
 
  let (candidates,source_pool)=review_bundle(rows,&proposals);
  if crate::gemini_decisions::enabled(){
@@ -314,7 +312,7 @@ async fn semantic_review(st:&Store,rows:&[Row],policy:&Value,model:&str,proposal
    questions.insert(format!("duplicate_{i}"),crate::gemini_decisions::noul(&format!("Is candidate {i} semantically redundant with an existing current memory about the SAME subject, without introducing any new useful fact or correction?")));
    questions.insert(format!("conflict_{i}"),crate::gemini_decisions::noul(&format!("Does candidate {i} contradict a current memory about the SAME subject and same time frame? A documented change or correction must be flagged for review, not silently discarded. Different people and times are not contradictions.")));
   }}
-  ensure!(!st.pause()?&&st.policy(chat)?==*policy&&memory_mode_allowed(st,chat,full_history_provider()),"memory_policy_changed");
+  ensure!(!st.pause()?&&st.policy(chat)?==*policy,"memory_policy_changed");
   let answers=crate::gemini_decisions::evaluate(st,"memory_backfill",&json!({"candidates":candidates,"source_pool":source_pool,"existing_current":prior}),Value::Object(questions),std::time::Duration::from_secs(8)).await?;
   let total=proposals.len();
   let kept=proposals.into_iter().enumerate().filter_map(|(i,mut p)|{
@@ -360,7 +358,7 @@ async fn extract(st:&Store,rows:&[Row],policy:&Value)->Result<(Vec<Proposal>,Opt
   let model=&model;
   let chat=&rows[0].chat;
   let now=chrono::Utc::now().timestamp_millis();
-  ensure!(!st.pause()?&&memory_mode_allowed(st,chat,full_history_provider())&&st.policy(chat)?==*policy&&scope_allowed(st,chat,policy)?&&rows.iter().all(|r|permitted(policy,r.source_ms,now)),"memory_policy_changed");
+  ensure!(!st.pause()?&&st.policy(chat)?==*policy&&scope_allowed(st,chat,policy)?&&rows.iter().all(|r|permitted(policy,r.source_ms,now)),"memory_policy_changed");
 
   let mut config=crate::provider_http::generation_config(false);
   config["responseMimeType"]=json!("application/json");
@@ -444,11 +442,11 @@ fn commit_mode(st:&Store,rows:&[Row],policy:&Value,proposals:&[Proposal],now:i64
 // An explicit owner preview calls the same extractor/validator but never writes
 // memory, source cursors or schedules. The existing provider quota still applies.
 pub async fn preview(s:&crate::App,chat:&str)->Result<Value>{
- ensure!(crate::config::ai("V12_ENABLE_GEMINI_DRAFT"),"Gemini drafts disabled");
+ ensure!(crate::config::ai(),"Gemini drafts disabled");
  ensure!(crate::autopilot::private_chat(chat)||crate::autopilot::group_chat(chat),"exact chat required");
  let st=&s.store;
  let now=chrono::Utc::now().timestamp_millis();let p=st.policy(chat)?;
- ensure!(scope_allowed(st,chat,&p)?&&(full_history_provider()||(p["learn_memory"]==true&&p["paused"]==false))&&!st.pause()?&&memory_mode_allowed(st,chat,full_history_provider()),"memory preview not permitted");
+ ensure!(scope_allowed(st,chat,&p)?&&(full_history_provider()||(p["learn_memory"]==true&&p["paused"]==false))&&!st.pause()?,"memory preview not permitted");
  let rows={
   let mut c=st.read()?;
   let query=eligible_sql(full_history_provider()).replace("AND NOT EXISTS(SELECT 1 FROM memory_gemini_seen b WHERE b.chat=m.chat AND b.mid=m.id)","");
@@ -467,7 +465,7 @@ pub async fn preview(s:&crate::App,chat:&str)->Result<Value>{
  if selected.is_empty(){return Ok(json!({"state":"no_eligible_input","messages_examined":0,"memories":[],"sent":false,"saved":false}))}
  let (proposals,model,attempts,raw,rejections)=extract(st,&selected,&p).await?;
  let contact_name=st.memory_contact_name(&selected[0].chat)?;
- ensure!(st.policy(chat)?==p&&!st.pause()?&&memory_mode_allowed(st,chat,full_history_provider()),"memory_policy_changed");
+ ensure!(st.policy(chat)?==p&&!st.pause()?,"memory_policy_changed");
  let items=proposals.iter().map(|p|{
   let sources=p.sources.iter().map(|src|{let r=&selected[src.index];json!({"message_id":r.mid,"excerpt":src.excerpt,"speaker":speaker(&selected,src.index),"timestamp_ms":r.source_ms})}).collect::<Vec<_>>();
   let subject_name=match p.subject.as_str(){"owner"=>"Owner".to_owned(),"contact"=>contact_name.clone(),"shared"=>format!("Owner e {}",contact_name),_=>contact_name.clone()};
@@ -515,11 +513,11 @@ async fn cycle(st:&Store,prefer_live:bool)->Result<Value>{
  let rows=if live{recent}else{batch_window_ranked(st,now,LOOKBACK_MS,full,full&&!prefer_live)?};
  if rows.is_empty(){return Ok(snapshot("no_eligible_input",0,0,0))}
  let chat=&rows[0].chat;let p=st.policy(chat)?;
- if st.pause()?||!scope_allowed(st,chat,&p)?||!memory_mode_allowed(st,chat,full_history_provider())||!rows.iter().all(|r|permitted(&p,r.source_ms,now)){return Ok(snapshot("deferred_policy",0,0,0))}
+ if st.pause()?||!scope_allowed(st,chat,&p)?||!rows.iter().all(|r|permitted(&p,r.source_ms,now)){return Ok(snapshot("deferred_policy",0,0,0))}
  let submitted=evidence(&rows).len();
  schedule(st,chat,"attempted",now,0,0)?;
  let (proposals,model,attempts,raw,rejections)=extract(st,&rows,&p).await?;
- if st.pause()?||!memory_mode_allowed(st,chat,full_history_provider()){return Ok(snapshot("deferred_policy",0,submitted,0))}
+ if st.pause()?{return Ok(snapshot("deferred_policy",0,submitted,0))}
  let finished=chrono::Utc::now().timestamp_millis();
  let made=commit(st,&rows,&p,&proposals,finished)?;
  schedule(st,chat,"evaluated",finished,rows.len(),made)?;
@@ -554,7 +552,7 @@ pub async fn run(s:Arc<crate::App>){
   };
   let mut snapshot=snapshot;
   if snapshot["state"]=="evaluated"{prefer_live=!prefer_live;}
-  snapshot["activation"]=json!({"backfill_enabled":crate::config::ai("V15_MEMORY_BACKFILL"),"provider_enabled":crate::config::ai("V15_MEMORY_GEMINI"),"retrospective_provider_enabled":full_history_provider(),"global_pause":s.store.pause().ok(),"automatic_approval":false});
+  snapshot["activation"]=json!({"backfill_enabled":crate::config::ai(),"provider_enabled":crate::config::ai(),"retrospective_provider_enabled":full_history_provider(),"global_pause":s.store.pause().ok(),"automatic_approval":false});
   if let Ok(coverage)=coverage(&s.store){snapshot["coverage"]=coverage;}
   snapshot["batch_schedule"]=batch_schedule(&s.store).unwrap_or(Value::Null);
   snapshot["extraction_routing"]=json!({"interactive_fallback":false,"valid_empty_is_terminal":true,"same_model_repair":true});

@@ -165,7 +165,7 @@ fn sticker_guard(st:&Store,guard:Option<&StickerGuard>,chat:&str,sticker:&str)->
  if let Some(g)=guard{
   ensure!(st.owner_hold(chat)?<=chrono::Utc::now().timestamp_millis(),"owner active");
   ensure!(crate::autopilot::enabled()&&crate::context_engine::grants_current(st,chat,&g.memory),"sticker authorization changed");
-  ensure!(g.job.chat==chat&&g.policy["mode"]=="automatic"&&crate::autopilot::eligible(&g.policy,&g.job)&&st.policy(chat)?==g.policy&&!st.pause()?&&crate::global_mode::permits_chat(st,"messages",chat),"sticker policy changed");
+  ensure!(g.job.chat==chat&&g.policy["mode"]=="automatic"&&crate::autopilot::eligible(&g.policy,&g.job)&&st.policy(chat)?==g.policy&&!st.pause()?,"sticker policy changed");
   ensure!(crate::autopilot::private_chat(chat)&&g.policy["allow_freeform"]==true&&g.policy["stickers_enabled"]!=false&&sticker.len()==64,"sticker not approved");
   let c=st.conversation(chat,20)?;ensure!(c["reply_to"]==g.job.id&&c["context_fingerprint"]==g.fp,"sticker context changed");
  }Ok(())

@@ -152,13 +152,13 @@ submit("passkey-register-form",async()=>{
 async function loadAccountSettings(){
   const epoch=generation;const d=await call("account_status");if(epoch!==generation||!authenticated)return;
   const configured=d.password_configured===true;
-  $("passkey-settings").hidden=false;
   $("passkey-register-form").hidden=!(configured&&d.passkeys_enabled===true&&passkeySupported());
   $("passkey-status").textContent=!configured?"Imposta prima una password.":!passkeySupported()?"Il browser non supporta WebAuthn.":d.passkeys_enabled!==true?"Passkey non ancora abilitate sul server. Puoi continuare a usare la password.":`Passkey registrate: ${d.passkey_count||0}. Puoi usarle per recuperare una password dimenticata.`;
   $("current-password-field").hidden=!configured;$("current-password").required=configured;
   $("recovery-key-form").hidden=!configured;
   $("recovery-key-status").textContent=d.recovery_key_configured===true?"Chiave di recupero attiva. Puoi sostituirla se l’hai persa.":"Nessuna chiave di recupero attiva. Creane una e salvala.";
-  $("account-status").textContent=configured?"":"Imposta una password personale. Non sarà più necessario usare la chiave del server.";
+  $("recovery-mail-status").textContent=d.mail_recovery===true?"Pronto: lo chiedi dalla pagina di accesso.":"Per averlo collega Resend in Plugin.";
+  $("account-status").textContent=configured?"Vale su tutti i tuoi dispositivi.":"Imposta una password personale.";
   $("account-save").textContent=configured?"Cambia password":"Crea password";
 }
 submit("account-form",async()=>{
@@ -167,7 +167,7 @@ submit("account-form",async()=>{
   const d=await call("account_status");
   await call(d.password_configured?"account_change":"account_setup",{password,current_password:$("current-password").value},20000);
   $("current-password").value=$("new-password").value=$("confirm-password").value="";
-  stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Sugli altri dispositivi entra con quella nuova.");
+  $("password-change").open=false;stopEvents();startEvents();await loadAccountSettings();notice("Password salvata. Sugli altri dispositivi entra con quella nuova.");
 });
 async function restoreSession(){
   const attempt=generation;
@@ -181,6 +181,19 @@ function updatePrivacyShield(){
 try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")==="on"}catch{}
 $("privacy-shield").onchange=()=>{try{localStorage.setItem("bea_privacy_shield",$("privacy-shield").checked?"on":"off")}catch{}updatePrivacyShield()};
 window.addEventListener("blur",updatePrivacyShield);window.addEventListener("focus",updatePrivacyShield);document.addEventListener("visibilitychange",updatePrivacyShield);
+// A page left open keeps its old code: when a newer one is online, take it, unless something is being written.
+let codeTag=null;
+const codeVersion=()=>fetch("/dashboard.js",{method:"HEAD",cache:"no-store"}).then(r=>r.ok?r.headers.get("etag"):null).catch(()=>null);
+codeVersion().then(tag=>{codeTag=tag});
+function busyWriting(){
+  if(selected||teaching||!$("call-sheet").hidden||["plugins","settings","memory","search"].includes(view))return true;
+  return [...document.querySelectorAll("#app input:not([type=checkbox]),#app textarea")].some(e=>e===document.activeElement||e.dataset.touched||e.closest("details[open]")&&e.value!==e.defaultValue);
+}
+async function takeNewCode(){
+  if(document.hidden||busyWriting())return;
+  const tag=await codeVersion();if(tag&&codeTag&&tag!==codeTag&&!document.hidden&&!busyWriting())location.reload();
+}
+document.addEventListener("visibilitychange",()=>{takeNewCode()});setInterval(takeNewCode,300000);
 restoreSession().finally(updatePrivacyShield);
 setInterval(()=>{if(authenticated&&!$("app").hidden&&!document.hidden){refresh().catch(e=>notice(e.message));refreshToday().catch(e=>notice(e.message));refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}},30000);
 document.addEventListener("visibilitychange",()=>{if(document.hidden){stopEvents();return}if(authenticated&&!$("app").hidden){startEvents();refresh().catch(e=>notice(e.message));refreshToday().catch(()=>{});refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}});

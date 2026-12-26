@@ -115,7 +115,6 @@ async fn semantic_audit(st:&Store)->Result<Value>{
  let start_turn=SEMANTIC_CURSOR.fetch_add(1,Ordering::Relaxed);let start=start_turn%chats.len();
  let chat=&chats[start].chat;let p=st.policy(chat)?;
  let full=crate::memory_backfill::full_history_provider();
- if !full&&!crate::global_mode::permits_chat(st,"messages",chat){return Ok(json!({"state":"no_eligible_chat"}))}
  let records=comparison_set(review_pool(st,chat,&p,full)?,start_turn/chats.len());
  if records.len()<2||st.pause()?||st.policy(chat)?!=p{return Ok(json!({"state":"no_eligible_chat"}))}
  let mut q=serde_json::Map::new();

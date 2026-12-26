@@ -178,14 +178,14 @@ impl Store{
 }
 fn media_guard(s:&App,chat:&str,guard:Option<(&crate::autopilot::Job,&Value)>)->Result<()>{
     if let Some((j,p))=guard{
-        ensure!(j.chat==chat&&p["media_enabled"]==true&&crate::autopilot::enabled()&&crate::autopilot::eligible(p,j)&&s.store.policy(chat)?==*p&&!s.store.pause()?&&crate::global_mode::permits_chat(&s.store,"messages",chat),"media_authorization_changed");
+        ensure!(j.chat==chat&&p["media_enabled"]==true&&crate::autopilot::enabled()&&crate::autopilot::eligible(p,j)&&s.store.policy(chat)?==*p&&!s.store.pause()?,"media_authorization_changed");
         ensure!(s.store.owner_hold(chat)?<=chrono::Utc::now().timestamp_millis(),"owner active");
         ensure!(s.store.conversation(chat,20)?["reply_to"]==j.id,"stale context");
     }Ok(())
 }
 pub(crate) async fn interpret(s:&App,a:&Value)->Result<Value>{interpret_guarded(s,a,None).await}
 async fn interpret_guarded(s:&App,a:&Value,guard:Option<(&crate::autopilot::Job,&Value)>)->Result<Value>{
-    ensure!(crate::config::ai("V12_ENABLE_GEMINI_MEDIA"),"provider media interpretation disabled");
+    ensure!(crate::config::ai(),"provider media interpretation disabled");
     let chat=arg(a,"chat_jid")?;let id=arg(a,"message_id")?;
     media_guard(s,chat,guard)?;
     let ctx=s.store.context(id,Some(chat),0,0)?;

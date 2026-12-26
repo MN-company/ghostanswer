@@ -31,10 +31,8 @@ impl Links{
         self.live.iter().find(|l|l.expires>at&&l.epoch==epoch&&bool::from(l.digest.as_bytes().ct_eq(d.as_bytes()))).map(|l|(d.clone(),l.expires))
     }
 }
-fn config()->Option<(String,String)>{
-    let get=|n|std::env::var(n).ok().map(|v:String|v.trim().to_owned()).filter(|v|!v.is_empty()&&!v.chars().any(char::is_control));
-    Some((get("RESEND_API_KEY")?,get("WACOPILOT_OWNER_EMAIL").filter(|v|v.contains('@'))?))
-}
+/// The address and the key the owner saved among the plugins.
+fn config()->Option<(String,String)>{crate::credentials::pair("RESEND").ok()}
 pub(super) fn configured()->bool{config().is_some()}
 pub(super) fn grant(h:&HeaderMap,epoch:&str,at:i64)->Option<(String,i64)>{
     let code=crate::auth_headers::bearer(h).filter(|v|valid_cookie(v))?;
@@ -48,10 +46,25 @@ fn message(to:&str,origin:&str,code:&str)->Value{
 async fn send(api:&str,key:&str,body:&Value)->Result<()>{
     let http=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent("bea").timeout(Duration::from_secs(15)).build()?;
     let r=http.post(api).bearer_auth(key).json(body).send().await.map_err(|_|anyhow::anyhow!("mail_unreachable"))?;
-    ensure!(r.status().is_success(),"mail_http_{}",r.status().as_u16());Ok(())
+    let status=r.status();if status.is_success(){return Ok(())}
+    // Resend uses 403 both for a wrong key and for an address it will not write to.
+    let other_address=status==StatusCode::FORBIDDEN&&r.json::<Value>().await.is_ok_and(|v|v["name"]=="validation_error");
+    anyhow::bail!("mail_http_{}{}",status.as_u16(),if other_address{"_address"}else{""})
+}
+/// Saving the connection sends one real email: only that proves both the key and the address.
+pub(super) async fn verify(to:&str,key:&str)->Result<Value,&'static str>{verify_at(API,to,key).await}
+async fn verify_at(api:&str,to:&str,key:&str)->Result<Value,&'static str>{
+    let body=json!({"from":"Bea <onboarding@resend.dev>","to":[to],"subject":"Bea può scriverti",
+        "text":"Tutto a posto: se dimentichi la password della dashboard, il link per sceglierne una nuova arriva qui."});
+    match send(api,key,&body).await.map_err(|e|e.to_string()){
+        Ok(())=>Ok(json!({"verified":true,"email_sent":true})),
+        Err(e) if e=="mail_http_403_address"=>Err("Resend può scrivere solo all'indirizzo con cui hai creato l'account Resend. Usa quello."),
+        Err(e) if matches!(e.as_str(),"mail_http_400"|"mail_http_401"|"mail_http_403")=>Err("Resend non accetta questa chiave. Creane una nuova e incollala per intero."),
+        Err(_)=>Err("Resend non risponde. Riprova tra un minuto."),
+    }
 }
 pub(super) async fn handle(account:Option<&OwnerAccount>,origin:&str)->Response{
-    let (Some(acc),Some((key,to)))=(account,config())else{return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":"Il recupero via email non è ancora configurato."}))};
+    let (Some(acc),Some((to,key)))=(account,config())else{return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":"Il recupero via email non è ancora configurato."}))};
     let code=LINKS.lock().ok().and_then(|mut l|l.issue(&acc.session_key,now()));
     let Some(code)=code else{return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Hai già un link valido nella tua email: guarda anche nello spam. Se non c'è, riprova tra qualche minuto."}))};
     match send(API,&key,&message(&to,origin,&code)).await{
@@ -59,7 +72,7 @@ pub(super) async fn handle(account:Option<&OwnerAccount>,origin:&str)->Response{
         Err(e)=>{
             // After a timeout the email may still arrive: only a clear refusal cancels its link.
             if e.to_string().starts_with("mail_http_4"){if let Ok(mut l)=LINKS.lock(){l.refused(&code)}}
-            eprintln!("recovery mail: {e}");response(StatusCode::BAD_GATEWAY,json!({"error":"Non riesco a mandare l'email. Riprova tra un minuto; se succede ancora, controlla la chiave Resend e l'indirizzo nella configurazione del server."}))}
+            eprintln!("recovery mail: {e}");response(StatusCode::BAD_GATEWAY,json!({"error":"Non riesco a mandare l'email. Riprova tra un minuto; se succede ancora, controlla Resend nella pagina Plugin."}))}
     }
 }
 
@@ -105,11 +118,15 @@ mod tests{
         let app=Router::new().route("/ok",post(|h:HeaderMap,Json(v):Json<Value>|async move{
             assert_eq!(h["authorization"],"Bearer fixture");assert_eq!(v["to"][0],"owner@example.test");assert!(v.get("html").is_none());
             assert!(v["text"].as_str().unwrap().contains("https://bea.example.test/#reset=CODE\n"));Json(json!({"id":"x"}))
-        })).route("/no",post(||async{StatusCode::FORBIDDEN}));
+        })).route("/no",post(||async{StatusCode::FORBIDDEN}))
+            .route("/address",post(||async{(StatusCode::FORBIDDEN,Json(json!({"name":"validation_error"})))})).route("/test",post(||async{Json(json!({"id":"x"}))}));
         let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",l.local_addr().unwrap());
         tokio::spawn(async move{axum::serve(l,app).await.unwrap()});
         let m=message("owner@example.test","https://bea.example.test","CODE");
         send(&format!("{base}/ok"),"fixture",&m).await.unwrap();
         assert_eq!(send(&format!("{base}/no"),"fixture",&m).await.unwrap_err().to_string(),"mail_http_403");
+        assert_eq!(verify_at(&format!("{base}/test"),"owner@example.test","re_fixture").await.unwrap()["verified"],true);
+        assert!(verify_at(&format!("{base}/no"),"owner@example.test","re_fixture").await.unwrap_err().contains("chiave"));
+        assert!(verify_at(&format!("{base}/address"),"owner@example.test","re_fixture").await.unwrap_err().contains("indirizzo"));
     }
 }

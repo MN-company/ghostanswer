@@ -61,13 +61,28 @@ fn model_ceiling(prices:&Value,kind:&str,model:Option<&str>,units:i64)->Result<i
  if let Some(k)=exact.as_deref().filter(|k|prices.get(*k).is_some()){return ceiling(prices,k,units)}
  ceiling(prices,kind,units)
 }
+/// The current voice model has the list price of the one it replaced, so a price saved
+/// for that one still holds and the change of model does not stop the calls.
+fn voice_ceiling(prices:&Value,kind:&str,model:&str)->Result<i64>{
+ use crate::gemini::{LIVE_MODEL,SPARE_LIVE_MODEL};
+ let own=format!("{kind}:{model}");
+ let key=if model==LIVE_MODEL&&prices.get(&own).is_none(){format!("{kind}:{SPARE_LIVE_MODEL}")}else{own};
+ ceiling(prices,&key,1)
+}
+#[cfg(test)]mod voice_price_tests{use super::*;
+#[test]fn the_price_of_the_replaced_voice_still_holds(){
+ let p=json!({"live_session_bounded:gemini-3.8-live":700});let k="live_session_bounded";
+ assert_eq!(voice_ceiling(&p,k,"gemini-live-1").unwrap(),700);assert!(voice_ceiling(&p,k,"gemini-live-2").is_err());
+ assert!(voice_ceiling(&json!({}),k,"gemini-live-1").is_err());
+ assert_eq!(voice_ceiling(&json!({"live_session_bounded:gemini-3.8-live":700,"live_session_bounded:gemini-live-1":900}),k,"gemini-live-1").unwrap(),900);
+}}
 pub(crate) fn admit_provider(c:&mut SqliteConnection,kind:&str,model:Option<&str>,units:i64)->Result<Option<String>>{
  let Some(cfg)=config(c)?else{return Ok(None)};
  // Old/unbounded transports may not use a bounded-session tariff.
  ensure!(!matches!(kind,"live_session"|"live_session_resume"|"voice_probe"),"provider_stream_budget_unqualified");
  if matches!(kind,"live_session_bounded"|"voice_probe_bounded"){ensure!(units==1&&model.is_some(),"bounded voice reservation requires exact model");}
  let prices=effective_prices(c)?;
- let upper=if matches!(kind,"live_session_bounded"|"voice_probe_bounded"){ceiling(&prices,&format!("{kind}:{}",model.context("voice model required")?),1)?}else{model_ceiling(&prices,kind,model,units)?};
+ let upper=if matches!(kind,"live_session_bounded"|"voice_probe_bounded"){voice_ceiling(&prices,kind,model.context("voice model required")?)?}else{model_ceiling(&prices,kind,model,units)?};
  admit_priced(c,&cfg,kind,1,&json!({(kind):upper})).map(Some)
 }
 fn admit_priced(c:&mut SqliteConnection,cfg:&Config,kind:&str,units:i64,prices:&Value)->Result<String>{
@@ -100,13 +115,11 @@ impl Store{
    sql_query("INSERT INTO v18_price_settings(id,revision,body) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,body=excluded.body").bind::<BigInt,_>(revision).bind::<Text,_>(prices.to_string()).execute(c)?;Ok(revision)
   })?;Ok(json!({"revision":revision,"prices":prices,"source":"dashboard","unit":"micro_usd_per_request","billing_verified":false}))
  }
- pub(crate) fn v18_route_snapshot(&self,kind:&str,models:&[String])->Result<Option<(Budget,Vec<Option<u64>>)>>{
-  let mut c=self.read()?;let Some(cfg)=config(&mut *c)?else{return Ok(None)};
-  // A budgeted route must use known ceilings; an empty table permits only the explicitly qualified free route.
-  let prices=effective_prices(&mut *c).unwrap_or_else(|_|json!({}));
-  let b=balance(&mut *c,&period(),&cfg)?;
-  let costs=models.iter().map(|m|model_ceiling(&prices,kind,Some(m),1).ok().and_then(|n|u64::try_from(n).ok())).collect();
-  Ok(Some((b,costs)))
+ /// The owner's budget does not allow one more answer, or has no price for it.
+ pub(crate) fn budget_stops_answers(&self,model:&str)->Result<bool>{
+  let mut c=self.read()?;let Some(cfg)=config(&mut *c)?else{return Ok(false)};
+  let Ok(cost)=effective_prices(&mut *c).and_then(|p|model_ceiling(&p,"autopilot",Some(model),1))else{return Ok(true)};
+  Ok(!balance(&mut *c,&period(),&cfg)?.admits(Task::Text,cost as u64))
  }
  pub fn v18_cost_configure(&self,total:i64,audio:i64,expected:i64)->Result<Value>{
   ensure!((0..=MAX_MICROS).contains(&total)&&(0..=total).contains(&audio),"invalid monetary budget");
@@ -209,3 +222,14 @@ impl Store{
 #[cfg(test)]mod v18_receipt_tests{use super::*;#[test]fn owner_receipt_is_one_time_and_cannot_settle_inflight(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();st.v18_cost_configure(1000,300,0).unwrap();st.v18_price_configure(&json!({"autopilot":100}),0).unwrap();let id=st.provider_reserve_model("autopilot",Some("gemini-fixture"),1).unwrap().unwrap();assert!(st.v18_cost_owner_reconcile(&id,20,100,"fixture-receipt-1").is_err());reconcile(&st,Some(&id),None).unwrap();assert!(st.v18_cost_owner_reconcile(&id,20,99,"fixture-receipt-1").is_err());st.v18_cost_owner_reconcile(&id,20,100,"fixture-receipt-1").unwrap();assert_eq!(st.v18_cost_status().unwrap()["ordinary_charged"],20);assert!(st.v18_cost_owner_reconcile(&id,20,20,"fixture-receipt-1").is_err());let id2=st.provider_reserve_model("autopilot",Some("gemini-fixture"),1).unwrap().unwrap();reconcile(&st,Some(&id2),None).unwrap();assert!(st.v18_cost_owner_reconcile(&id2,20,100,"fixture-receipt-1").is_err());assert_eq!(st.v18_cost_status().unwrap()["ordinary_charged"],120);}}
 
 #[cfg(test)]mod bounded_voice_budget_tests{use super::*;#[test]fn exact_bounded_voice_tariff_is_required_and_reserved(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.v18_cost_configure(1000,200,0).unwrap();s.v18_price_configure(&json!({"live_session_bounded":100,"live_session_bounded:gemini-live-fixture":500,"voice_probe_bounded:gemini-live-fixture":100}),0).unwrap();assert!(s.provider_reserve_model("live_session_bounded",Some("other"),1).is_err());assert!(s.provider_reserve_model("live_session_bounded",Some("gemini-live-fixture"),2).is_err());let id=s.provider_reserve_model("live_session_bounded",Some("gemini-live-fixture"),1).unwrap().unwrap();reconcile(&s,Some(&id),None).unwrap();assert_eq!(s.v18_cost_status().unwrap()["ordinary_charged"],500);assert!(s.provider_reserve_model("live_session_bounded",Some("gemini-live-fixture"),1).is_err());assert!(s.provider_reserve_model("voice_probe_bounded",Some("gemini-live-fixture"),1).is_ok());assert!(s.provider_reserve("live_session_resume",1).is_err());}}
+
+#[cfg(test)]mod spent_budget_tests{use super::*;
+ #[test]fn a_spent_budget_is_reported_and_never_hides_the_model(){
+  let st=Store::open(std::path::Path::new(":memory:")).unwrap();let models=crate::provider_http::routed_text_models(&st).unwrap();
+  assert!(!st.budget_stops_answers(&models[0]).unwrap());
+  st.v18_cost_configure(1000,0,0).unwrap();assert!(st.budget_stops_answers(&models[0]).unwrap());
+  st.v18_price_configure(&json!({"autopilot":600}),0).unwrap();assert!(!st.budget_stops_answers(&models[0]).unwrap());
+  st.provider_reserve_model("autopilot",Some(&models[0]),1).unwrap();assert!(st.budget_stops_answers(&models[0]).unwrap());
+  assert_eq!(crate::provider_http::routed_text_models(&st).unwrap(),models);
+ }
+}

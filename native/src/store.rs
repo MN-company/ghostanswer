@@ -270,6 +270,12 @@ impl Store{
         Ok(sql_query("SELECT call_id,peer,direction,ai,state,created_ms,ended_ms,media_connected FROM calls WHERE (? IS NULL OR call_id=?) ORDER BY created_ms DESC LIMIT ?")
             .bind::<Nullable<Text>,_>(id).bind::<Nullable<Text>,_>(id).bind::<Integer,_>(limit.clamp(1,100)).load(&mut *c)?)
     }
+    /// The calls before that moment, newest first: the history goes back to the first one.
+    pub fn calls_before(&self,ms:i64,limit:i32)->Result<Vec<CallRecord>>{
+        let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        Ok(sql_query("SELECT call_id,peer,direction,ai,state,created_ms,ended_ms,media_connected FROM calls WHERE created_ms<? ORDER BY created_ms DESC LIMIT ?")
+            .bind::<BigInt,_>(ms).bind::<Integer,_>(limit.clamp(1,100)).load(&mut *c)?)
+    }
 }
 
 #[cfg(test)]mod dispatch_binding_tests{use super::*;

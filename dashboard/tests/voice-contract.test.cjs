@@ -33,12 +33,10 @@ function fixture(hash=""){
       case "gemini_model_settings":data=modelSettings();break;
       case "gemini_model_test":data={model:a.model,role:a.role,ok:true,latency_ms:321};break;
       case "gemini_model_save":Object.assign(models,a.changes);data={saved:true,settings:modelSettings(),tests:[{role:"text",model:models.text,ok:true,latency_ms:123}]};break;
-      case "actual_auto_replies":data={items:[{name:"Fixture",jid:"123@lid",at:1796314000,kind:"text",reply:"Risposta fixture",delivery_verified:true,model:models.text}]};break;
       case "account_status":data={password_configured:true};break;
-      case "today":data={};break;
+      case "today":data=reply.today||{};break;
       case "open_loops":data={loops:[]};break;
       case "favorites":data=[];break;
-      case "global_mode":data={mode:"normal"};break;
       case "brain":data={engine:"classic"};break;
       case "person":data={jid:a.jid,name:"Fixture",group:a.jid.endsWith("@g.us"),level:"osserva",levels:a.jid.endsWith("@g.us")?["osserva","propone"]:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-fixture",memories:[],work:[]};break;
       case "person_level":data={jid:a.jid,name:"Fixture",group:false,level:a.level,levels:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-next",memories:[],work:[]};break;
@@ -53,7 +51,7 @@ function fixture(hash=""){
     }
     return {status:200,ok:true,json:async()=>data};
   };
-  const fn=new Function("document","navigator","window","fetch","setInterval","setTimeout","clearTimeout","AbortController","sessionStorage",js.replace("restoreSession().finally(updatePrivacyShield);","")+"\nreturn {start(){authenticated=true;showPage('voice')},refreshIncoming,refreshLive,renderRouting,loadRouting,resetVoice,openNotificationRoute,loadModelSettings,showStatus,closePanel,refreshToday,loadLessons,showSettingsArea,showPage,renderLoginMode,loadAccountSettings,clearSession,call,choose,contactButton};");
+  const fn=new Function("document","navigator","window","fetch","setInterval","setTimeout","clearTimeout","AbortController","sessionStorage",js.replace("restoreSession().finally(updatePrivacyShield);","")+"\nreturn {start(){authenticated=true;showPage('voice')},refreshIncoming,refreshLive,renderRouting,loadRouting,resetVoice,openNotificationRoute,loadModelSettings,showStatus,closePanel,refreshToday,loadLessons,loadFeed,loadV18Connections,showSettingsArea,showPage,renderLoginMode,loadAccountSettings,clearSession,call,choose,contactButton};");
   const api=fn(document,{}, {location:{hash},addEventListener(){}},mock,()=>0,()=>0,()=>{},class{signal={};abort(){}},{getItem(){return null},removeItem(){}});
   return {api,ids,requests,calls,reply,finishLate(){late({private:"fixture"});}};
 }
@@ -83,7 +81,7 @@ test("routing persistence display and private state cleared on logout",async()=>
 
 test("Bark deep link opens authenticated memory review",async()=>{const {api,ids,requests}=fixture("#memory");api.start();await api.openNotificationRoute();assert.equal(ids.get("memory-page").hidden,false);assert.equal(ids.get("voice-page").hidden,true);assert.deepEqual(requests,["memory_review_groups"])});
 
-test("model selector tests and saves the chosen role; real replies render and clear on logout",async()=>{
+test("model selector tests and saves the chosen role, and clears it on logout",async()=>{
  const {api,ids,calls}=fixture();api.start();await api.loadModelSettings();
  assert.equal(ids.get("gemini-text").value,"gemini-3.5-flash-lite");
  ids.get("gemini-text").value="gemini-3.6-flash";await ids.get("gemini-test-text").onclick();
@@ -91,10 +89,7 @@ test("model selector tests and saves the chosen role; real replies render and cl
  await ids.get("gemini-model-form").onsubmit({preventDefault(){},submitter:new El()});
  assert.deepEqual(calls.at(-1).changes,{text:"gemini-3.6-flash"});
  assert.equal(ids.get("gemini-text").value,"gemini-3.6-flash");
- await ids.get("today-more-replies").onclick();
- assert.ok(JSON.stringify(ids.get("today-real-replies").children).includes("Risposta fixture"));
- assert.ok(JSON.stringify(ids.get("today-real-replies").children).includes("Consegnato"));
- api.clearSession();assert.equal(ids.get("today-real-replies").children.length,0);assert.equal(ids.get("gemini-text").children.length,0);
+ api.clearSession();assert.equal(ids.get("gemini-text").children.length,0);
 });
 
 test("mobile settings retain direct navigation and show login alternatives",async()=>{
@@ -138,12 +133,12 @@ test("a chat Bea could not finish is marked in the list, and chats are grouped b
  api.clearSession();assert.equal(list().length,0);assert.equal(ids.get("name").value,"");
 });
 
-test("the board stays while the panel opens, and closing returns where the person was",async()=>{
+test("a page opened from another one leads back to it",async()=>{
  const {api,ids}=fixture();api.start();api.showPage("people");await api.choose({jid:"123@lid",name:"Fixture"});
- assert.equal(ids.get("panel").hidden,false);assert.equal(ids.get("panel-title").textContent,"Fixture");assert.equal(ids.get("today-page").hidden,false);
+ assert.equal(ids.get("person-page").hidden,false);assert.equal(ids.get("detail-title").textContent,"Fixture");assert.equal(ids.get("today-page").hidden,true);
  await ids.get("person-memory").onclick();assert.equal(ids.get("memory-page").hidden,false);
  api.closePanel();assert.equal(ids.get("person-page").hidden,false);
- api.closePanel();assert.equal(ids.get("panel").hidden,true);
+ api.closePanel();assert.equal(ids.get("person-page").hidden,true);assert.equal(ids.get("people-page").hidden,false);
 });
 
 test("lessons show before and after, can be refused, and stay hidden on an older server",async()=>{
@@ -160,7 +155,31 @@ test("lessons show before and after, can be refused, and stay hidden on an older
 
 test("health says what is wrong, never that a missing check is fine",async()=>{
  const {api,ids}=fixture();api.start();api.showStatus({whatsapp:false,paused:true,contacts:[]});
- const rows=()=>ids.get("today-status").children.filter(e=>e.children.length===2).map(e=>[e.className||"",e.children[1].textContent]);
+ const rows=()=>ids.get("today-status").children.filter(e=>e.children.length===2&&!/^verdict/.test(e.className)).map(e=>[e.className||"",e.children[1].textContent]);
+ const verdict=ids.get("today-status").children[0];assert.equal(verdict.className,"verdict warn");assert.equal(verdict.children[0].textContent,"WhatsApp non è connesso");
  assert.deepEqual(rows(),[["warn","Non connesso"],["","Non ancora verificato"]]);
  assert.equal(ids.get("pause-label").textContent,"In pausa");
+});
+
+const all=e=>[e,...(e.children||[]).filter(c=>c instanceof El).flatMap(all)];
+const named=(root,text)=>all(root).find(e=>e.textContent===text);
+test("the owner teaches the words, not only whether the choice was right",async()=>{
+ const {api,ids,calls,reply}=fixture();api.start();
+ const item={jid:"1@lid",mid:"m1",name:"Uno",incoming:"Ci sei sabato?",bea:"sì alle 16",state:"accepted",reason:"",at_ms:Date.now(),event_updated_ms:77,reviewable:true,feedback:null,taught:null};
+ reply.decisions={items:[item],more:false};reply.decision_feedback_save={saved:true};reply.answer_teach={taught:true,removed:false,everywhere:false};reply.corrections={items:[],weeks:[]};
+ await api.loadFeed();const feed=ids.get("learn-feed");
+ await named(feed,"Io avrei risposto così").onclick();
+ const box=all(feed).find(e=>e.value==="sì alle 16");assert.ok(box,"starts from what Bea wrote");
+ box.value="ti dico domani";await all(feed).find(e=>e.onsubmit).onsubmit({preventDefault(){}});await new Promise(setImmediate);
+ const said=calls.find(c=>c.action==="answer_teach");
+ assert.deepEqual([said.jid,said.mid,said.event_updated_ms,said.answer,said.note,said.everywhere],["1@lid","m1",77,"ti dico domani","",false]);
+ assert.equal(calls.find(c=>c.action==="decision_feedback_save").label,"correct");
+ api.clearSession();assert.equal(feed.children.length,0);
+});
+test("an older server still takes right or wrong, without a field it would lose",async()=>{
+ const {api,ids,reply}=fixture();api.start();reply.corrections={items:[],weeks:[]};
+ const at=Math.floor(Date.now()/1000);
+ reply.today={recent_decisions:[{jid:"1@lid",mid:"m1",state:"accepted",at,event_updated_ms:5,reviewable:true}],actual_auto_replies:{items:[{jid:"1@lid",mid:"m1",name:"Uno",reply:"sì",kind:"text",at}]}};
+ await api.refreshToday();await api.loadFeed();const feed=ids.get("learn-feed");
+ assert.ok(named(feed,"sì"));assert.ok(named(feed,"Giusto"));assert.ok(!named(feed,"Io avrei risposto così"));
 });

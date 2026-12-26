@@ -26,7 +26,7 @@ Bea sends nothing until you run `./bea sending on`, and even then only in the ch
 | `./bea sending on` / `off` | Lets Bea send, or stops it |
 | `./bea logs` | Follows the log |
 
-For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) key in the dashboard, under Impostazioni, Connessioni. A Gemini key is needed only for calls and for some checks on automatic replies. The dashboard is in Italian.
+For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) key in the dashboard, in the Plugin page. A Gemini key is needed only for calls and for some checks on automatic replies. The dashboard is in Italian.
 
 ## What it does
 
@@ -35,7 +35,7 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 - **Corrections.** When you rewrite or delete what it sent, it learns why, and shows you the lesson so you can refuse it.
 - **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, and does what you ask it there.
 - **Calls, voice notes, photos and documents.** It can answer or place calls, and understand what people send you.
-- **Calendar and mail.** iCloud or Google availability; Gmail read only, just for you.
+- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. You choose what Bea may tell, where and to whom.
 - **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
 - **MCP.** 95 tools for ChatGPT, Claude or any MCP client, at `/mcp` on your own address.
 

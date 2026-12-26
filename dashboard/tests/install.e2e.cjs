@@ -28,6 +28,10 @@ const post=async(context,action,args={})=>(await context.request.post(origin+"/a
     await first.submit("#login-password","#login-submit");
     assert.equal(await post(first.context,"session_status"),200);
 
+    // Nothing is linked yet: the first page leads to the QR.
+    await first.page.locator("#today-alert button").click();
+    await first.page.waitForFunction(()=>{const b=document.querySelector("#voice-pair");return b.checkVisibility()&&!b.disabled},null,{timeout:30000});
+
     const phone=await device();
     assert.notEqual(await post(phone,"session_login",{password:"wrong"}),200,"wrong password");
     assert.equal(await post(phone,"session_login",{password:"1234"}),200,"the same short password works on another device");

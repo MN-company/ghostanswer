@@ -1,7 +1,7 @@
 function renderIntegrations(b,c){
-  $("bark-status").textContent=b.configured?(b.last_result?.provider_accepted?"Ultima richiesta accettata da Bark · consegna da verificare":"Pronto · prova consigliata"):"Configura la chiave Bark in Impostazioni · Connessioni";
+  $("bark-status").textContent=b.configured?(b.last_result?.provider_accepted?"Ultima richiesta accettata da Bark · consegna da verificare":"Pronto · prova consigliata"):"Collega prima Bark";
   $("bark-previews").checked=!!b.previews;$("bark-previews").disabled=!b.configured;$("bark-enabled").checked=!!b.enabled;$("bark-enabled").disabled=!b.configured;$("bark-test").disabled=!b.configured;
-  $("icloud-contacts-status").textContent=c.syncing?"Sincronizzazione in corso…":!c.configured?"Configura account e password app iCloud in Impostazioni · Connessioni":c.last_result?.ok===false?"Ultima sincronizzazione non riuscita":c.last_sync?c.count+" numeri · "+fmt(c.last_sync):"Pronto per la prima sincronizzazione";
+  $("icloud-contacts-status").textContent=c.syncing?"Sincronizzazione in corso…":!c.configured?"Collega prima iCloud":c.last_result?.ok===false?"Ultima sincronizzazione non riuscita":c.last_sync?c.count+" numeri · "+fmt(c.last_sync):"Pronto per la prima sincronizzazione";
   $("icloud-contacts-enabled").checked=!!c.enabled;$("icloud-contacts-enabled").disabled=!c.configured;$("icloud-contacts-sync").disabled=!c.enabled||c.syncing;
 }
 async function refreshIntegrations(){const [b,c,cal]=await Promise.all([voiceCall("bark_status"),voiceCall("icloud_contacts_status"),call("calendar_status")]);renderIntegrations(b,c);renderCalendar(cal)}
@@ -80,16 +80,18 @@ submit("v18-batch-form",async()=>{const window=$("v18-batch-enabled").checked?{s
 
 let v18ConnectionEpoch=0;
 function cancelV18Credential(){
-  for(const form of $("v18-connections-list").querySelectorAll("form"))form.reset();
+  for(const form of $("plugins-page").querySelectorAll(".connection-card-form"))form.reset();
 }
-function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("v18-connections-status").textContent="";}
+function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
 const connectionMeta={
   GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
   OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
   WACOPILOT_BARK_DEVICE_KEY:{mark:"B",hint:"Notifiche sul tuo iPhone"},
+  RESEND:{mark:"@",hint:"Email per scegliere una nuova password se la dimentichi",url:"https://resend.com/api-keys"},
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
   ICLOUD_CONTACTS:{mark:"R",hint:"Rubrica in sola lettura"},
-  GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"}
+  GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"},
+  CLAUDE_GUARDIAN:{mark:"C",hint:"Il guardian lo chiama solo quando non riesce a riparare da solo",url:"https://claude.ai/code/routines"}
 };
 function renderV18Connection(item,ready){
   const meta=connectionMeta[item.name]||{mark:"·",hint:"Servizio esterno"};
@@ -101,11 +103,11 @@ function renderV18Connection(item,ready){
   const form=node("form",null,"connection-card-form");form.autocomplete="off";
   let account=null;
   if(item.paired){
-    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":"Account iCloud");
-    account=node("input");account.type=item.name==="GOOGLE_OAUTH"?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";
+    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":item.name==="RESEND"?"Email del tuo account Resend":item.name==="CLAUDE_GUARDIAN"?"Indirizzo della chiamata":"Account iCloud");
+    account=node("input");account.type=["GOOGLE_OAUTH","CLAUDE_GUARDIAN"].includes(item.name)?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";
     label.append(account);form.append(label);
   }
-  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.paired?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
+  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.name==="CLAUDE_GUARDIAN"?"Token":item.paired&&item.name!=="RESEND"?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
   const secret=node("input");secret.type="password";secret.maxLength=4096;secret.required=true;secret.autocomplete="off";secret.spellcheck=false;secret.autocapitalize="off";
   secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
@@ -124,7 +126,7 @@ function renderV18Connection(item,ready){
       const result=await call("v18_connections_save",payload,50000);
       if(!authenticated||epoch!==generation||local!==v18ConnectionEpoch)return;
       await loadV18Connections();
-      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":"Connessione salvata.");
+      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":result.verification?.email_sent?"Resend collegato. Ti ho mandato un'email di prova: guarda anche nello spam.":result.verification?.claude_called?"Claude collegato. Si è aperto un thread di prova nel progetto.":"Connessione salvata.");
     }catch(e){if(authenticated&&epoch===generation&&local===v18ConnectionEpoch){feedback.textContent=e.message;feedback.classList.add("warn");}}
     finally{if("credential" in payload)payload.credential="";if("account" in payload)payload.account="";busy=false;save.disabled=!ready;if(off)off.disabled=!ready;}
   }
@@ -139,18 +141,107 @@ function renderV18Connection(item,ready){
   if(!item.configured){card.append(form);return card}
   const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
 }
+// A plugin is what Bea may use besides the chats. The server names it, its accounts and its
+// permissions; this page draws them all the same way. A server without plugins still shows accounts.
+const PLUGIN_CARDS=["calendar","gmail","contacts","notifications"];
+const PLUGIN_STATE={on:"Attivo",off:"Spento",missing:"Da collegare",attention:"Da controllare"};
+const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Bea legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
+let plugins=null;
+function plainPlugins(items){
+  return PLAIN_PLUGINS.map(([id,name,about,names])=>{
+    const accounts=items.filter(i=>names.includes(i.name)).map(i=>({id:i.name,name:i.label,connection:i.name}));
+    return {id,name,about,state:items.some(i=>names.includes(i.name)&&i.configured)?"on":"missing",accounts,permissions:[],people:null};
+  });
+}
 async function loadV18Connections(){
  const epoch=generation,local=++v18ConnectionEpoch;cancelV18Credential();
- const root=$("v18-connections-list");root.replaceChildren();
- $("v18-connections-status").textContent="Caricamento delle connessioni…";
+ $("v18-connections-status").textContent="Caricamento…";
  try{
-  const data=await call("v18_connections_status");
+  const [data,described]=await Promise.all([call("v18_connections_status"),call("plugins").catch(e=>{if(e.status===401)throw e;return null})]);
   if(!authenticated||epoch!==generation||local!==v18ConnectionEpoch)return;
-  const items=Array.isArray(data.services)?data.services:[];
-  $("v18-connections-status").textContent=data.vault_ready?items.filter(i=>i.configured).length+" di "+items.length+" servizi collegati · archivio cifrato":"Archivio cifrato non disponibile. Le modifiche sono bloccate.";
-  root.replaceChildren(...items.map(item=>renderV18Connection(item,data.vault_ready===true)));
-  if(!items.length)root.append(node("p","Nessun servizio disponibile.","muted"));
+  const items=Array.isArray(data.services)?data.services:[],ready=data.vault_ready===true;
+  plugins=Array.isArray(described?.plugins)?described.plugins:plainPlugins(items);
+  $("v18-connections-status").textContent=ready?"":"Archivio cifrato non disponibile. Le modifiche sono bloccate.";
+  $("plugins-intro").hidden=!Array.isArray(described?.plugins);
+  for(const el of $("plugins-page").querySelectorAll(".own-switch"))el.hidden=Array.isArray(described?.plugins);
+  $("plugins-list").replaceChildren();
+  for(const id of PLUGIN_CARDS)$("plugin-"+id).hidden=!plugins.some(p=>p.id===id);
+  for(const p of plugins){
+    let top=PLUGIN_CARDS.includes(p.id)?$("plugin-"+p.id).querySelector(".plugin-top"):null;
+    if(!top){const card=node("section",null,"plugin");top=node("div",null,"plugin-top");card.append(top);$("plugins-list").append(card)}
+    drawPlugin(top,p,items,ready);
+  }
+  const used=new Set(plugins.flatMap(p=>(p.accounts||[]).map(a=>a.connection)));
+  $("v18-connections-list").replaceChildren(...items.filter(i=>!used.has(i.name)||["GEMINI_API_KEY","OPENROUTER_API_KEY"].includes(i.name)).map(item=>renderV18Connection(item,ready)));
+  renderGoogle();
  }catch(e){if(epoch===generation&&local===v18ConnectionEpoch)$("v18-connections-status").textContent=e.message;}
+}
+async function loadPlugins(){await Promise.all([loadV18Connections(),refreshVoice(true)]);await refreshPair()}
+function drawPlugin(top,p,items,ready){
+  const head=node("div",null,"plugin-head"),name=node("div",null,"plugin-name"),state=node("span",PLUGIN_STATE[p.state]||"","plugin-state "+(p.state||""));
+  name.append(node("h2",p.name),node("p",p.about||"","muted"));head.append(name,state);
+  const save=async change=>{
+    const d=await call("plugins_save",{id:p.id,...change}),fresh=d.plugins?.find(x=>x.id===p.id);
+    if(!fresh)throw Error("Non salvato: ricarica la pagina.");
+    plugins=d.plugins;drawPlugin(top,fresh,items,ready);renderGoogle();
+  };
+  const lines=node("div",null,"lines");
+  for(const [n,perm] of (p.permissions||[]).entries()){
+    const line=node("div",null,"line"),label=node("label",perm.label),pick=node("select");
+    pick.id="permission-"+p.id+"-"+n;label.htmlFor=pick.id;
+    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing";
+    pick.onchange=()=>manage(pick,async()=>{try{await save({permissions:{[perm.key]:pick.value}})}catch(e){pick.value=perm.value;throw e}});
+    line.append(label,pick);lines.append(line);
+  }
+  const parts=[head];
+  if(lines.childElementCount)parts.push(lines);
+  if(p.people)parts.push(pluginPeople(p,save));
+  for(const account of p.accounts||[]){
+    const item=items.find(i=>i.name===account.connection);if(!item)continue;
+    const box=node("details",null,"fold"),sum=node("summary",account.name);
+    sum.append(node("span",account.state?PLUGIN_STATE[account.state]:item.configured?"Collegato":"Da collegare","plugin-state "+(account.state||(item.configured?"on":"missing"))));
+    box.append(sum);
+    if(item.name==="GOOGLE_OAUTH")box.append(node("div",null,"google-link"));
+    box.append(renderV18Connection(item,ready));parts.push(box);
+  }
+  top.replaceChildren(...parts);
+}
+// Who the permissions hold for: everyone Bea already writes to, or a list of names.
+function pluginPeople(p,save){
+  const box=node("div",null,"plugin-people"),chosen=Array.isArray(p.people.value)?p.people.value:null;
+  if(p.people.can_be_known){
+    const line=node("div",null,"line"),label=node("label","Con chi"),pick=node("select");pick.id="people-"+p.id;label.htmlFor=pick.id;
+    for(const [value,text] of [["known","Tutti quelli a cui Bea scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
+    pick.value=chosen?"list":"known";pick.onchange=()=>manage(pick,()=>save({people:pick.value==="known"?"known":[]}));
+    line.append(label,pick);box.append(line);
+  }
+  if(!chosen)return box;
+  const names=node("div",null,"chips"),find=node("input"),found=node("div",null,"voice-candidates");
+  names.append(...chosen.map(jid=>{const n=p.people.names?.[jid]||nameOf(jid),b=action(n+" ×",()=>save({people:chosen.filter(x=>x!==jid)}));b.setAttribute("aria-label","Togli "+n);return b}));
+  if(!chosen.length)names.append(node("p","Nessuno: per ora il plugin vale solo per te.","muted"));
+  find.placeholder="Aggiungi una persona";find.autocomplete="off";find.setAttribute("aria-label","Aggiungi una persona a "+p.name);
+  find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
+  box.append(names,find,found);return box;
+}
+// Google asks for its own consent after the client is saved.
+function renderGoogle(){
+  const g=voiceSettings?.google_calendar;
+  for(const box of $("plugins-page").querySelectorAll(".google-link")){
+    box.replaceChildren(node("p",googleSummary(g),"muted"));
+    if(!g?.configured)continue;
+    const linked=g.connected||g.mail,buttons=node("div",null,"actions");
+    if(!(g.connected&&g.mail)||g.mail_failing)buttons.append(action(linked?"Collega di nuovo Google":"Collega Google",async()=>{
+      const grant=await voiceCall("voice_google_connect");
+      if(grant.status!=="consent_required")throw Error("Configura prima OAuth Google.");
+      const url=new URL(grant.authorization_url);if(url.origin!=="https://accounts.google.com")throw Error("Indirizzo OAuth non valido");
+      window.location.assign(url.href);
+    }));
+    if(linked)buttons.append(action("Scollega Google",async()=>{
+      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      await voiceCall("voice_google_disconnect");await refreshVoice(false);
+    }));
+    box.append(buttons);
+  }
 }
 $("v18-connections-refresh").onclick=()=>manage($("v18-connections-refresh"),loadV18Connections);
 

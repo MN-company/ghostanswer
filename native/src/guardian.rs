@@ -5,6 +5,7 @@
 //! service and restarts Bea; `watchdog` replaces a process that no longer
 //! answers. If the host itself is down, the
 //! dashboard's own schedule notices from outside (`dashboard/api/watch.js`).
+pub(crate) mod claude;
 pub(crate) mod problems;
 use serde_json::{json, Value};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt}};
@@ -224,7 +225,7 @@ fn restore_functional(open:&[(String,i64)])->FunctionalHealth{
 }
 // Local action receipts are persisted atomically with the repair, without identifiers or payloads.
 pub(crate) fn record_repair(c:&mut diesel::SqliteConnection,kind:&str,count:usize,details:&Value,at:i64)->anyhow::Result<()>{
-    anyhow::ensure!(matches!(kind,"live_queue_cleanup"|"runtime_restart"),"unknown repair kind");
+    anyhow::ensure!(matches!(kind,"live_queue_cleanup"|"runtime_restart"|"claude_call"),"unknown repair kind");
     if count==0{return Ok(())}
     crate::ops_log::emit("guardian","local_repair","transaction_pending",count as u64,0);
     sql_query("INSERT INTO guardian_repairs(kind,affected,details,at_ms) VALUES(?,?,?,?)").bind::<Text,_>(kind).bind::<BigInt,_>(i64::try_from(count)?).bind::<Text,_>(details.to_string()).bind::<BigInt,_>(at).execute(c)?;
@@ -361,14 +362,14 @@ fn probe_reservation(previous:&Value,at:i64)->Option<Value>{
     Some(json!({"last_attempt":at,"day":day,"count":count.saturating_add(1),"outcome":"reserved"}))
 }
 async fn active_provider_recovery(s:&crate::App,queue:Option<&Value>,pressure:u8,starting:bool)->Value{
-    let enabled=s.guardian.recovery_enabled&&(crate::config::ai("V15_GUARDIAN_PROVIDER_PROBES")||crate::config::google("V15_GUARDIAN_PROVIDER_PROBES"));
+    let enabled=s.guardian.recovery_enabled&&(crate::config::ai()||crate::config::google());
     if !enabled{return json!({"enabled":false,"attempted":false,"verified":false})}
     let unavailable=||json!({"enabled":true,"attempted":false,"verified":false,"reason":"deferred"});
     if starting||pressure!=0||!s.connected.load(Ordering::Acquire)||s.store.pause().unwrap_or(true){return unavailable()}
     let Some(q)=queue else{return unavailable()};
     if q["pending"].as_u64().is_none()||q["claimed"].as_u64().is_none(){return unavailable()}
     let Ok(mut models)=crate::provider_http::guardian_probe_models(&s.store)else{return unavailable()};
-    if crate::config::ai("V12_ENABLE_SEMANTIC"){models.push(crate::semantic::MODEL.to_owned());}
+    if crate::config::ai(){models.push(crate::semantic::MODEL.to_owned());}
     if crate::gemini_decisions::configured(){models.push(crate::gemini_decisions::MODEL.to_owned());}
     let circuits=crate::provider_circuit::status();
     let Some(model)=models.iter().find(|m|circuits["models"].as_array().is_some_and(|rows|rows.iter().any(|r|r["model"].as_str()==Some(m.as_str())&&r["state"]=="awaiting_probe")))else{
@@ -468,7 +469,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
         let now=chrono::Utc::now().timestamp();
         let starting=startup.elapsed()<Duration::from_secs(120);
         let st=s.store.clone();let first=!loaded;
-        let (queue,prior,past)=tokio::task::spawn_blocking(move||(st.queue_status().ok(),if first{problems::load(&st).ok()}else{None},problems::restarts(&st).unwrap_or_default())).await.unwrap_or_default();
+        let (queue,prior,past,calls)=tokio::task::spawn_blocking(move||(st.queue_status().ok(),if first{problems::load(&st).ok()}else{None},problems::restarts(&st).unwrap_or_default(),claude::past(&st).ok())).await.unwrap_or_default();
         if let Some(open)=prior{functional=restore_functional(&open);tracker.adopt(&open,now);loaded=true;}
         let connected=s.connected.load(Ordering::Acquire);
         let pairing=s.qr.lock().is_ok_and(|q|q.is_some());
@@ -515,6 +516,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
         let probe=active_provider_recovery(&s,queue.as_ref(),pressure,starting).await;
         let circuits=crate::provider_circuit::status();
         if circuits["models"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["state"].as_str(),Some("open"|"half_open"|"awaiting_probe")))){faults.push("ai_unreachable");}
+        if crate::config::ai()&&crate::provider_http::routed_text_models(&s.store).and_then(|m|s.store.budget_stops_answers(&m[0])).unwrap_or(false){faults.push("ai_budget");}
         let workers=s.guardian.status()["workers"].take();
         if ["calendar_availability","calendar_adapter_health"].iter().any(|w|workers[*w]["consecutive_failures"].as_u64().unwrap_or(0)>0){faults.push("calendar_unreachable");}
         let failing=failing_jobs(&workers);
@@ -533,7 +535,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
                 "functional_sample_complete":functional_sample_complete,"connected":connected,"client_running":s.client_running.load(Ordering::Acquire),"autopilot_expected":expected,
                 "autopilot_worker_running":autopilot["worker_running"],"live_gate_ready":autopilot["live_event_gate_ready"],
                 "ingest_errors":s.ingest_errors.load(Ordering::Relaxed),"queue":queue,"queue_repair":queue_repair,"log_health":log_health,"calendar_adapters":calendar_adapters,"external_recovery_point":external_point,
-                "provider_probe":probe,"provider_circuits":circuits,"resources":resources,"restarts":past,"maintenance_deferred":!s.guardian.maintenance_allowed()});
+                "provider_probe":probe,"provider_circuits":circuits,"resources":resources,"restarts":past,"claude":{"connected":claude::connected(),"last_call":calls.as_ref().and_then(|c|c.first()).map(|c|json!({"at":c.at,"reason":c.reason,"refused":c.refused}))},"maintenance_deferred":!s.guardian.maintenance_allowed()});
         }
         let (opened,recovered)=runtime_fault_transitions(&last_faults,&faults);
         for fault in opened{crate::ops_log::emit("guardian","fault_open",fault,1,0);}
@@ -549,6 +551,11 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
             let saved=problems::save(&st,&changes,now).is_ok();(changes,saved)
         }).await.unwrap_or_default();
         if saved{tell_owner(&s,&changes).await}else{pending=changes}
+        // Without the record of earlier calls she stays silent: better no call than one per round.
+        if let Some(reason)=calls.filter(|_|!starting&&restart.is_none()&&claude::connected()).and_then(|c|claude::due(&open,&past,&c,now)){
+            let text=claude::report(reason,&open,&past,&failing,now);
+            tokio::spawn(claude::call(s.clone(),reason,text,now));
+        }
         // Only a completed round counts as a sign of life.
         beat();
         if let Some(reason)=restart{

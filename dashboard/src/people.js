@@ -14,12 +14,11 @@ function chatStatus(c){
 function contactButton(c) {
   const b=node("button",null,"contact");b.type="button";
   if(selected?.jid===c.jid) {b.classList.add("selected");b.setAttribute("aria-current","true");}
-  const name=c.name||"Contatto", avatar=node("span",name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"C","avatar");
-  avatar.setAttribute("aria-hidden","true");
-  const trouble=TROUBLE.includes(c.latest?.state),active=c.level==="risponde"&&!state?.paused&&!ownerIsWriting(c);
+  const name=c.name||"Contatto";
+  const trouble=TROUBLE.includes(c.latest?.state);
   const note=c.match_reason?contactMatchLabel(c):trouble?label(c.latest.state):ownerIsWriting(c)?chatStatus(c):"";
   const info=node("span",null,"contact-text");info.append(node("strong",(isFavorite(c.jid)?"★ ":"")+name),node("small",note,trouble&&!c.match_reason?"warn":""));
-  b.append(avatar,info,node("span",ago(lastSeen(c)),"contact-time"+(trouble?" warn":active?" good":"")));
+  b.append(avatar(name),info,node("span",ago(lastSeen(c)),"contact-time"+(trouble?" warn":"")));
   b.onclick=()=>manage(b,()=>choose(c));return b;
 }
 // The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
@@ -119,15 +118,21 @@ async function refresh() {
 // One person: level, instructions and knowledge arrive together; the rest on request.
 let person=null,policySnapshot=null;
 function resetPerson(){
+  $("person-draft").hidden=true;$("person-draft").replaceChildren();
   person=policySnapshot=null;$("brain-results").replaceChildren();$("level-options").replaceChildren();$("person-facts").replaceChildren();$("person-work").replaceChildren();$("person-messages").replaceChildren();
   $("level-confirm").hidden=true;$("level-note").textContent="";$("scope").value="";$("policy-stop-phrases").value="";$("person-save").disabled=true;$("policy-fields").disabled=true;$("person-profile").hidden=true;
   for(const id of ["activity-view","history-view","person-advanced"])$(id).open=false;
 }
 const openPerson=c=>choose(c);
-function leavePerson(){selected=null;resetPerson();$("details").hidden=true;if(state)renderContacts()}
+function showPerson(){
+  const open=!!selected&&view==="people";
+  $("person-page").hidden=!open;$("person-empty").hidden=open;$("people-page").classList.toggle("has-person",open);
+}
+function showAvatar(){$("person-avatar").textContent=avatar(selected?.name).textContent}
+function leavePerson(){selected=null;resetPerson();$("details").hidden=true;showPerson();if(state)renderContacts()}
 async function choose(c) {
-  resetPerson();selected={...c};showPage("person");
-  $("details").hidden=false;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";
+  resetPerson();selected={...c};showPage("people");renderDraft();
+  $("details").hidden=false;$("detail-title").textContent=c.name||"Contatto";$("chat-state").textContent="Caricamento…";showAvatar();
   const group=c.jid.endsWith("@g.us");
   $("person-favorite").hidden=$("person-call").hidden=$("brain-panel").hidden=$("person-form").hidden=group;
   $("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";
@@ -150,7 +155,7 @@ function messageBubble(m){
 }
 function showChatState(){if(selected){$("chat-state").textContent=chatStatus(selected);$("chat-state").className="muted"+(selected.level==="risponde"&&!state?.paused?" good":"")}}
 function renderPerson(v,fill){
-  person=v;selected.level=v.level;if(v.name){$("detail-title").textContent=selected.name=v.name;if(!$("person-page").hidden)$("panel-title").textContent=v.name}
+  person=v;selected.level=v.level;if(v.name){$("detail-title").textContent=selected.name=v.name;showAvatar()}
   const listed=state?.contacts?.find(c=>c.jid===v.jid);if(listed)listed.level=v.level;
   showChatState();if(state)renderContacts();
   $("level-confirm").hidden=true;
@@ -185,7 +190,7 @@ async function savePersonSettings(changes){
 }
 submit("person-form",()=>savePersonSettings({scope:$("scope").value.trim()}));
 $("person-memory").onclick=()=>manage($("person-memory"),async()=>{const c=selected;if(!c)return;showPage("memory");$("memory-state").value="all";memoryPage=0;memoryGroup={key:c.jid,name:c.name};await loadMemory()});
-$("person-call").onclick=()=>manage($("person-call"),async()=>{const c=selected;if(!c)return;showPage("voice");await refreshVoice(true);selectCandidate({chat_jid:c.jid,name:c.name});$("voice-objective").focus()});
+$("person-call").onclick=()=>manage($("person-call"),async()=>{const c=selected;if(!c)return;await openCall({chat_jid:c.jid,name:c.name})});
 $("person-favorite").onclick=()=>manage($("person-favorite"),async()=>{const c=selected;if(!c)return;favorites=await call("favorite_save",{jid:c.jid,name:c.name,enabled:!isFavorite(c.jid)});if(selected===c)$("person-favorite").textContent=isFavorite(c.jid)?"Togli dai preferiti":"Aggiungi ai preferiti";renderContacts()});
 async function events() {
   const c=selected;if(!c)return;

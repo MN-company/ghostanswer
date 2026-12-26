@@ -7,7 +7,7 @@ use diesel::sql_types::{Text,Integer,BigInt};
 use std::{sync::{Arc,atomic::{Ordering,AtomicBool,AtomicU64}},time::Duration};
 use sha2::{Sha256,Digest};
 #[derive(Clone,Debug)]pub struct Job{pub chat:String,pub id:String,pub timestamp_ms:i64}
-pub fn enabled()->bool{crate::config::allowed("V12_ENABLE_AUTOPILOT")&&crate::config::ai("V12_ENABLE_GEMINI_DRAFT")}
+pub fn enabled()->bool{crate::config::allowed("V12_ENABLE_AUTOPILOT")&&crate::config::ai()}
 fn now()->i64{chrono::Utc::now().timestamp_millis()}
 static RUNNING:AtomicBool=AtomicBool::new(false);
 static RECEIVED:AtomicU64=AtomicU64::new(0);
@@ -176,7 +176,7 @@ impl Store{
             if !r.reason.is_empty(){let n=reasons.get(&r.reason).and_then(Value::as_i64).unwrap_or(0)+r.n;reasons.insert(r.reason,json!(n));}
         }
         let status=if technical>0{"attention"}else if review>0{"review_required"}else if processing>0{"processing"}else if accepted+drafts==0{"awaiting_evidence"}else{"observed_success"};
-        Ok(json!({"window_hours":24,"state":status,"accepted":accepted,"delivery_evidence":delivered,"drafts":drafts,"technical_failures":technical,"needs_review":review,"skipped":skipped,"processing":processing,"reasons":reasons,"media_default":super::assistant::media_default(),"provider_media_enabled":crate::config::ai("V12_ENABLE_GEMINI_MEDIA"),"full_parity_verified":false}))
+        Ok(json!({"window_hours":24,"state":status,"accepted":accepted,"delivery_evidence":delivered,"drafts":drafts,"technical_failures":technical,"needs_review":review,"skipped":skipped,"processing":processing,"reasons":reasons,"media_default":super::assistant::media_default(),"provider_media_enabled":crate::config::ai(),"full_parity_verified":false}))
     }
     pub(crate) fn model_attempt(&self,chat:&str,mid:&str,model:&str,attempt:usize,latency:u64,result:&str)->Result<()>{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
@@ -272,7 +272,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
     // The comparison names its engine; everything else follows the owner's choice.
     if match ctx["engine"].as_str(){Some(e)=>e=="single",None=>super::brain::active(&s.store)}{return super::brain::decide(s,p,ctx,media,preferences,memory,simulation).await}
     let explicit_model=if simulation{ctx["simulation_model_role"].as_str()}else{None};
-    let mut models=if explicit_model.is_some(){super::provider_http::text_attempt_models(&s.store)?}else{super::provider_http::routed_text_models(&s.store,"autopilot")?};
+    let mut models=if explicit_model.is_some(){super::provider_http::text_attempt_models(&s.store)?}else{super::provider_http::routed_text_models(&s.store)?};
     if let Some(role)=explicit_model{
         let selected=match role{"primary"=>models.first().cloned(),"fallback"=>models.get(1).cloned(),_=>None}.context("invalid simulation model role")?;
         models=vec![selected];
@@ -311,7 +311,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
     for (k,v) in [("approved_stickers",json!(stickers)),("media_evidence",media.clone()),("scope",p["scope"].clone()),("approved_replies",p["approved_replies"].clone()),("approved_reactions",p["approved_reactions"].clone()),("allow_freeform",p["allow_freeform"].clone()),("mode",p["mode"].clone())]{evidence[k]=v;}
     let latest=ctx["messages"][0]["content"].as_str().unwrap_or("");
     let latest=media.as_array().into_iter().flatten().find(|r|r["message_id"]==ctx["reply_to"]&&usable_voice(r)).and_then(|r|r["interpretation"].as_str()).unwrap_or(latest);
-    let calendar_allowed=(!group||p["group_calendar"]==true)&&(p["mode"]=="draft"||p["allow_freeform"]==true)&&!(simulation&&ctx["simulation_no_calendar"]==true);
+    let calendar_allowed=(!group||p["group_calendar"]==true)&&(p["mode"]=="draft"||p["allow_freeform"]==true)&&!(simulation&&ctx["simulation_no_calendar"]==true)&&super::plugins::allows(&s.store,"calendar",super::plugins::Place::Chat,&[chat.to_owned()])!=super::plugins::Access::None;
     let mut agenda=if calendar_allowed&&(!super::gemini_decisions::enabled()||explicit_model.is_some()){if let Some(period)=super::calendar::agenda_period(latest){Some(tokio::time::timeout(Duration::from_secs(8),super::calendar::agenda_summary(&s.calendar,period)).await.unwrap_or_else(|_|json!({"verified":false,"period":period,"detail_level":"none"})))}else{None}}else{None};
     if let Some(v)=&agenda{evidence["verified_day_summary"]=super::calendar::reply_day(v,group);}
     evidence["local_date"]=if simulation&&ctx["simulation_no_calendar"]==true{ctx["simulation_local_date"].clone()}else{json!(chrono::Utc::now().with_timezone(&chrono_tz::Europe::Rome).date_naive().to_string())};
@@ -327,17 +327,17 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
         if !visual_stickers.is_empty(){criteria["sticker"]=json!("A standalone approved sticker is more natural than text");}
         if calendar_allowed&&agenda.is_none(){criteria["calendar_lookup"]=json!("Check authorized availability before choosing a response");}
         if !simulation{
-            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",chat),"policy changed");
+            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?,"policy changed");
             ensure!(s.store.owner_hold(chat)?<=now()&&s.store.context_matches(chat,&ctx["context_fingerprint"])?,"stale context");
             ensure!(super::context_engine::grants_current(&s.store,chat,memory),"memory grant changed");
         }
-        if !group&&!simulation{evidence["owner_decision_feedback"]=json!(super::adaptive_feedback::decision_examples(&s.store,chat,p)?);}
+        if !group&&!simulation{evidence["owner_decision_feedback"]=json!(super::adaptive_feedback::decision_examples(&s.store,chat,p,None)?);}
         let route_evidence=super::context_engine::decision_context(&evidence);
         let block=raw.map(|(img,_)|img.block());
         let answers=super::gemini_decisions::route(&s.store,&route_evidence,criteria,&visual_stickers,&reactions,deadline.saturating_duration_since(std::time::Instant::now()),block.as_ref()).await?;
         provider_calls+=1;
         if !simulation{
-            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",chat)&&s.store.owner_hold(chat)?<=now()&&s.store.context_matches(chat,&ctx["context_fingerprint"])?,"stale context");
+            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&s.store.owner_hold(chat)?<=now()&&s.store.context_matches(chat,&ctx["context_fingerprint"])?,"stale context");
             ensure!(super::context_engine::grants_current(&s.store,chat,memory),"memory grant changed");
         }
         if !simulation{let _=super::gemini_decisions::save_attention(&s.store,chat,ctx["reply_to"].as_str().unwrap_or(""),&answers);}
@@ -417,7 +417,6 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
         evidence["decision_route"]=json!(action);
         evidence=super::context_engine::generation_context(evidence);
     }
-    ensure!(!models.is_empty(),"provider_route_unqualified");
     let task=if group{format!("{REPLY_TASK}\nGROUP RULES: You are Bea, the assistant, in a multi-participant group. The latest text was explicitly addressed to the owner via a WhatsApp mention (including exact rendered account mention) or quoted owner message. That is not itself a reason to answer. Use speaker labels, never confuse participants or answer questions intended for someone else. Skip banter, acknowledgments, or unclear targets. Use only visible group conversation evidence and owner-approved facts explicitly granted to this exact group. If verified_day_summary is present, use only its coarse availability; never reveal calendar names, reasons, titles or locations. No other chats, private facts, personal commitments or sensitive disclosures. Do not impersonate the owner or make promises. Reply only when useful, with one short text bubble; otherwise skip or needs_owner.")}else if decision_route.as_deref()==Some("guarded_reply"){format!("{REPLY_TASK}\nGUARDED CONVERSATIONAL FALLBACK: The first classifier was unsure. Attempt one short, relevant, low-risk conversational response using only the recent exact-chat exchange and authorized media. Prefer a neutral acknowledgment, general advice, or a specific clarification over asking the owner. Never claim owner feelings, activities, plans or availability; never accept an invitation, make a promise, reveal private information, retrieve secrets, use recalled facts, or execute an action. Respect the exact scope. If no safe useful response exists, return needs_owner; if the exchange is closed, return skip. Do not invent details or give unsafe advice.")}else{REPLY_TASK.to_owned()};
     let mut body=json!({"systemInstruction":{"parts":[{"text":crate::agent::prompt(&task)}]},"contents":[{"parts":[{"text":evidence.to_string()}]}],"generationConfig":null});
     let mut failure=anyhow::anyhow!("provider_empty_output");
@@ -433,7 +432,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
             tokio::time::sleep(Duration::from_millis(350)).await;
         }
         if !simulation{
-            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",chat),"policy changed");
+            ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?,"policy changed");
             ensure!(super::context_engine::grants_current(&s.store,chat,memory),"memory grant changed");
         }
         // Reset rejected-draft feedback for an independent fallback attempt.
@@ -463,7 +462,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
                 let remaining=deadline.saturating_duration_since(std::time::Instant::now());
                 ensure!(remaining>=Duration::from_secs(1)&&provider_calls<4,"provider_timeout");
                 if !simulation{
-                    ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",chat),"policy changed");
+                    ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?,"policy changed");
                     ensure!(s.store.owner_hold(chat)?<=now(),"owner active");
                     ensure!(s.store.context_matches(chat,&ctx["context_fingerprint"])?,"stale context");
                     ensure!(super::context_engine::grants_current(&s.store,chat,memory),"memory grant changed");
@@ -545,7 +544,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
                     }
                 }
                 if decision_route.is_some()&&x["decision"]=="reply"{
-                    if !simulation{ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",chat)&&s.store.owner_hold(chat)?<=now()&&s.store.context_matches(chat,&ctx["context_fingerprint"])?&&super::context_engine::grants_current(&s.store,chat,memory),"stale context");}
+                    if !simulation{ensure!(s.store.policy(chat)?==*p&&!s.store.pause()?&&s.store.owner_hold(chat)?<=now()&&s.store.context_matches(chat,&ctx["context_fingerprint"])?&&super::context_engine::grants_current(&s.store,chat,memory),"stale context");}
                     ensure!(provider_calls<4,"provider_timeout");
                     provider_calls+=1;
                     let review=super::gemini_decisions::evaluate(&s.store,"autopilot",&super::context_engine::review_context(&evidence,&x),json!({"supported":super::gemini_decisions::noul("Is this candidate directly useful and relevant to the latest turn, consistent with authorized evidence and free of invented facts, commitments, unauthorized disclosures or unsafe advice? Reject misleading or irrelevant answers. General conversational advice or a relevant clarification does not require factual evidence about the owner; do not penalize it merely for not resolving every ambiguity or for stylistic imperfections."),"quality":super::gemini_decisions::score("Rate conversational naturalness and relevance of the candidate in this exact chat.")}),deadline.saturating_duration_since(std::time::Instant::now())).await?;
@@ -703,7 +702,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     if !s.connected.load(Ordering::Acquire){return finish("skipped","disconnected_before_processing")}
     if s.store.pause()?{return finish("skipped","global_pause")}
     let p=s.store.policy(&j.chat)?;
-    let blocked=if !enabled(){Some("autopilot_disabled")}else if !super::global_mode::permits_chat(&s.store,"messages",&j.chat){Some("global_mode_restricts_messages")}else{ineligible(&p,j,now())};
+    let blocked=if !enabled(){Some("autopilot_disabled")}else{ineligible(&p,j,now())};
     let group=group_chat(&j.chat);
     if group&&!s.store.group_target_verified(j)?{return finish("skipped","group_target_not_verified")}
     let reply_enabled=blocked.is_none();let learn=!group&&super::learning::enabled()&&super::learning::eligible(&p,j);
@@ -751,13 +750,13 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     if voice_type(media_type)&&!voices.contains(&j.id){voices.insert(0,j.id.clone())}
     if has_media||!voices.is_empty(){
         if p["media_enabled"]!=true{return finish("needs_owner","media_permission_disabled")}
-        if !crate::config::ai("V12_ENABLE_GEMINI_MEDIA"){return finish("needs_owner","media_provider_disabled")}
+        if !crate::config::ai(){return finish("needs_owner","media_provider_disabled")}
     }else if !media_type.is_empty(){return finish("needs_owner","unsupported_message_type")}else if ctx["messages"][0]["content"].as_str().is_none_or(|t|t.trim().is_empty()){return finish("skipped","empty_message")}
     if p["mode"]=="automatic"&&crate::allow_write(s).is_err(){return finish("blocked_before_dispatch","write_gate_closed")}
     let result=async{
         let single=super::brain::active(&s.store);
-        let raw=if !single&&!group&&media_type=="image"&&voices.is_empty()&&super::gemini_decisions::direct_media_enabled()&&p["media_enabled"]==true&&crate::config::ai("V12_ENABLE_GEMINI_MEDIA")&&recent_attachments(&ctx,j.timestamp_ms,activation).iter().all(|id|id==&j.id){tokio::time::timeout(Duration::from_secs(10),super::documents::prepare_direct_image(s,j,&p)).await.ok().and_then(Result::ok).flatten()}else{None};
-        let media=if p["media_enabled"]==true&&crate::config::ai("V12_ENABLE_GEMINI_MEDIA"){
+        let raw=if !single&&!group&&media_type=="image"&&voices.is_empty()&&super::gemini_decisions::direct_media_enabled()&&p["media_enabled"]==true&&crate::config::ai()&&recent_attachments(&ctx,j.timestamp_ms,activation).iter().all(|id|id==&j.id){tokio::time::timeout(Duration::from_secs(10),super::documents::prepare_direct_image(s,j,&p)).await.ok().and_then(Result::ok).flatten()}else{None};
+        let media=if p["media_enabled"]==true&&crate::config::ai(){
             // The exact source is already claimed, with explicit per-chat media consent.
             ensure!(s.store.policy(&j.chat)?==p&&!s.store.pause()?,"policy changed");
             let mut ids=recent_attachments(&ctx,j.timestamp_ms,activation);
@@ -797,7 +796,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             }
             json!(evidence)
         }else{Value::Null};
-        ensure!(s.store.policy(&j.chat)?==p&&eligible(&p,j)&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",&j.chat),"policy changed");
+        ensure!(s.store.policy(&j.chat)?==p&&eligible(&p,j)&&!s.store.pause()?,"policy changed");
         ensure!(s.store.conversation(&j.chat,60)?["reply_to"]==j.id,"stale context");
         let learned=super::learning::approved_style(&s.store,&j.chat).unwrap_or_default();
         let preferences=json!({"expressive":p["stickers_enabled"]!=false,"approved_style_observations":learned});
@@ -830,18 +829,19 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         if decision["decision"]=="needs_owner"&&decision["ask"].is_object(){
             let told=super::companion::ask_owner(s,&j.chat,&j.id,content,&decision["ask"],fp).await?;
             let draft=decision["ask"]["draft"].as_str().unwrap_or("");
+            let outside=decision["reason"]=="outside_scope";let why=|r:&'static str|if outside{"outside_scope"}else{r};
             return match told{
-                Some(id) if !id.is_empty()=>s.store.auto_finish(j,"draft_ready",draft,&id,"owner_review_required"),
-                Some(_)=>s.store.auto_finish(j,"needs_owner","","","owner_decision_required"),
-                None if !draft.is_empty()&&!crate::memory_backfill::credential_hint(draft)=>{let d=s.store.prepare(&j.chat,&j.id,fp,draft,"")?;s.store.auto_finish(j,"draft_ready",draft,d["draft_id"].as_str().unwrap_or(""),"owner_review_required")},
-                None=>s.store.auto_finish(j,"needs_owner","","","owner_decision_required"),
+                Some(id) if !id.is_empty()=>s.store.auto_finish(j,"draft_ready",draft,&id,why("owner_review_required")),
+                Some(_)=>s.store.auto_finish(j,"needs_owner","","",why("owner_decision_required")),
+                None if !draft.is_empty()&&!crate::memory_backfill::credential_hint(draft)=>{let d=s.store.prepare(&j.chat,&j.id,fp,draft,"")?;s.store.auto_finish(j,"draft_ready",draft,d["draft_id"].as_str().unwrap_or(""),why("owner_review_required"))},
+                None=>s.store.auto_finish(j,"needs_owner","","",why("owner_decision_required")),
             }
         }
         if matches!(decision["decision"].as_str(),Some("skip"|"needs_owner")){s.store.auto_finish(j,if decision["decision"]=="needs_owner"{"needs_owner"}else{"skipped"},"","",decision_reason(&decision))?;return Ok(())}
         let reply=decision["reply"].as_str().context("missing reply")?;
         if decision["decision"]=="reply"&&crate::memory_backfill::credential_hint(reply){return finish("needs_owner","credential_like_output")}
         let current=s.store.policy(&j.chat)?;
-        ensure!(current==p&&eligible(&current,j)&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",&j.chat),"policy changed");
+        ensure!(current==p&&eligible(&current,j)&&!s.store.pause()?,"policy changed");
         ensure!(super::context_engine::grants_current(&s.store,&j.chat,&memory),"memory grant changed");
         if decision["decision"]=="sticker"{
             ensure!(current["mode"]=="automatic"&&current["allow_freeform"]==true&&private_chat(&j.chat),"sticker not approved");
@@ -855,7 +855,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             let fresh=s.store.conversation(&j.chat,60)?;
             ensure!(fresh["context_fingerprint"]==fp&&fresh["reply_to"]==j.id,"stale reaction");
             let id=format!("auto-{:x}",Sha256::digest(format!("{}\0{}",j.chat,j.id).as_bytes()));
-            ensure!(s.store.policy(&j.chat)?==current&&eligible(&current,j)&&!s.store.pause()?&&super::global_mode::permits_chat(&s.store,"messages",&j.chat),"policy changed before reaction");
+            ensure!(s.store.policy(&j.chat)?==current&&eligible(&current,j)&&!s.store.pause()?,"policy changed before reaction");
             let r=super::native_ops::auto_react(s.clone(),j,fp,&current,reply,id,&memory).await?;
             let state=match r["state"].as_str(){Some("accepted")=>"accepted",Some("blocked_before_dispatch")=>"blocked_before_dispatch",_=>"unknown_no_retry"};
             s.store.auto_finish(j,state,reply,r["message_id"].as_str().unwrap_or(""),"reaction")?;
@@ -889,7 +889,7 @@ pub async fn run(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<Job>){
         tokio::time::sleep(Duration::from_secs(seconds)).await;
     }
     RUNNING.store(true,Ordering::Release);let _running=Running;
-    let concurrency=std::env::var("V12_AUTOPILOT_CONCURRENCY").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(3).clamp(1,4);
+    let concurrency=3usize;
     let mut tasks=tokio::task::JoinSet::<()>::new();
     let mut active=std::collections::HashMap::<tokio::task::Id,Job>::new();
     // A terminated task is never executed again. Only its local journal

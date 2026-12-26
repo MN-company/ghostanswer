@@ -8,7 +8,7 @@ use diesel::{Connection,RunQueryDsl,sql_query,QueryableByName,SqliteConnection,s
 use ring::{aead,hmac,rand::{SystemRandom,SecureRandom}};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use std::{collections::BTreeMap,sync::{OnceLock,RwLock},env::VarError,time::Duration};
-const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),("WACOPILOT_BARK_DEVICE_KEY","Bark"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth")];
+const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),("WACOPILOT_BARK_DEVICE_KEY","Bark"),("RESEND","Resend"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth"),(crate::guardian::claude::NAME,"Claude")];
 const DOMAIN:&[u8]=b"bea-v18-credential-vault-derive-1";
 #[derive(Clone,QueryableByName)]struct Row{
  #[diesel(sql_type=Text)]name:String,
@@ -21,12 +21,14 @@ struct Vault{keys:BTreeMap<String,[u8;32]>,active:Option<String>,rows:RwLock<BTr
 static VAULT:OnceLock<Vault>=OnceLock::new();
 pub(crate) fn allowed(name:&str)->bool{NAMES.iter().any(|(n,_)|*n==name)}
 fn apple_pair(name:&str)->bool{matches!(name,"ICLOUD_CALENDAR"|"ICLOUD_CONTACTS")}
-pub fn paired(name:&str)->bool{apple_pair(name)||name=="GOOGLE_OAUTH"}
-fn legacy_pair(name:&str)->Option<(String,String)>{if name=="GOOGLE_OAUTH"{return Some((std::env::var("GOOGLE_OAUTH_CLIENT_ID").ok()?,std::env::var("GOOGLE_OAUTH_CLIENT_SECRET").ok()?))}Some((std::env::var(format!("{name}_USER")).ok()?,std::env::var(format!("{name}_APP_PASSWORD")).ok()?))}
+pub fn paired(name:&str)->bool{apple_pair(name)||matches!(name,"GOOGLE_OAUTH"|"RESEND"|crate::guardian::claude::NAME)}
+fn legacy_pair(name:&str)->Option<(String,String)>{if matches!(name,"RESEND"|crate::guardian::claude::NAME){return None}if name=="GOOGLE_OAUTH"{return Some((std::env::var("GOOGLE_OAUTH_CLIENT_ID").ok()?,std::env::var("GOOGLE_OAUTH_CLIENT_SECRET").ok()?))}Some((std::env::var(format!("{name}_USER")).ok()?,std::env::var(format!("{name}_APP_PASSWORD")).ok()?))}
 fn decode_pair(raw:&str)->Result<(String,String)>{let v:Value=serde_json::from_str(raw)?;let u=v["user"].as_str().context("missing account")?;let p=v["password"].as_str().context("missing app password")?;ensure!((3..=320).contains(&u.len())&&u.contains('@')&&u.bytes().all(|b|b.is_ascii_graphic())&&(8..=256).contains(&p.len())&&p.bytes().all(|b|b.is_ascii_graphic()),"invalid iCloud credentials");Ok((u.to_owned(),p.to_owned()))}
 #[cfg(test)]
 pub fn encode_pair(user:&str,password:&str)->Result<String>{let s=json!({"user":user.trim(),"password":password}).to_string();decode_pair(&s)?;Ok(s)}
-fn decode_named(name:&str,raw:&str)->Result<(String,String)>{if name!="GOOGLE_OAUTH"{return decode_pair(raw)}let v:Value=serde_json::from_str(raw)?;let id=v["user"].as_str().context("missing client id")?;let secret=v["password"].as_str().context("missing client secret")?;ensure!(id.len()<=320&&id.ends_with(".apps.googleusercontent.com")&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b".-_".contains(&b))&&(8..=512).contains(&secret.len())&&secret.bytes().all(|b|b.is_ascii_graphic()),"invalid OAuth client");Ok((id.to_owned(),secret.to_owned()))}
+fn decode_named(name:&str,raw:&str)->Result<(String,String)>{
+ if name==crate::guardian::claude::NAME{let v:Value=serde_json::from_str(raw)?;let id=crate::guardian::claude::routine(v["user"].as_str().context("missing routine")?)?;let token=v["password"].as_str().context("missing token")?;ensure!(token.starts_with("sk-ant-")&&token.len()<=512&&token.bytes().all(|b|b.is_ascii_graphic()),"invalid Claude token");return Ok((id,token.to_owned()))}
+ if name=="RESEND"{let (to,key)=decode_pair(raw)?;ensure!(key.starts_with("re_"),"invalid Resend key");return Ok((to,key))}if name!="GOOGLE_OAUTH"{return decode_pair(raw)}let v:Value=serde_json::from_str(raw)?;let id=v["user"].as_str().context("missing client id")?;let secret=v["password"].as_str().context("missing client secret")?;ensure!(id.len()<=320&&id.ends_with(".apps.googleusercontent.com")&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b".-_".contains(&b))&&(8..=512).contains(&secret.len())&&secret.bytes().all(|b|b.is_ascii_graphic()),"invalid OAuth client");Ok((id.to_owned(),secret.to_owned()))}
 pub fn encode_named(name:&str,user:&str,password:&str)->Result<String>{ensure!(paired(name),"unsupported account");let s=json!({"user":user.trim(),"password":password}).to_string();decode_named(name,&s)?;Ok(s)}
 pub fn revision(name:&str)->i64{VAULT.get().and_then(|v|v.rows.read().ok()).and_then(|r|r.get(name).map(|row|row.revision)).unwrap_or(0)}
 pub fn pair(name:&str)->Result<(String,String)>{ensure!(paired(name),"unsupported account");if let Some(v)=VAULT.get(){let rows=v.rows.read().map_err(|_|anyhow::anyhow!("vault unavailable"))?;if let Some(r)=rows.get(name){let key=v.keys.get(&r.slot).context("vault unavailable")?;return decode_named(name,&open(key,r)?);}}legacy_pair(name).context("account not configured")}
@@ -153,4 +155,7 @@ pub fn reveal_google_token(value:&Value)->Result<Value>{
  let row=Row{name:"google_calendar_token".into(),slot:slot.into(),ciphertext:value["ciphertext"].as_str().context("missing ciphertext")?.into(),revision:1,enabled:1};
  Ok(serde_json::from_str(&open(key,&row)?)?)
 }
-#[cfg(test)]mod google_pair_tests{use super::*;#[test]fn google_client_not_apple_identity(){assert!(encode_named("GOOGLE_OAUTH","fixture.apps.googleusercontent.com","fixture-secret").is_ok());assert!(encode_named("GOOGLE_OAUTH","fixture@example.invalid","fixture-secret").is_err());assert!(encode_named("ICLOUD_CALENDAR","fixture.apps.googleusercontent.com","fixture-secret").is_err());}}
+#[cfg(test)]mod google_pair_tests{use super::*;#[test]fn google_client_not_apple_identity(){assert!(encode_named("GOOGLE_OAUTH","fixture.apps.googleusercontent.com","fixture-secret").is_ok());assert!(encode_named("GOOGLE_OAUTH","fixture@example.invalid","fixture-secret").is_err());assert!(encode_named("ICLOUD_CALENDAR","fixture.apps.googleusercontent.com","fixture-secret").is_err());}
+ #[test]fn resend_takes_an_address_and_its_own_kind_of_key(){assert!(allowed("RESEND")&&paired("RESEND")&&!apple_pair("RESEND"));assert!(encode_named("RESEND"," owner@example.invalid ","re_fixture_key").is_ok());assert!(encode_named("RESEND","owner@example.invalid","fixture-app-password").is_err());assert!(encode_named("RESEND","owner","re_fixture_key").is_err());assert!(legacy_pair("RESEND").is_none());}}
+#[cfg(test)]mod claude_pair_tests{use super::*;
+ #[test]fn claude_takes_its_address_and_its_own_kind_of_token(){let n=crate::guardian::claude::NAME;assert!(allowed(n)&&paired(n)&&!apple_pair(n));let v=encode_named(n,"https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdef234/fire","sk-ant-fixture").unwrap();assert_eq!(decode_named(n,&v).unwrap().0,"trig_01ABCdef234");assert!(encode_named(n,"trig_01ABCdef234","fixture-app-password").is_err());assert!(encode_named(n,"owner@example.invalid","sk-ant-fixture").is_err());assert!(legacy_pair(n).is_none());}}

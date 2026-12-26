@@ -233,7 +233,7 @@ async fn voice_settings(s:&Arc<App>)->Result<Value>{
     v["backend_release"]=json!(concat!("v",env!("CARGO_PKG_VERSION"),"-native"));
     v["reasoning_model"]=json!(super::provider_http::expert_model(&s.store,false).ok());
     v["live_call_verified"]=json!(s.store.calls(None,100)?.iter().any(|c|c.media_connected!=0));
-    v["capabilities"]=json!({"public_reasoning":true,"public_search":true,"scoped_memory":true,"calendar_slots":true,"incoming_calendar_configured":std::env::var("V13_VOICE_CALENDAR_ALLOWLIST").is_ok_and(|v|!v.trim().is_empty()),"raw_audio_saved":false,"live_transcript":true});
+    v["capabilities"]=json!({"public_reasoning":true,"public_search":true,"scoped_memory":true,"calendar_slots":true,"incoming_calendar_configured":crate::plugins::level(&s.store,"calendar",crate::plugins::Place::CallOut,&[])!="none","raw_audio_saved":false,"live_transcript":true});
     let paired=s.connected.load(Ordering::Acquire);
     v["saved_auth"]=json!(paired);
     v["worker_installed"]=json!(true);
@@ -246,9 +246,9 @@ async fn voice_settings(s:&Arc<App>)->Result<Value>{
     // Unknown usage is not reported as zero: the native call budget remains authoritative.
     Ok(v)
 }
-async fn dashboard_calls(s:&App)->Result<Vec<Value>>{
+async fn dashboard_calls(s:&App,before:&Value)->Result<Vec<Value>>{
     let active=s.call.lock().await.as_ref().map(|c|c.id.clone());
-    let rows=s.store.calls(None,30)?;
+    let rows=match before.as_f64(){Some(t)=>s.store.calls_before((t*1000.0).round() as i64,30)?,None=>s.store.calls(None,30)?};
     let mut db=s.store.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
     rows.into_iter().map(|c|{
         let name=sql_query("SELECT name AS value FROM chat_names WHERE jid=? LIMIT 1").bind::<Text,_>(&c.peer).load::<TextRow>(&mut *db)?.pop().map(|r|r.value);
@@ -278,7 +278,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "today"=>{
             let inbox=rpc(&s,"assistant_inbox",json!({"filter":"needs_reply","limit":40})).await?;
             let pending=rpc(&s,"list_pending_actions",json!({"limit":20})).await?;
-            let calls=dashboard_calls(&s).await?;
+            let calls=dashboard_calls(&s,&Value::Null).await?;
             let icloud=rpc(&s,"icloud_calendar_status",json!({})).await?;
             let google=rpc(&s,"google_calendar_status",json!({})).await?;
             let work=s.store.records("work",None,None,100)?.into_iter().filter(|r|matches!(r["data"]["state"].as_str(),Some("open"|"waiting"|"snoozed"|"proposed"))).take(20).collect::<Vec<_>>();
@@ -315,10 +315,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         }
         "organizer_configure"=>super::organizer::configure(&s.store,&a["settings"]),
         "organizer_work_save"=>super::organizer::save_work(&s.store,&a),
-        "global_mode"=>super::global_mode::status(&s.store),
-        "global_mode_save"=>super::global_mode::save(&s.store,&a),
-        "global_mode_profile"=>super::global_mode::profile(&s.store,a["mode"].as_str().context("mode required")?),
-        "global_mode_profile_save"=>super::global_mode::save_profile(&s.store,&a),
         "universal_search"=>{
             let q=a["query"].as_str().map(str::trim).filter(|x|!x.is_empty()&&x.len()<=160).context("search term required")?;
             let st=s.store.clone();let search=q.to_owned();
@@ -382,6 +378,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["audio_micros"].as_i64().context("audio reserve required")?,a["expected_revision"].as_i64().context("revision required")?)},
         "brain"=>Ok(super::brain::status(&s.store)),
         "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
+        "decisions"=>super::corrections::decisions(&s.store,&a),
+        "answer_teach"=>super::corrections::teach(&s.store,&jid(&a)?,a["mid"].as_str().context("message required")?,a["event_updated_ms"].as_i64().context("event revision required")?,a["answer"].as_str().unwrap_or(""),a["note"].as_str().unwrap_or(""),a["everywhere"]==true),
         "correction_forget"=>super::corrections::forget(&s.store,&jid(&a)?,a["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=300).context("correction required")?),
         "brain_configure"=>super::brain::configure(&s.store,&a),
         "brain_cases"=>super::brain::cases(&s.store,&jid(&a)?,a["limit"].as_u64().unwrap_or(10) as usize),
@@ -431,7 +429,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
                 }
                 "calendar"=>{
                     let alias=a["calendar_alias"].as_str().filter(|v|!v.is_empty()&&v.len()<=64).context("calendar required")?;
-                    ensure!(crate::config::allowed("V12_ENABLE_ICLOUD_WRITES"),"calendar writes not enabled");
+                    ensure!(crate::plugins::may_book(&s.store),"calendar writes not enabled");
                     let mut m=if let Some(id)=a["meeting_id"].as_str(){s.store.record("meeting",id)?["data"].clone()}else{a["meeting"].clone()};
                     let title=m["title"].as_str().filter(|v|!v.trim().is_empty()&&v.len()<=512).context("meeting title required")?;
                     let start=chrono::DateTime::parse_from_rfc3339(m["start"].as_str().context("start required")?)?;
@@ -467,8 +465,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "gemini_model_save"=>super::provider_http::save_selection(&s.store,&a["changes"]).await,
         "gemini_model_test"=>{let role=a["role"].as_str().context("model_selection_invalid")?;let model=a["model"].as_str().context("model_selection_invalid")?;super::provider_http::test_selection(&s.store,role,model).await},
         "probe"=>{let model=super::provider_http::text_model(&s.store)?;let v=super::provider_http::test_selection(&s.store,"text",&model).await?;s.store.dash_save("gemini_probe",&v)?;Ok(v)},
-        "voice_overview"=>{let settings=voice_settings(&s).await?;let calls=dashboard_calls(&s).await?;Ok(json!({"settings":settings,"calls":calls}))}
-        "voice_live"=>Ok(json!({"calls":dashboard_calls(&s).await?,"server_ms":chrono::Utc::now().timestamp_millis(),"release":concat!("v",env!("CARGO_PKG_VERSION"),"-native")})),
+        "voice_overview"=>{let settings=voice_settings(&s).await?;let calls=dashboard_calls(&s,&a["before"]).await?;Ok(json!({"settings":settings,"calls":calls}))}
+        "voice_live"=>Ok(json!({"calls":dashboard_calls(&s,&Value::Null).await?,"server_ms":chrono::Utc::now().timestamp_millis(),"release":concat!("v",env!("CARGO_PKG_VERSION"),"-native")})),
         "voice_incoming"=>Ok(json!({"offers":super::dashboard_pending_offers(&s).await?})),
         "voice_routing"=>super::routing_settings(&s.store),
         "voice_route_save"=>super::save_routing(&s.store,&a["settings"]),
@@ -486,6 +484,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "voice_end"=>rpc(&s,"end_call",json!({"call_id":a["call_id"]})).await,
         "voice_google_connect"=>rpc(&s,"google_calendar_connect",json!({})).await,
         "voice_google_disconnect"=>rpc(&s,"google_calendar_disconnect",json!({})).await,
+        "plugins"=>crate::plugins::status(&s).await,
+        "plugins_save"=>crate::plugins::save(s,&a).await,
         "bark_status"|"bark_save"|"bark_test"=>super::bark::invoke(&s,action,&a).await,
         "icloud_contacts_status"|"icloud_contacts_save"|"icloud_contacts_sync"=>super::contacts_icloud::invoke(s,action,&a).await,
         _=>bail!("unknown dashboard action")
@@ -613,11 +613,13 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let Ok(_lane)=CONNECTION_WRITE_LANE.try_lock()else{return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Una connessione è già in aggiornamento"}))};
         if crate::credentials::revision(name)!=rev{return response(StatusCode::CONFLICT,json!({"error":"Configurazione cambiata. Ricarica le connessioni."}))}
         if !s.store.reserve_auth_attempt("connection",chrono::Utc::now().timestamp_millis()).unwrap_or(false){return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Troppi aggiornamenti. Riprova tra un minuto."}))}
-        let encoded=if !disable&&crate::credentials::paired(name){match crate::credentials::encode_named(name,a["account"].as_str().unwrap_or(""),value.unwrap_or("")){Ok(v)=>Some(v),Err(_)=>return response(StatusCode::BAD_REQUEST,json!({"error":"Account o password specifica non valida"}))}}else{None};
+        let encoded=if !disable&&crate::credentials::paired(name){match crate::credentials::encode_named(name,a["account"].as_str().unwrap_or(""),value.unwrap_or("")){Ok(v)=>Some(v),Err(_)=>return response(StatusCode::BAD_REQUEST,json!({"error":if name=="RESEND"{"Controlla l'email e la chiave: quella di Resend comincia con re_"}else if name==crate::guardian::claude::NAME{"Incolla l'indirizzo con trig_ e il token che comincia con sk-ant-"}else{"Account o password specifica non valida"}}))}}else{None};
         let verification=if disable{json!({"verified":false,"disabled":true})}else{
             let result=match name{
+                "RESEND"=>match recovery_mail::verify(a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await{Ok(v)=>Ok(v),Err(e)=>return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":e}))},
                 "ICLOUD_CALENDAR"=>crate::calendar::verify_credentials(&s.calendar,a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await,
                 "GOOGLE_OAUTH"=>crate::calendar::verify_google_config(),
+                crate::guardian::claude::NAME=>crate::guardian::claude::verify(a["account"].as_str().unwrap_or(""),value.unwrap_or("")).await,
                 "ICLOUD_CONTACTS"=>crate::contacts_icloud::verify_credentials(a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await,
                 _=>crate::credentials::verify(name,value.unwrap_or("")).await
             };
@@ -636,7 +638,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
     if action=="v18_calendar_selection_list"||action=="v18_calendar_selection_save"{
         if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
         let result=if action=="v18_calendar_selection_list"{crate::calendar::dashboard_selection_list(&s.calendar).await}else{crate::calendar::dashboard_selection_save(&s.calendar,&a,&OwnerSession{origin,key:&k,token:old}).await};
-        return match result{Ok(v)=>{if action=="v18_calendar_selection_save"{crate::events::publish("integrations");}response(StatusCode::OK,v)},Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Selezione non disponibile. Configura iCloud nelle Connessioni, ricarica i calendari e riprova."}))}
+        return match result{Ok(v)=>{if action=="v18_calendar_selection_save"{crate::events::publish("integrations");}response(StatusCode::OK,v)},Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Selezione non disponibile. Configura iCloud nella pagina Plugin, ricarica i calendari e riprova."}))}
     }
     if action=="v20_operational_history"{
         if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
@@ -794,6 +796,24 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         async fn ok(&self,c:&mut BTreeMap<String,String>,action:&str,body:Value)->Value{
             let (status,result)=self.post(c,ORIGIN,action,body,None).await;assert_eq!(status,200,"HTTP action {action}");result
         }
+    }
+    #[tokio::test]
+    async fn the_owner_reads_and_sets_what_each_plugin_may_do(){
+        let f=Fixture::new().await;let mut jar=BTreeMap::new();
+        assert_eq!(f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","permissions":{"calls":"full"}}),None).await.0,401);
+        // The owner's credential: signing in would share the attempt lane with the test below.
+        let own=Some(f.app.token.as_str());
+        let row=|v:&Value,id:&str|v["plugins"].as_array().unwrap().iter().find(|p|p["id"]==id).unwrap().clone();
+        let value=|p:&Value,k:&str|p["permissions"].as_array().unwrap().iter().find(|x|x["key"]==k).unwrap()["value"].clone();
+        let v=f.post(&mut jar,ORIGIN,"plugins",json!({}),own).await.1;
+        assert_eq!(v["plugins"].as_array().unwrap().len(),5);
+        assert_eq!((value(&row(&v,"calendar"),"calls"),value(&row(&v,"gmail"),"calls"),row(&v,"gmail")["people"]["value"].clone()),(json!("busy"),json!("none"),json!([])));
+        assert_eq!(row(&v,"gmail")["state"],"missing");
+        let v=f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","permissions":{"calls":"full"},"people":["393330000000"]}),own).await.1;
+        assert_eq!((value(&row(&v,"gmail"),"calls"),row(&v,"gmail")["people"]["value"].clone()),(json!("full"),json!(["393330000000@s.whatsapp.net"])));
+        assert_eq!(value(&row(&v,"calendar"),"calls"),"busy");
+        assert_ne!(f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","people":"known"}),own).await.0,200);
+        assert_eq!(f.post(&mut jar,ORIGIN,"plugins",json!({}),own).await.1,v);
     }
     #[tokio::test]
     async fn full_password_master_key_and_passkey_http_flow(){

@@ -21,11 +21,11 @@ The installer prints a private link that works for one hour. Open it and choose 
 
 ## 3. Connect WhatsApp
 
-In the dashboard choose **Genera QR**. On your phone open WhatsApp, Linked devices, Link a device, and scan the code.
+The first page says that WhatsApp is not connected: choose **Collega WhatsApp**, then **Genera QR**. On your phone open WhatsApp, Linked devices, Link a device, and scan the code.
 
 ## 4. Add AI
 
-In **Impostazioni, Connessioni** paste an [OpenRouter](https://openrouter.ai/settings/keys) key. It covers replies, photos, voice notes and memory. Add a Gemini key too if you want calls, which use Gemini's live voice.
+In the **Plugin** page, under **Chiavi dei servizi**, paste an [OpenRouter](https://openrouter.ai/settings/keys) key. It covers replies, photos, voice notes and memory. Add a Gemini key too if you want calls, which use Gemini's live voice.
 
 ## 5. Let it send
 

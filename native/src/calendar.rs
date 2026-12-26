@@ -400,7 +400,7 @@ pub async fn agenda_summary(c:&Calendar,period:&str)->Value{
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"verified":false,"detail_level":"none"})}
 }
-// Titles and times for the owner's own chat only. Never pass this to a contact path.
+// Titles and times: for the owner, and for others only where plugins.rs says "full".
 fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String)>>{
     let doc=xml(body)?;let mut out=Vec::new();
     for row in rows(&doc)?{
@@ -439,7 +439,25 @@ pub async fn owner_agenda(c:&Calendar,days:i64)->Value{
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"available":false})}
 }
+/// The day as a contact may know it. Titles only where the owner allows them.
+pub async fn day_for(c:&Calendar,period:&str,titles:bool)->Value{
+    let look=async{
+        if !titles{return agenda_summary(c,period).await}
+        let (mut v,all)=tokio::join!(agenda_summary(c,period),owner_agenda(c,15));
+        if v["verified"]==true&&all["complete"]==true{
+            let (a,b)=(v["date"].as_str().unwrap_or("").to_owned(),v["end_date_exclusive"].as_str().unwrap_or("").to_owned());
+            v["events"]=on_days(&all,&a,&b);
+        }
+        v
+    };
+    tokio::time::timeout(Duration::from_secs(8),look).await.unwrap_or_else(|_|json!({"verified":false,"period":period,"detail_level":"none"}))
+}
+/// Local times start with the date, so they compare as text.
+fn on_days(agenda:&Value,a:&str,b:&str)->Value{
+    json!(agenda["events"].as_array().into_iter().flatten().filter(|e|e["from"].as_str().is_some_and(|x|x<b)&&e["to"].as_str().is_some_and(|y|y>a)).collect::<Vec<_>>())
+}
 pub fn shareable_day(v:&Value)->Value{
+    if v["events"].is_array(){return json!({"verified":v["verified"],"busy":v["busy"],"appointments":v["events"],"date":v["date"],"end_date_exclusive":v["end_date_exclusive"],"period":v["period"],"lesson":v["lesson"],"absence_is_not_free_time":true})}
     json!({"verified":v["verified"],"lesson":v["lesson"],"busy":v["busy"],"school_commitment":v["school_commitment"],"date":v["date"],"end_date_exclusive":v["end_date_exclusive"],"period":v["period"],"detail_level":"category_only","absence_is_not_free_time":true})
 }
 pub(crate) fn reply_day(v:&Value,group:bool)->Value{
@@ -482,15 +500,35 @@ pub async fn call_context(c:&Calendar,v:&Value)->Result<Value>{
     let mut periods=Vec::new();
     for result in futures_util::future::join_all(jobs).await{periods.extend(result?.1);}
     ensure!(crate::credentials::revision("ICLOUD_CALENDAR")==revision&&selection_read(c)?.map(|s|s.revision)==selection,"calendar selection or credentials changed");
-    periods.sort_by_key(|(x,_)|*x);
-    let mut merged:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
-    for (x,y) in periods{if let Some(last)=merged.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}merged.push((x,y));}
+    let merged=merge(periods);
     ensure!(merged.len()<=100,"too many busy periods");
     Ok(json!({"label":"owner-authorized calendar availability","start":a.to_rfc3339(),"end":b.to_rfc3339(),"busy":merged.iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>(),"expires_at":(Utc::now()+CD::minutes(10)).to_rfc3339(),"event_details_shared":false}))
 }
+fn merge(mut periods:Vec<(DateTime<Utc>,DateTime<Utc>)>)->Vec<(DateTime<Utc>,DateTime<Utc>)>{
+    periods.sort_by_key(|(x,_)|*x);let mut out:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
+    for (x,y) in periods{if let Some(last)=out.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}out.push((x,y));}out
+}
+/// Busy times over every connected calendar. One that cannot be read fails the
+/// whole answer: half a calendar would call a taken hour free.
+pub async fn availability(c:&Calendar,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Value>{
+    let apple=if apple_credentials().is_ok(){Some(selected(c).await?.into_keys().collect::<Vec<_>>())}else{None};
+    let google=if google_status(c).await["connected"]==true{Some(google_selected_ids()?)}else{None};
+    let asks=[("icloud",apple),("google",google)].into_iter().filter_map(|(p,ids)|Some(json!({"provider":p,"calendar_ids":ids?,"start":a.to_rfc3339(),"end":b.to_rfc3339()}))).collect::<Vec<_>>();
+    ensure!(!asks.is_empty(),"no calendar connected");
+    combine(futures_util::future::join_all(asks.iter().map(|v|call_context(c,v))).await.into_iter().collect::<Result<Vec<_>>>()?)
+}
+fn combine(rows:Vec<Value>)->Result<Value>{
+    let time=|v:&Value|->Result<DateTime<Utc>>{Ok(DateTime::parse_from_rfc3339(v.as_str().context("busy period")?)?.with_timezone(&Utc))};
+    let mut busy=Vec::new();
+    for p in rows.iter().flat_map(|r|r["busy"].as_array().into_iter().flatten()){busy.push((time(&p["start"])?,time(&p["end"])?))}
+    let mut out=rows.into_iter().next().context("no calendar connected")?;
+    if let Some(o)=out.as_object_mut(){o.remove("provider");}
+    out["busy"]=json!(merge(busy).iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>());Ok(out)
+}
+pub(crate) async fn accounts(c:&Calendar)->(Value,Value){(apple_status(c).await,google_status(c).await)}
 static BOOK_LOCK:Mutex<()>=Mutex::const_new(());
 pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
-    ensure!(crate::config::allowed("V12_ENABLE_ICLOUD_WRITES"),"native calendar writes disabled");
+    ensure!(crate::plugins::may_book(&s.store),"native calendar writes disabled");
     ensure!(request["confirmed_by_user"]==true,"explicit owner approval required");
     let alias=request["calendar_alias"].as_str().context("calendar alias required")?;
     let request_id=request["request_id"].as_str().context("request ID required")?;
@@ -525,8 +563,9 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
 }
 async fn apple_status(c:&Calendar)->Value{
     let a=c.apple.lock().await;let configured=apple_credentials().is_ok();let m=collections(c,&a).ok().filter(|_|configured);let ids=m.as_ref().map(|m|m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let writes=crate::plugins::may_book(&c.store)&&m.is_some();
     let last=a.last_probe.as_ref().filter(|(t,k,_)|t.elapsed()<Duration::from_secs(86400)&&*k==ids).map(|(_,_,v)|v.clone());
-    json!({"configured":m.is_some(),"credentials_present":configured,"calendar_ids":ids,"calendar_count":ids.len(),"auto_discover":auto_discover(),"live_verified":last.as_ref().is_some_and(|v|v["live_verified"]==true),"last_probe":last,"writes":crate::config::allowed("V12_ENABLE_ICLOUD_WRITES")&&m.is_some(),"native_write_targets_configured":crate::config::allowed("V12_ENABLE_ICLOUD_WRITES")&&m.is_some()})
+    json!({"configured":m.is_some(),"credentials_present":configured,"calendar_ids":ids,"calendar_count":ids.len(),"auto_discover":auto_discover(),"live_verified":last.as_ref().is_some_and(|v|v["live_verified"]==true),"last_probe":last,"writes":writes,"native_write_targets_configured":writes})
 }
 fn probe_error_code(error:&anyhow::Error)->&'static str{
     // Do not return provider bodies, event fields, URLs or credentials.
@@ -623,8 +662,7 @@ async fn google_call_context(c:&Calendar,v:&Value,a:DateTime<Utc>,b:DateTime<Utc
         let y=DateTime::parse_from_rfc3339(period["end"].as_str().context("end missing")?)?.with_timezone(&Utc);
         ensure!(y>x,"invalid period");if x<b&&y>a{busy.push((x.max(a),y.min(b)));}ensure!(busy.len()<=1000,"period limit");
     }}
-    busy.sort_by_key(|(x,_)|*x);let mut merged:Vec<(DateTime<Utc>,DateTime<Utc>)>=Vec::new();
-    for (x,y) in busy{if let Some(last)=merged.last_mut(){if x<=last.1{last.1=last.1.max(y);continue}}merged.push((x,y));}
+    let merged=merge(busy);
     ensure!(merged.len()<=100,"period limit");
     ensure!(crate::credentials::revision("GOOGLE_OAUTH")==revision&&google_selected_ids()?==allowed,"calendar consent or selected scope changed");
     Ok(json!({"label":"owner-authorized calendar availability","provider":"google","start":a.to_rfc3339(),"end":b.to_rfc3339(),"busy":merged.iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>(),"expires_at":(Utc::now()+CD::minutes(10)).to_rfc3339(),"event_details_shared":false}))
@@ -795,5 +833,22 @@ END:VCALENDAR
 </c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
   let a=Utc.with_ymd_and_hms(2026,12,28,0,0,0).unwrap();
   let v=titled_events(body,a,a+CD::days(1)).unwrap();assert_eq!(v.len(),1);assert_eq!(v[0].2,"Dentista, controllo");assert!(titled_events(body,a+CD::days(2),a+CD::days(3)).unwrap().is_empty());
+ }
+}
+
+#[cfg(test)]mod plugin_tests{use super::*;
+ #[test]fn two_calendars_make_one_answer(){
+  let row=|p:&str,busy:Value|json!({"label":"owner-authorized calendar availability","provider":p,"busy":busy,"event_details_shared":false});
+  let v=combine(vec![row("icloud",json!([{"start":"2026-12-28T10:00:00+00:00","end":"2026-12-28T11:00:00+00:00"}])),row("google",json!([{"start":"2026-12-28T08:00:00Z","end":"2026-12-28T09:00:00Z"},{"start":"2026-12-28T11:30:00+01:00","end":"2026-12-28T13:00:00+01:00"}]))]).unwrap();
+  assert_eq!(v["busy"],json!([{"start":"2026-12-28T08:00:00+00:00","end":"2026-12-28T09:00:00+00:00"},{"start":"2026-12-28T10:00:00+00:00","end":"2026-12-28T12:00:00+00:00"}]));
+  assert!(v.get("provider").is_none());assert!(combine(vec![]).is_err());assert!(combine(vec![row("google",json!([{"start":"boh"}]))]).is_err());
+ }
+ #[test]fn titles_reach_a_contact_only_when_they_were_asked_for(){
+  let all=json!({"complete":true,"events":[{"title":"Dentista","from":"2026-12-28 09:00","to":"2026-12-28 10:00"},{"title":"Cena","from":"2026-12-29 20:00","to":"2026-12-29 23:00"},{"title":"Festa","from":"2026-12-27 22:00","to":"2026-12-28 01:00"}]});
+  let mut v=json!({"verified":true,"busy":true,"date":"2026-12-28","end_date_exclusive":"2026-12-29"});
+  assert!(!shareable_day(&v).to_string().contains("appointments"));
+  v["events"]=on_days(&all,"2026-12-28","2026-12-29");
+  let t=shareable_day(&v).to_string();assert!(t.contains("Dentista")&&t.contains("Festa")&&!t.contains("Cena"));
+  assert!(!reply_day(&v,true).to_string().contains("Dentista"));
  }
 }

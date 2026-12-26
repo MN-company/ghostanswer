@@ -246,7 +246,7 @@ pub async fn auto_candidates(s:&App,chat:&str,p:&Value,q:&str)->Result<Vec<Value
     // embedding call. Larger libraries retain semantic ranking.
     if crate::gemini_decisions::enabled()&&rows.len()<=32{return Ok(rank_approved(rows,q,None))}
     let mut query=None;
-    if crate::config::ai("V12_ENABLE_SEMANTIC")&&!q.is_empty()&&rows.iter().any(|r|r.model==semantic::MODEL&&r.vector.is_some()){
+    if crate::config::ai()&&!q.is_empty()&&rows.iter().any(|r|r.model==semantic::MODEL&&r.vector.is_some()){
         if let Ok(Ok((v,_)))=tokio::time::timeout(Duration::from_secs(2),semantic::query_cached(&s.store,q,"sticker_query")).await{query=Some(v);}
     }
     // A grant can change while embedding; fetch the current approved rows again.

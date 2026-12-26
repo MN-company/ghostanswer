@@ -210,11 +210,11 @@ pub fn retryable(reason:&str)->bool{matches!(reason,"provider_timeout"|"provider
 fn safe_model_name(raw:&str)->Option<&str>{if MODELS.contains(&raw){return Some(raw)}let v=raw.strip_prefix("models/").unwrap_or(raw);if v.starts_with("gemini-")&&v.len()<=100&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'.'||b==b'_'){Some(v)}else{None}}
 const ROLES:[&str;7]=["text","fallback","media","learning","reasoning","search","live"];
 fn defaults()->Value{
-    let live=std::env::var("GEMINI_LIVE_MODEL").ok().filter(|m|compatible("live",m)).unwrap_or_else(||"gemini-3.8-live".into());
+    let live=std::env::var("GEMINI_LIVE_MODEL").ok().filter(|m|compatible("live",m)).unwrap_or_else(||crate::gemini::LIVE_MODEL.into());
     json!({"text":TEXT_MODEL,"fallback":VISION_MODEL,"media":VISION_MODEL,"learning":TEXT_MODEL,"reasoning":TEXT_MODEL,"search":TEXT_MODEL,"live":live})
 }
 fn compatible(role:&str,model:&str)->bool{match role{
-    "live"=>safe_model_name(model)==Some(model)&&google(model)&&model.contains("live")&&!model.contains("tts"),
+    "live"=>safe_model_name(model)==Some(model)&&google(model)&&model.contains("live")&&model!=crate::gemini::SPARE_LIVE_MODEL&&!["tts","transcribe","translate","duplex","extended"].iter().any(|x|model.contains(x)),
     "media"=>model==VISION_MODEL,
     _=>MODELS.contains(&model)
 }}
@@ -247,22 +247,9 @@ fn economy_order(mut names:Vec<String>)->Vec<String>{
     names.sort_by_key(|m|m!=TEXT_MODEL);
     names
 }
-pub fn routed_text_models(st:&crate::store::Store,kind:&str)->Result<Vec<String>>{
-    use crate::cost_router::{Model,Task};
-    let names=text_attempt_models(st)?;
-    let Some((budget,costs))=st.v18_route_snapshot(kind,&names)?else{return Ok(economy_order(names))};
-    let tests=st.dash_setting("gemini_model_tests")?;
-    let circuit=crate::provider_circuit::status();
-    let now=chrono::Utc::now().timestamp();
-    let candidates=names.iter().zip(costs).map(|(name,cost)|{
-        let record=["text","fallback"].iter().filter_map(|role|tests.get(*role)).find(|v|v["model"]==name.as_str()&&v["ok"]==true&&v["credential_revision"].as_i64()==Some(crate::credentials::revision(key_name(name)))&&v["at"].as_i64().is_some_and(|t|t<=now&&now-t<=30*86400));
-        let available=!circuit["models"].as_array().into_iter().flatten().any(|v|v["model"]==name.as_str()&&matches!(v["state"].as_str(),Some("open"|"half_open")));
-        Model{id:name.as_str(),tasks:&[Task::Text],qualified:record.is_some(),available,privacy_approved:true,max_cost_micros:cost,latency_ms:record.and_then(|v|v["latency_ms"].as_u64()).unwrap_or(u64::MAX)}
-    }).collect::<Vec<_>>();
-    let mut remaining=candidates;let mut ordered=Vec::new();
-    while let Some(m)=crate::cost_router::route(Task::Text,&remaining,budget,false){let id=m.id.to_owned();ordered.push(id.clone());remaining.retain(|v|v.id!=id.as_str());}
-    Ok(economy_order(ordered))
-}
+/// The chosen model, then the spare. Nothing here may leave Bea without a model: budget
+/// and outages are checked at the request, where the refusal says what happened.
+pub fn routed_text_models(st:&crate::store::Store)->Result<Vec<String>>{Ok(economy_order(text_attempt_models(st)?))}
 pub fn model_status(st:&crate::store::Store)->Value{let v=selected(st).unwrap_or(Value::Null);json!({"text":v["text"],"text_attempt_models":text_attempt_models(st).ok(),"media":v["media"],"learning":v["learning"],"voice_reasoning":v["reasoning"],"voice_search":v["search"],"live":v["live"],"embedding":crate::semantic::MODEL,"speech":SPEECH_MODEL,"text_request_timeout_ms":12000,"generation_routing":"economy_first","complexity_promotes_model":false,"same_model_repair":true,"memory_interactive_fallback":false,"configuration_only":true,"decisions":crate::gemini_decisions::status()})}
 pub fn model_settings(st:&crate::store::Store)->Result<Value>{
     let config=selected(st)?;let catalog=st.dash_setting("gemini_model_catalog")?;
@@ -358,7 +345,10 @@ pub async fn save_selection(st:&crate::store::Store,changes:&Value)->Result<Valu
     let st=crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
     let next=merge_settings(defaults(),&json!({"learning":VISION_MODEL})).unwrap();st.dash_save("gemini_model_selection",&next).unwrap();
     assert_eq!(selected_model(&st,"learning").unwrap(),VISION_MODEL);assert_eq!(text_model(&st).unwrap(),TEXT_MODEL);
-    for bad in [json!({"text":VISION_MODEL}),json!({"text":"gemini-3.8-live"}),json!({"text":"gemini-3.5-flash-lite"}),json!({"media":TEXT_MODEL}),json!({"live":TEXT_MODEL}),json!({"embedding":TEXT_MODEL})]{assert!(merge_settings(defaults(),&bad).is_err(),"{bad}");}
+    let st=crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+    st.dash_save("gemini_model_selection",&json!({"live":"gemini-3.8-live"})).unwrap();
+    assert_eq!(selected_model(&st,"live").unwrap(),crate::gemini::LIVE_MODEL);
+    for bad in [json!({"text":VISION_MODEL}),json!({"text":"gemini-3.8-live"}),json!({"text":"gemini-3.5-flash-lite"}),json!({"media":TEXT_MODEL}),json!({"live":TEXT_MODEL}),json!({"live":"gemini-3.8-live"}),json!({"embedding":TEXT_MODEL})]{assert!(merge_settings(defaults(),&bad).is_err(),"{bad}");}
     // What was saved while Google answered does not bring it back.
     st.dash_save("gemini_model_selection",&json!({"text":"gemini-3.6-flash","media":"gemini-3.6-flash","live":"gemini-3.9-live"})).unwrap();
     assert_eq!(text_attempt_models(&st).unwrap(),[TEXT_MODEL,VISION_MODEL]);assert_eq!(selected_model(&st,"media").unwrap(),VISION_MODEL);assert_eq!(selected_model(&st,"live").unwrap(),"gemini-3.9-live");

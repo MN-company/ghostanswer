@@ -125,6 +125,7 @@ pub fn open_loops(st: &Store, now: i64) -> Result<Vec<Value>> {
 }
 /// Unread mail as open loops. No consent, or Gmail unreachable: simply none.
 pub async fn mail_loops(s: &App) -> Result<Vec<Value>> {
+    if crate::plugins::allows(&s.store, "gmail", crate::plugins::Place::Owner, &[]) != crate::plugins::Access::Full { return Ok(vec![]) }
     let mut out = crate::gmail::unread(&s.calendar).await.map(|m| crate::gmail::loops(&m)).unwrap_or_default();
     mark(&s.store, &mut out)?;
     out.retain(|v| !matches!(v["state"].as_str(), Some("dismissed" | "useful")));
