@@ -52,4 +52,4 @@ A language model proposes; code decides. Who can receive a message, whether Bea 
 
 Bea connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta, and your account could be restricted. Text given to the AI features goes to the providers you configure. This is a personal project in active development: tests run on every change, but they cannot prove how your account, calls or phone will behave.
 
-[Security](SECURITY.md) · [License](LICENSE)
+Released under the [MIT license](LICENSE). See also [Security](SECURITY.md).
