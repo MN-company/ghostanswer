@@ -112,7 +112,7 @@ async fn evaluate_inner(st:&Store,kind:&str,input:&Value,questions:Value,timeout
  if !metered{crate::provider_budget::record(st,MODEL,kind,None,started.elapsed().as_millis() as u64);}
  permit.finish(match &result{Ok(_)=>crate::provider_circuit::Outcome::Success,Err(e)=>crate::provider_circuit::classify(&e.to_string())});
  let _=meter(st,&day,kind,0,0,if result.is_ok(){1}else{0},reported.unwrap_or(0).min(i64::MAX as u64) as i64,if reported.is_some(){-1}else{0});
- crate::cost_ledger::reconcile(st,attempt.as_deref(),None)?;
+ crate::cost_ledger::settle(st,&attempt,reported.map(crate::cost_ledger::decision_cost))?;
  result
 }
 fn probe_questions()->Value{

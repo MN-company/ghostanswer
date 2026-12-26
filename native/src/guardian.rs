@@ -516,7 +516,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
         let probe=active_provider_recovery(&s,queue.as_ref(),pressure,starting).await;
         let circuits=crate::provider_circuit::status();
         if circuits["models"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["state"].as_str(),Some("open"|"half_open"|"awaiting_probe")))){faults.push("ai_unreachable");}
-        if crate::config::ai()&&crate::provider_http::routed_text_models(&s.store).and_then(|m|s.store.budget_stops_answers(&m[0])).unwrap_or(false){faults.push("ai_budget");}
+        if crate::config::ai()&&s.store.budget_spent().unwrap_or(false){faults.push("ai_budget");}
         let workers=s.guardian.status()["workers"].take();
         if ["calendar_availability","calendar_adapter_health"].iter().any(|w|workers[*w]["consecutive_failures"].as_u64().unwrap_or(0)>0){faults.push("calendar_unreachable");}
         let failing=failing_jobs(&workers);

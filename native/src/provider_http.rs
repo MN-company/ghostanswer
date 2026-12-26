@@ -153,7 +153,7 @@ pub(crate) async fn counted(st:&crate::store::Store,model:&str,kind:&str,request
     let started=std::time::Instant::now();
     let result=request.await;
     crate::provider_budget::record(st,model,kind,result.as_ref().ok().map(|r|&r.0),started.elapsed().as_millis() as u64);
-    crate::cost_ledger::reconcile(st,attempt.as_deref(),result.as_ref().ok().and_then(|r|r.1))?;
+    crate::cost_ledger::settle(st,&attempt,result.as_ref().ok().and_then(|r|r.1))?;
     result.map(|r|r.0)
 }
 /// The same behind the circuit breaker.
@@ -271,7 +271,7 @@ pub async fn refresh_model_catalog(st:&crate::store::Store)->Result<Value>{
         let mut request=client.get("https://generativelanguage.googleapis.com/v1beta/models").header("x-goog-api-key",&key).query(&[("pageSize","100")]).timeout(Duration::from_secs(8));
         if !token.is_empty(){request=request.query(&[("pageToken",&token)]);}
         let started=std::time::Instant::now();let response=async{bounded_json(request.send().await.map_err(|e|anyhow::anyhow!(request_reason(&e)))?).await}.await;
-        crate::provider_budget::record(st,"catalog","model_catalog",response.as_ref().ok(),started.elapsed().as_millis() as u64);crate::cost_ledger::reconcile(st,attempt.as_deref(),None)?;let v=response?;
+        crate::provider_budget::record(st,"catalog","model_catalog",response.as_ref().ok(),started.elapsed().as_millis() as u64);crate::cost_ledger::settle(st,&attempt,Some(0))?;let v=response?;
         for entry in v["models"].as_array().into_iter().flatten(){
             let Some(name)=entry["name"].as_str().and_then(safe_model_name)else{continue};
             if compatible("live",name)&&entry["supportedGenerationMethods"].as_array().is_some_and(|a|a.iter().any(|v|v=="bidiGenerateContent")){result.push(json!({"name":name}));}
