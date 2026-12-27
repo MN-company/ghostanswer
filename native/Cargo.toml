@@ -1,5 +1,5 @@
 [package]
-name = "wacopilot-native"
+name = "ghostanswer-native"
 version = "20.0.1-alpha.1"
 edition = "2024"
 rust-version = "1.95"

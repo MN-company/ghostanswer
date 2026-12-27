@@ -1,6 +1,6 @@
-//! Bea for other programs: n8n, Zapier, Make, a script. One key, kept only as a
+//! Ghost for other programs: n8n, Zapier, Make, a script. One key, kept only as a
 //! digest, opens `/api/v1`; what it opens is up to the "api" plugin. Writing to
-//! somebody needs the same consent Bea needs to write first. Events go out to one
+//! somebody needs the same consent Ghost needs to write first. Events go out to one
 //! address and never say more than the key could read.
 use crate::{App, plugins, store::Store};
 use anyhow::{Context, Result, ensure};
@@ -24,7 +24,7 @@ const HIDDEN: &str = "[contenuto riservato]";
 fn now() -> i64 { chrono::Utc::now().timestamp_millis() }
 fn digest(s: &str) -> String { format!("{:x}", Sha256::digest(s.as_bytes())) }
 fn time(ms: i64) -> Value { json!(chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339())) }
-/// Codes and passwords stay inside Bea, as everywhere else.
+/// Codes and passwords stay inside Ghost, as everywhere else.
 fn safe(text: &str) -> &str { if crate::memory_backfill::credential_hint(text) { HIDDEN } else { text } }
 fn key_digest(st: &Store) -> Option<String> { st.dash_setting(SETTING).ok()?["digest"].as_str().filter(|d| d.len() == 64).map(str::to_owned) }
 
@@ -47,7 +47,7 @@ fn readable(st: &Store, chat: &str) -> bool {
         _ => false,
     }
 }
-/// The address where Bea may write by herself now, or why not.
+/// The address where Ghost may write by itself now, or why not.
 fn writable(st: &Store, chat: &str, at: i64) -> std::result::Result<String, Problem> {
     let ids = identities(st, chat);
     let grants = ids.iter().filter_map(|id| st.policy(id).ok().filter(|p| crate::outreach::grants_first_message(id, p)).map(|p| (id, p))).collect::<Vec<_>>();
@@ -165,7 +165,7 @@ async fn memories(State(s): State<Arc<App>>, f: Found) -> Answer {
     if chat.as_deref().is_some_and(|c| !readable(&s.store, c)) { return Err(NOT_READABLE) }
     Ok(Json(json!({"memories":recall(&s.store, chat.as_deref(), f.q.as_deref(), limit as usize)?})).into_response())
 }
-/// What Bea holds for true now: the owner's own facts, and those of readable chats.
+/// What Ghost holds for true now: the owner's own facts, and those of readable chats.
 fn recall(st: &Store, chat: Option<&str>, q: Option<&str>, limit: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     match chat { Some(c) => for id in identities(st, c) { rows.extend(st.records("memory", None, Some(&id), i32::MAX)?) }, None => rows = st.records("memory", None, None, i32::MAX)? }
@@ -204,7 +204,7 @@ async fn send(State(s): State<Arc<App>>, q: std::result::Result<Json<Outgoing>, 
 
 // ---- the owner's side, from the dashboard ----
 
-/// Public HTTPS only: Bea must not be a way into the network she runs in.
+/// Public HTTPS only: Ghost must not be a way into the network it runs in.
 fn address(raw: &str) -> Result<String> {
     let url = reqwest::Url::parse(raw.trim()).ok().context("invalid event address")?;
     let host = url.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
@@ -226,7 +226,7 @@ pub async fn invoke(s: &App, action: &str, a: &Value) -> Result<Value> {
     match action {
         "api_key_create" => {
             ensure!(a["confirmed"] == true, "explicit confirmation required");
-            let key = format!("bea_{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+            let key = format!("ghost_{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
             v["digest"] = json!(digest(&key)); v["created"] = json!(now() / 1000);
             st.dash_save(SETTING, &v)?;
             let mut out = status(st)?;
@@ -265,7 +265,9 @@ fn signature(secret: &str, body: &[u8]) -> String {
 /// The receiver's status code, or an error when nobody answered.
 async fn post(client: &reqwest::Client, url: &str, secret: &str, event: &Value) -> Result<u16> {
     let body = event.to_string();
-    let r = client.post(url).header("Content-Type", "application/json").header("X-Bea-Signature", signature(secret, body.as_bytes())).body(body).send().await.map_err(|_| anyhow::anyhow!("no answer"))?;
+    // Receivers from before the new name check the old header.
+    let signed = signature(secret, body.as_bytes());
+    let r = client.post(url).header("Content-Type", "application/json").header("X-Ghost-Signature", &signed).header("X-Bea-Signature", &signed).body(body).send().await.map_err(|_| anyhow::anyhow!("no answer"))?;
     Ok(r.status().as_u16())
 }
 fn accepted(r: &Result<u16>) -> bool { r.as_ref().is_ok_and(|c| (200..300).contains(c)) }
@@ -280,7 +282,7 @@ fn target(st: &Store) -> Option<(String, String)> {
     st.dash_setting(SETTING).ok()?["url"].as_str().map(str::to_owned).zip(key_digest(st))
 }
 
-/// How far the messages and Bea's own journal have been read.
+/// How far the messages and Ghost's own journal have been read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cursor { messages: i64, activity: i64 }
 #[derive(QueryableByName)]
@@ -341,6 +343,7 @@ fn told(st: &Store, d: &Done) -> Result<Option<Value>> {
     let row = { let mut c = st.read()?;
         sql_query("SELECT e.state,e.reply,m.text AS incoming FROM auto_reply_events e LEFT JOIN messages m ON m.chat=e.chat AND m.id=e.message_id WHERE e.chat=? AND e.message_id=?").bind::<Text, _>(chat).bind::<Text, _>(id).load::<Reply>(&mut *c)?.pop() };
     let Some(r) = row.filter(|r| r.state == d.state) else { return Ok(None) };
+    // `bea_replied` is what receivers already look for.
     Ok(Some(json!({"id":format!("{}:{chat}:{id}", d.state),"type":if d.state == "accepted" { "bea_replied" } else { "needs_you" },"at":time(d.at_ms),"chat":place(st, chat),
         "incoming":safe(r.incoming.as_deref().unwrap_or("")),"reply":if r.reply.is_empty() { Value::Null } else { json!(safe(&r.reply)) }})))
 }
@@ -411,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn writing_needs_the_consent_bea_needs_to_write_first() {
+    fn writing_needs_the_consent_ghost_needs_to_write_first() {
         let st = store();
         assert_eq!(writable(&st, PN, now()), Err(NOT_AUTHORISED));
         set(&st, PN, "propone");
@@ -488,12 +491,13 @@ mod tests {
     #[test]
     fn only_public_https_addresses_receive_events() {
         for ok in ["https://n8n.example.com/webhook/abc?x=1", "https://hooks.zapier.com/hooks/catch/1/a/"] { assert!(address(ok).is_ok(), "{ok}") }
-        for no in ["http://n8n.example.com/a", "https://localhost/a", "https://127.0.0.1/a", "https://[::1]/a", "https://2130706433/a", "https://bea.railway.internal/a", "https://u:p@example.com/a", "ftp://example.com", "example.com"] { assert!(address(no).is_err(), "{no}") }
+        for no in ["http://n8n.example.com/a", "https://localhost/a", "https://127.0.0.1/a", "https://[::1]/a", "https://2130706433/a", "https://ghost.railway.internal/a", "https://u:p@example.com/a", "ftp://example.com", "example.com"] { assert!(address(no).is_err(), "{no}") }
     }
     async fn receiver(code: Arc<std::sync::atomic::AtomicU16>) -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
         let got = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = got.clone();
         let app = Router::new().route("/", axum::routing::post(move |h: axum::http::HeaderMap, body: String| async move {
+            assert_eq!(h["x-ghost-signature"], h["x-bea-signature"]);
             seen.lock().unwrap().push((h["x-bea-signature"].to_str().unwrap().to_owned(), body));
             StatusCode::from_u16(code.load(Ordering::SeqCst)).unwrap()
         }));

@@ -85,6 +85,7 @@ function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;
 const connectionMeta={
   GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
   OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
+  // The name of the saved key on the server, which does not change.
   WACOPILOT_BARK_DEVICE_KEY:{mark:"B",hint:"Notifiche sul tuo iPhone"},
   RESEND:{mark:"@",hint:"Email per scegliere una nuova password se la dimentichi",url:"https://resend.com/api-keys"},
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
@@ -140,7 +141,7 @@ function renderV18Connection(item,ready){
   if(!item.configured){card.append(form);return card}
   const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
 }
-// A plugin is what Bea may use besides the chats. The server names it, its accounts and its
+// A plugin is what Ghost may use besides the chats. The server names it, its accounts and its
 // permissions; this page draws them all the same way. A server without plugins still shows accounts.
 const PLUGIN_CARDS=["calendar","gmail","contacts","notifications"];
 const PLUGIN_STATE={on:"Attivo",off:"Spento",missing:"Da collegare",attention:"Da controllare"};
@@ -206,7 +207,7 @@ function drawPlugin(top,p,items,ready){
   }
   top.replaceChildren(...parts);
 }
-// Who the permissions hold for: everyone Bea already writes to, or a list of names.
+// Who the permissions hold for: everyone Ghost already writes to, or a list of names.
 function pluginPeople(p,save){
   const box=node("div",null,"plugin-people"),chosen=Array.isArray(p.people.value)?p.people.value:null;
   if(p.people.can_be_known){
@@ -223,7 +224,7 @@ function pluginPeople(p,save){
   find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
   box.append(names,find,found);return box;
 }
-// Bea for other programs: one key, shown once, and one address that receives what happens.
+// Ghost for other programs: one key, shown once, and one address that receives what happens.
 let apiSecret="";
 function apiParts(api){
   const parts=[],create=async()=>{apiSecret=(await call("api_key_create",{confirmed:true})).secret;await loadV18Connections()};

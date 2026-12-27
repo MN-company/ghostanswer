@@ -33,7 +33,7 @@ function notice(text) { $("notice").hidden = !text; $("notice").textContent = te
 function clearSession() {
   generation++;authenticated=false;resetKnowledge();resetPerson();resetBoard();showAllContacts=false;today=null;resetV18Costs();resetV18Connections();favorites=[];
   stopEvents();editingProposal=null;resetVoice();resetWorkEditor();organizerDirty=false;
-  for(const id of ["today-work","open-loop-list","today-proposals","today-call-list","today-integrations","learn-feed","bea-stats","person-draft","plugins-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list","today-status","today-alert","lessons-trend","lessons"])$(id).replaceChildren();
+  for(const id of ["today-work","open-loop-list","today-proposals","today-call-list","today-integrations","learn-feed","ghost-stats","person-draft","plugins-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list","today-status","today-alert","lessons-trend","lessons"])$(id).replaceChildren();
   for(const id of ["name","history-query","before"])$(id).value="";
   document.documentElement.classList.remove("privacy-shield-active");selected=state=null;document.title="GhostAnswer";forgetOldAccess();
   $("access").value = "";$("login-password").value="";$("current-password").value="";$("new-password").value="";$("confirm-password").value="";$("passkey-current-password").value="";for(const id of ["recovery-code","recovery-password","recovery-confirm"])$(id).value="";clearRecoveryKey();$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");refreshLoginMode().catch(()=>{});

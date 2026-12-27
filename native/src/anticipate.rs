@@ -1,4 +1,4 @@
-//! What is coming that nobody wrote to Bea about: birthdays, appointments that
+//! What is coming that nobody wrote to Ghost about: birthdays, appointments that
 //! clash or need something first, people the owner has not heard from for longer
 //! than usual. Everything is derived from the archive, the address book and the
 //! calendar at each look. The model decides whether it is worth a message.

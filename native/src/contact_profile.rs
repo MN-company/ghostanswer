@@ -1,5 +1,5 @@
-//! One person as the owner sees them: how much Bea may do there, what the owner
-//! asked for that chat, and what Bea knows. Three levels sit on top of the exact
+//! One person as the owner sees them: how much Ghost may do there, what the owner
+//! asked for that chat, and what Ghost knows. Three levels sit on top of the exact
 //! policy that Rust enforces; nothing here can widen it without the owner.
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
@@ -93,7 +93,7 @@ impl Store {
             "levels":if group{vec!["osserva","propone"]}else{vec!["osserva","propone","risponde"]},
             "fixed_replies":p["mode"]=="automatic"&&p["allow_freeform"]!=true,"instructions":instructions(&p),"revision":crate::assistant::hash(&p),"memories":memories,"work":work}))
     }
-    /// The replies Bea has ready and nobody has answered yet, newest first.
+    /// The replies Ghost has ready and nobody has answered yet, newest first.
     pub fn waiting_replies(&self) -> Result<Vec<Value>> {
         #[derive(QueryableByName)]
         struct Ready { #[diesel(sql_type=Text)] chat: String, #[diesel(sql_type=Text)] mid: String, #[diesel(sql_type=Text)] reply: String, #[diesel(sql_type=Text)] state: String, #[diesel(sql_type=BigInt)] ms: i64 }

@@ -11,6 +11,7 @@ use sha2::{Sha256,Digest};
 use std::sync::{Arc,atomic::Ordering};
 use subtle::ConstantTimeEq;
 
+// Cookie names stay: with new ones every browser would have to log in again.
 const COOKIE:&str="__Host-copilot_session";
 const TTL:i64=30*24*60*60;
 const DAY_MS:i64=24*60*60*1000;
@@ -45,11 +46,12 @@ fn recovery_grant(h:&HeaderMap,configured:Option<&str>,at:i64)->Option<(String,i
 }
 /// A grant that expires: from Railway or from the email link.
 fn emergency_grant(h:&HeaderMap,account:Option<&OwnerAccount>)->Option<(String,i64)>{
-    recovery_grant(h,std::env::var("WACOPILOT_OWNER_RECOVERY_SHA256").ok().as_deref(),now())
+    recovery_grant(h,crate::config::renamed("GHOSTANSWER_OWNER_RECOVERY_SHA256").as_deref(),now())
         .or_else(||recovery_mail::grant(h,&account?.session_key,now()))
 }
 fn password_valid(p:&str)->bool{(4..=256).contains(&p.len())&&!p.chars().any(|c|c.is_control())}
 const DEVICE_COOKIE:&str="__Host-copilot_device";
+// The text is signed into the cookies already given out: it cannot change.
 fn device_token(key:&str,origin:&str)->String{
     let key=ring::hmac::Key::new(ring::hmac::HMAC_SHA256,key.as_bytes());
     URL_SAFE_NO_PAD.encode(ring::hmac::sign(&key,format!("wacopilot-device-v1:{origin}").as_bytes()).as_ref())
@@ -518,7 +520,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
     if matches!(action,"session_login"|"account_setup"|"account_change"|"account_recover"|"recovery_key_issue"){
         let denied=||response(StatusCode::UNAUTHORIZED,json!({"error":"Credenziali non valide"}));
         // Setup is one-time and needs the existing owner credential or an authenticated session.
-        let enrollment=action=="account_setup"&&account.is_none()&&setup_link_valid(&h,std::env::var("WACOPILOT_OWNER_SETUP_SHA256").ok().as_deref(),now());
+        let enrollment=action=="account_setup"&&account.is_none()&&setup_link_valid(&h,crate::config::renamed("GHOSTANSWER_OWNER_SETUP_SHA256").as_deref(),now());
         if action=="account_setup"&&(account.is_some()||!(session||legacy||enrollment)){return denied()}
         if matches!(action,"account_change"|"recovery_key_issue")&&(!session||account.is_none()){return denied()}
         // Refuse what cannot succeed before consuming the scarce password hashing lane.
@@ -662,7 +664,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
 
 #[cfg(test)]mod account_tests{use super::*;
  #[test]fn owner_password_survives_reopen_and_revokes_old_sessions(){
-   let path=std::env::temp_dir().join(format!("bea-auth-{}.sqlite",rand::random::<u64>()));
+   let path=std::env::temp_dir().join(format!("ghostanswer-auth-{}.sqlite",rand::random::<u64>()));
    let old_key="old_operator_fixture";let origin=ORIGINS[0];let st=Store::open(&path).unwrap();
    let old=st.dashboard_issue(origin,old_key,None).unwrap();
    let a=make_account("a long fixture password").unwrap();assert!(st.save_owner_account(&a,None).unwrap());
@@ -721,7 +723,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
     assert!(recovery_grant(&HeaderMap::new(),Some(&format!("{hash}:200")),100).is_none());
  }
  #[test]fn recovery_is_atomic_revokes_sessions_and_rejects_replay(){
-    let path=std::env::temp_dir().join(format!("bea-recover-{}.sqlite",rand::random::<u64>()));
+    let path=std::env::temp_dir().join(format!("ghostanswer-recover-{}.sqlite",rand::random::<u64>()));
     let st=Store::open(&path).unwrap();let a=make_account("old fixture password").unwrap();
     assert!(st.save_owner_account(&a,None).unwrap());
     let token=st.dashboard_issue(ORIGINS[0],&a.session_key,None).unwrap();
@@ -766,7 +768,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
     impl Drop for Fixture{fn drop(&mut self){self.server.abort();let _=std::fs::remove_dir_all(&self.root);}}
     impl Fixture{
         async fn new()->Self{
-            let root=std::env::temp_dir().join(format!("bea-auth-http-{}",rand::random::<u64>()));
+            let root=std::env::temp_dir().join(format!("ghostanswer-auth-http-{}",rand::random::<u64>()));
             std::fs::create_dir_all(&root).unwrap();
             let sqlite=SqliteStore::open(root.join("wa.db").to_str().unwrap()).await.unwrap();
             let bot=Bot::builder().with_backend(sqlite).build().await.unwrap();
@@ -829,7 +831,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         assert_ne!(f.post(&mut jar,ORIGIN,"api_key_create",json!({}),own).await.0,200);
         let v=f.post(&mut jar,ORIGIN,"api_key_create",json!({"confirmed":true}),own).await.1;
         let key=v["secret"].as_str().unwrap().to_owned();
-        assert!(key.starts_with("bea_")&&!f.app.store.dash_setting("api").unwrap().to_string().contains(&key));
+        assert!(key.starts_with("ghost_")&&!f.app.store.dash_setting("api").unwrap().to_string().contains(&key));
         assert!(f.post(&mut jar,ORIGIN,"api_status",json!({}),own).await.1["secret"].is_null());
         assert_eq!(get("",key.clone()).await.1["can"]["send"],true);
         assert_eq!(f.post(&mut jar,ORIGIN,"plugins",json!({}),Some(&key)).await.0,401);

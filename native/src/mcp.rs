@@ -238,7 +238,8 @@ pub async fn handle(State(s):State<Arc<App>>,OriginalUri(uri):OriginalUri,Json(q
     if q.get("id").is_none(){return StatusCode::ACCEPTED.into_response()}
     let p=q.get("params").cloned().unwrap_or_else(||json!({}));
     match method{
-        "initialize"=>{let requested=p["protocolVersion"].as_str().unwrap_or("");let version=if ["2025-03-26","2025-06-18","2025-11-25"].contains(&requested){requested}else{"2025-11-25"};result(id,json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"wacopilot-native","version":env!("CARGO_PKG_VERSION")}}))}
+        // `name` identifies the server to clients already connected: only the title changes.
+        "initialize"=>{let requested=p["protocolVersion"].as_str().unwrap_or("");let version=if ["2025-03-26","2025-06-18","2025-11-25"].contains(&requested){requested}else{"2025-11-25"};result(id,json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"wacopilot-native","title":"GhostAnswer","version":env!("CARGO_PKG_VERSION")}}))}
         "ping"=>result(id,json!({})),
         "tools/list"=>if adaptive{result(id,json!({"tools":adaptive_catalog()}))}else{result(id,json!({"tools":catalog()}))},
         "tools/call"=>{let requested=p["name"].as_str().unwrap_or("");let mut args=p.get("arguments").cloned().unwrap_or_else(||json!({}));

@@ -11,7 +11,7 @@ use crate::voice_delegate::{Scope,answer as delegate,conversation};
 type RawSocket=WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub(crate) struct Socket{raw:RawSocket,url:String,setup:Value,scope:Scope,greeting:String,deadline:tokio::time::Instant,cost:String}
 impl Socket{
-    /// The services Bea may use while talking: calendar, mail and what she remembers.
+    /// The services Ghost may use while talking: calendar, mail and what it remembers.
     pub(crate) fn with_app(mut self,app:std::sync::Arc<crate::App>)->Self{self.scope.app=Some(app);self}
     pub(crate) fn deadline(&self)->tokio::time::Instant{self.deadline}}
 const MAX_BOUNDED_VOICE_SECS:u64=660;
@@ -321,7 +321,7 @@ struct Line<'a>{
  pending:VecDeque<i16>,down:Downsample,uplink:VecDeque<i16>,tick:tokio::time::Interval,
  jobs:FuturesUnordered<BoxFuture<'a,Job>>,cancelled:std::collections::HashSet<String>,
  link:u64,handle:Option<String>,
- /// Somebody is owed words: the caller spoke, or Bea was in the middle of a turn.
+ /// Somebody is owed words: the caller spoke, or Ghost was in the middle of a turn.
  owed:bool,heard:std::time::Instant,nudged:bool,
  ending:bool,turn_closed:bool,ending_since:tokio::time::Instant,quiet_since:Option<tokio::time::Instant>,
  last_input:Option<std::time::Instant>,
@@ -371,7 +371,7 @@ impl<'a> Line<'a>{
     Ok(false)
  }
  fn go_on(&mut self){self.ending=false;self.turn_closed=false;self.quiet_since=None;}
- /// The call stays alive while `work` replaces the connection: Bea finishes the
+ /// The call stays alive while `work` replaces the connection: Ghost finishes the
  /// words already received and the caller's words are kept for the next session.
  async fn hold<T>(&mut self,work:impl Future<Output=T>)->Result<Option<T>>{
     tokio::pin!(work);

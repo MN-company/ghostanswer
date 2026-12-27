@@ -3,8 +3,8 @@ async function loadFavorites(){const v=await call("favorites");favorites=Array.i
 $("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Ghost usa il nuovo cervello.":"Ghost usa il cervello attuale.")});
 async function loadBrain(){const v=await call("brain");$("brain-engine").value=v.engine}
 
-const SETTING_AREAS=["bea","voice","security","advanced"];
-let selectedSetting="bea";
+const SETTING_AREAS=["ghost","voice","security","advanced"];
+let selectedSetting="ghost";
 async function showSettingsArea(area){
   const next=SETTING_AREAS.includes(area)?area:selectedSetting;
   selectedSetting=next;
@@ -15,7 +15,7 @@ async function showSettingsArea(area){
     $("settings-"+name+"-open").setAttribute("aria-pressed",String(active));
   }
   if(next==="advanced")await loadModelSettings();
-  if(next==="bea"||next==="advanced")await refreshToday();
+  if(next==="ghost"||next==="advanced")await refreshToday();
   if(next==="security")await loadAccountSettings();
   if(next==="voice")await refreshVoice(true);
 }

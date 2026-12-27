@@ -43,7 +43,7 @@ fn urgent(text: &str) -> bool {
     let t = format!(" {} ", text.to_lowercase().split(|c: char| !c.is_alphanumeric()).collect::<Vec<_>>().join(" "));
     [" urgente ", " emergenza ", " aiuto ", " subito ", " è importante ", " rispondimi "].iter().any(|w| t.contains(w))
 }
-/// Recent messages of this chat, oldest first; `auto` marks what Bea sent.
+/// Recent messages of this chat, oldest first; `auto` marks what Ghost sent.
 pub(crate) fn recent(c: &mut SqliteConnection, chat: &str, except: &str) -> Result<Vec<Row>> {
     let mut rows = sql_query("SELECT m.ms,m.own,CASE WHEN m.own<>0 AND (EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') OR EXISTS(SELECT 1 FROM auto_reply_events e WHERE e.chat=? AND e.remote=m.id AND e.remote<>'')) THEN 1 ELSE 0 END AS auto FROM (SELECT id,own,rowid AS rid,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) AS ms FROM messages WHERE chat=? AND id<>? ORDER BY ms DESC,rid DESC LIMIT 800) m ORDER BY m.ms DESC,m.rid DESC")
         .bind::<Text, _>(chat).bind::<Text, _>(chat).bind::<Text, _>(except).load::<Row>(c)?;

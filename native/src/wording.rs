@@ -1,4 +1,4 @@
-//! How the owner words things, and whether what Bea is about to say reads the same.
+//! How the owner words things, and whether what Ghost is about to say reads the same.
 //! Whole exchanges are the examples, habits are counted from the archive, what is exact
 //! is applied in code, and a text that is still off gets one rewrite. Nothing here
 //! decides whether to answer or what may be told: the checks in brain.rs come after.

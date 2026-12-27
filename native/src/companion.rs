@@ -1,5 +1,5 @@
-//! Bea talking with the owner in the owner's own chat: free questions, advice,
-//! and messages Bea starts when something is worth saying. The model decides what
+//! Ghost talking with the owner in the owner's own chat: free questions, advice,
+//! and messages Ghost starts when something is worth saying. The model decides what
 //! is useful; this file decides what may happen. A contact is never written to
 //! from here: a draft waits for the owner to type "invia". Writing first to people
 //! the owner has already authorised is in outreach.rs.
@@ -29,7 +29,7 @@ Actions, only when they serve the owner:
 - done: the open loop in "ref" is finished. dismiss: the owner does not care about the open loop in "ref"."#;
 const ANSWER: &str = r#"The owner has just written to you: see OWNER_MESSAGE. Answer it. If you need messages or facts that are not in the evidence, leave "say" empty and ask for them in "lookups": "person" for one chat, "query" for words to search, both when useful. For the owner's email use "mail": it is a Gmail search, for instance "from:rossi preventivo newer_than:30d". For anything public or recent (weather, opening hours, prices, news, transport, strikes) use "web": one standalone question, with the city and the date when they matter, and never names of private people, numbers or facts about the owner. You can read email, not send, delete or mark it: say so when asked. Look things up before saying you do not know. When the owner asks for advice, give an opinion and the reason, not a list of options.
 There are no commands: the owner asks in plain words, sometimes calling you "Ghost", "@Ghost" or by your old name "Bea", or with an old habit such as "start Marco" (answer Marco's chat again) or "status". REPLYING_TO is the message the owner is replying to: the request is usually about it. A file or photo sent earlier can be read only if the owner replies to it: say so when needed.
-"bea" is your own state, and "bea_here" in a lookup is what you do in that person's chat: use them when the owner asks how you are doing, where you answer, or why you did or did not reply. Say it in plain words, never print field names or codes.
+"ghost" is your own state, and "ghost_here" in a lookup is what you do in that person's chat: use them when the owner asks how you are doing, where you answer, or why you did or did not reply. Say it in plain words, never print field names or codes.
 More actions:
 - pause: stop answering one "person", with "hours" (0.5 is half an hour) when the owner gives a duration.
 - resume: answer that "person" again, when the owner asks for it.
@@ -155,7 +155,7 @@ async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
         return Ok(json!({"person":who,"not_unique":true,"candidates":names}));
     }
     let chat = r["chat_jid"].as_str().context("missing contact")?;
-    let mut out = json!({"person":s.store.memory_contact_name(chat)?,"recent_messages":chat_lines(&s.store,chat,40,tz)?,"bea_here":here(&s.store,chat,tz)?});
+    let mut out = json!({"person":s.store.memory_contact_name(chat)?,"recent_messages":chat_lines(&s.store,chat,40,tz)?,"ghost_here":here(&s.store,chat,tz)?});
     if words.is_empty() {
         out["memories"] = json!(facts(&s.store, &s.store.owner_memory_candidates(Some(chat))?.into_iter().take(30).collect::<Vec<_>>()));
     } else {
@@ -171,7 +171,7 @@ async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
 async fn look_up(s: &Arc<App>, asked: &[Value], tz: chrono_tz::Tz) -> Value {
     json!(futures_util::future::join_all(asked.iter().take(5).map(|q| async move { lookup(s, q, tz).await.unwrap_or_else(|_| json!({"request":q,"unavailable":true})) })).await)
 }
-/// What Bea may do in one chat now, and her last decision there.
+/// What Ghost may do in one chat now, and its last decision there.
 fn here(st: &Store, chat: &str, tz: chrono_tz::Tz) -> Result<Value> {
     let p = st.policy(chat)?;
     let held = st.owner_hold(chat)?;
@@ -184,7 +184,7 @@ fn here(st: &Store, chat: &str, tz: chrono_tz::Tz) -> Result<Value> {
 fn expired(p: &Value) -> bool {
     !p["expires_at"].is_null() && !p["expires_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t.timestamp_millis() > chrono::Utc::now().timestamp_millis())
 }
-/// Bea's own state, for "come stai messa?" and "dove rispondi?".
+/// Ghost's own state, for "come stai messa?" and "dove rispondi?".
 fn own_state(s: &App) -> Result<Value> {
     let (messages, chats) = s.store.counts()?;
     let day = s.store.conversation_analytics(&json!({"days":1}))?;
@@ -319,7 +319,7 @@ pub async fn answer(s: &Arc<App>, j: &SelfJob, text: &str, attachment: Option<&s
     let loops = crate::proactive::open_loops(&s.store, now)?.into_iter().filter(|v| v["state"] != "dismissed").take(60).chain(crate::proactive::mail_loops(s).await?).chain(crate::proactive::agenda_loops(s).await?).collect::<Vec<_>>();
     let mut evidence = base(s, &loops, tz).await?;
     evidence["OWNER_MESSAGE"] = json!(text);
-    evidence["bea"] = own_state(s)?;
+    evidence["ghost"] = own_state(s)?;
     if let Some(id) = &j.quoted { evidence["REPLYING_TO"] = quoted(s, &j.chat, id, tz).await }
     if let Some(a) = attachment.filter(|a| !crate::memory_backfill::credential_hint(a)) { evidence["attachment"] = json!(a) }
     evidence["this_chat"] = json!(chat_lines(&s.store, &j.chat, 20, tz)?);
@@ -376,7 +376,7 @@ pub(crate) fn own_chat(s: &App) -> Option<String> {
     if let Some(c) = s.store.dash_setting("companion_chat").ok().and_then(|v| v.as_str().map(str::to_owned)) { if owner_chat(&s.client, &c) { return Some(c) } }
     s.client.pn().map(|j| format!("{}@s.whatsapp.net", j.user)).filter(|c| owner_chat(&s.client, c))
 }
-/// What Bea should say now, before asking the model: (urgent reminders, the rest, morning brief).
+/// What Ghost should say now, before asking the model: (urgent reminders, the rest, morning brief).
 fn agenda_for_now(st: &Store, loops: &[Value], cfg: &Value, now: chrono::DateTime<chrono_tz::Tz>) -> Result<(Vec<Value>, Vec<Value>, Option<String>)> {
     let ms = now.timestamp_millis();
     let night = quiet(cfg, now.hour() as u64);
@@ -409,13 +409,13 @@ pub(crate) async fn say(s: &Arc<App>, chat: &str, text: &str, told: &[Value]) ->
     s.store.companion_notice(text)?;
     Ok(true)
 }
-/// A line about Bea's own health, in the owner's chat. Not a proactive thought:
+/// A line about Ghost's own health, in the owner's chat. Not a proactive thought:
 /// it does not follow the proactive setting, but pause and send rules still hold.
 pub(crate) async fn tell(s: &Arc<App>, text: &str) -> Result<bool> {
     let Some(chat) = own_chat(s) else { return Ok(false) };
     say(s, &chat, text, &[]).await
 }
-/// A contact needs something only the owner can decide. Bea says who, what and,
+/// A contact needs something only the owner can decide. Ghost says who, what and,
 /// when it can, proposes the reply. Returns the staged draft id, empty without a
 /// draft, or None when this is not the moment: then the open loop stays and
 /// comes up with the next proactive message.
@@ -443,7 +443,7 @@ pub async fn ask_owner(s: &Arc<App>, chat: &str, message_id: &str, incoming: &st
     let told = if crate::autopilot::private_chat(chat) && !message_id.is_empty() { vec![json!({"key":format!("unanswered:{chat}:{message_id}"),"chat_jid":chat})] } else { vec![] };
     Ok(say(s, &own, &text, &told).await?.then_some(id))
 }
-/// One proactive turn. Returns true when Bea wrote something.
+/// One proactive turn. Returns true when Ghost wrote something.
 pub async fn speak(s: &Arc<App>) -> Result<bool> {
     let cfg = crate::organizer::settings(&s.store);
     if cfg["proactive"] != true || !s.writes || !s.connected.load(Ordering::Acquire) || s.store.pause()? { return Ok(false) }
@@ -506,7 +506,7 @@ fn settle(st: &Store, fresh: &[Value], out: &Value, now: i64) -> Result<Vec<Valu
         let a = out["actions"].as_array().into_iter().flatten().find(|a| a["ref"] == v["key"] && matches!(a["type"].as_str(), Some("tell" | "hold" | "dismiss")));
         match a.and_then(|a| a["type"].as_str()) {
             Some("tell") if !out["say"].as_str().unwrap_or("").trim().is_empty() => told.push(v.clone()),
-            // Bea's own "not needed" is not feedback from the owner: it only waits.
+            // Ghost's own "not needed" is not feedback from the owner: it only waits.
             Some("dismiss") => crate::proactive::note(st, key, chat, "held", "", now, now + 7 * 24 * HOUR)?,
             _ => {
                 let hours = a.and_then(|a| a["hours"].as_f64()).unwrap_or(12.0).clamp(1.0, 336.0);

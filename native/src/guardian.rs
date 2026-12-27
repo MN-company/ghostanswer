@@ -1,8 +1,8 @@
-//! Guardian: notices when Bea stops working, repairs what a restart can repair, and
+//! Guardian: notices when Ghost stops working, repairs what a restart can repair, and
 //! tells the owner only when it matters. It never sends, calls, edits a calendar,
 //! changes credentials or restores a database.
 //! Three layers: background jobs retry on their own; `monitor` watches the live
-//! service and restarts Bea; `watchdog` replaces a process that no longer
+//! service and restarts Ghost; `watchdog` replaces a process that no longer
 //! answers. If the host itself is down, the
 //! dashboard's own schedule notices from outside (`dashboard/api/watch.js`).
 pub(crate) mod claude;
@@ -107,7 +107,7 @@ pub(crate) struct Guardian {
     resource_pressure: std::sync::atomic::AtomicU8,
     workers: Mutex<BTreeMap<&'static str, Worker>>,
     runtime: Mutex<Value>,
-    /// A part Bea cannot work without has ended.
+    /// A part Ghost cannot work without has ended.
     stopped: AtomicBool,
     restart: tokio::sync::Notify,
 }
@@ -136,7 +136,7 @@ impl Guardian {
         ].into_iter().map(|(name, spec)| (name, Worker::new(spec, now))).collect();
         Self { recovery_enabled, resource_pressure:std::sync::atomic::AtomicU8::new(0), workers: Mutex::new(workers), runtime: Mutex::new(Value::Null), stopped: AtomicBool::new(false), restart: tokio::sync::Notify::new() }
     }
-    /// Resolves when Bea has to start again with the same session.
+    /// Resolves when Ghost has to start again with the same session.
     pub(crate) async fn restart_requested(&self){self.restart.notified().await}
     pub(crate) fn maintenance_allowed(&self)->bool{
         !self.recovery_enabled||self.resource_pressure.load(Ordering::Acquire)==0
@@ -399,8 +399,8 @@ fn runtime_fault_transitions(previous:&[&'static str],current:&[&'static str])->
     (current.iter().copied().filter(|f|!previous.contains(f)).collect(),
      previous.iter().copied().filter(|f|!current.contains(f)).collect())
 }
-/// Run a part Bea cannot work without. A panic, or a return when it had to stay
-/// up, is noticed at once: the monitor restarts Bea.
+/// Run a part Ghost cannot work without. A panic, or a return when it had to stay
+/// up, is noticed at once: the monitor restarts Ghost.
 pub(crate) async fn critical<Fut:std::future::Future<Output=()>>(s:Arc<crate::App>,name:&'static str,must_run:bool,work:Fut){
     use futures_util::FutureExt;
     let panicked=std::panic::AssertUnwindSafe(work).catch_unwind().await.is_err();
@@ -418,7 +418,7 @@ pub(crate) fn start_again()->anyhow::Error{
         Err(e)=>e.into()
     }
 }
-// Last completed check and the last problem that keeps Bea from working, for the outside.
+// Last completed check and the last problem that keeps Ghost from working, for the outside.
 static BEAT:AtomicI64=AtomicI64::new(0);
 static BLOCKED_SINCE:AtomicI64=AtomicI64::new(0);
 static BLOCKED_BY:Mutex<&'static str>=Mutex::new("");
@@ -444,8 +444,8 @@ fn watch(every:Duration,limit:i64,age:impl Fn()->i64,hung:impl FnOnce()){
     while age()<limit{std::thread::sleep(every);}
     hung()
 }
-/// What anyone may know from outside: is Bea working, and if not which kind of
-/// problem. A problem counts only after half an hour: before that Bea is on it.
+/// What anyone may know from outside: is Ghost working, and if not which kind of
+/// problem. A problem counts only after half an hour: before that Ghost is on it.
 fn outside(age:i64,blocked_by:&str,blocked_for:i64)->(bool,&str){
     if age>=HUNG_SECS/2{(false,"stalled")}else if !blocked_by.is_empty()&&blocked_for>=OUTSIDE_SECS{(false,blocked_by)}else{(true,"")}
 }
@@ -552,7 +552,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
             let saved=problems::save(&st,&changes,now).is_ok();(changes,saved)
         }).await.unwrap_or_default();
         if saved{tell_owner(&s,&changes).await}else{pending=changes}
-        // Without the record of earlier calls she stays silent: better no call than one per round.
+        // Without the record of earlier calls it stays silent: better no call than one per round.
         if let Some(reason)=calls.filter(|_|!starting&&restart.is_none()&&claude::connected()).and_then(|c|claude::due(&open,&past,&c,now)){
             let text=claude::report(reason,&open,&past,&failing,now);
             tokio::spawn(claude::call(s.clone(),reason,text,now));
@@ -566,7 +566,7 @@ pub(crate) async fn monitor(s:Arc<crate::App>){
         tokio::time::sleep(s.guardian.finish("runtime",Outcome::Healthy)).await;
     }
 }
-/// The phone notification goes out from the durable outbox. Without one, Bea
+/// The phone notification goes out from the durable outbox. Without one, Ghost
 /// writes in the owner's own chat, when WhatsApp works.
 async fn tell_owner(s:&Arc<crate::App>,changes:&[problems::Change]){
     if crate::bark::enabled(&s.store){return}
@@ -671,7 +671,7 @@ mod live_tests{
     use super::*;
     use whatsapp_rust::prelude::*;
     async fn app(recovery:bool)->(Arc<crate::App>,std::path::PathBuf){
-        let root=std::env::temp_dir().join(format!("bea-guardian-{}",rand::random::<u64>()));
+        let root=std::env::temp_dir().join(format!("ghostanswer-guardian-{}",rand::random::<u64>()));
         std::fs::create_dir_all(&root).unwrap();
         // Never spawned: nothing here reaches WhatsApp.
         let bot=Bot::builder().with_backend(SqliteStore::open(root.join("wa.db").to_str().unwrap()).await.unwrap()).build().await.unwrap();
@@ -683,7 +683,7 @@ mod live_tests{
         let asked=tokio::time::timeout(Duration::from_secs(3),s.guardian.restart_requested()).await.is_ok();
         watch.abort();asked
     }
-    #[tokio::test(flavor="multi_thread")]async fn a_crash_in_a_vital_part_restarts_bea(){
+    #[tokio::test(flavor="multi_thread")]async fn a_crash_in_a_vital_part_restarts_ghost(){
         let (s,root)=app(true).await;
         // Healthy, and a part that is simply switched off: nothing to do.
         critical(s.clone(),"calls",false,async{}).await;
@@ -804,6 +804,6 @@ pub(crate) fn qualification_test()->anyhow::Result<()>{
     anyhow::ensure!(g.status()["workers"]["queue_repair"]["consecutive_failures"]==1,"failure not recorded");
     g.begin("queue_repair");g.finish("queue_repair",Outcome::Healthy);
     anyhow::ensure!(g.status()["workers"]["queue_repair"]["consecutive_failures"]==0,"recovery not recorded");
-    println!("BEA_QUALIFICATION guardian_release_recovery=pass synthetic=true");Ok(())
+    println!("GHOSTANSWER_QUALIFICATION guardian_release_recovery=pass synthetic=true");Ok(())
 }
 #[cfg(test)]mod adapter_tests{use super::*;#[test]fn configured_but_unverified_is_not_healthy(){assert_eq!(adapter_outcome(&json!({"icloud":{"credentials_present":true,"configured":true,"verified":false}})),Outcome::Failed);assert_eq!(adapter_outcome(&json!({"google":{"configured":true,"connected":true,"selected_scope_valid":true}})),Outcome::Skipped);assert_eq!(adapter_outcome(&json!({"icloud":{"credentials_present":true,"configured":true,"verified":true}})),Outcome::Healthy);}}

@@ -247,7 +247,7 @@ fn economy_order(mut names:Vec<String>)->Vec<String>{
     names.sort_by_key(|m|m!=TEXT_MODEL);
     names
 }
-/// The chosen model, then the spare. Nothing here may leave Bea without a model: budget
+/// The chosen model, then the spare. Nothing here may leave Ghost without a model: budget
 /// and outages are checked at the request, where the refusal says what happened.
 pub fn routed_text_models(st:&crate::store::Store)->Result<Vec<String>>{Ok(economy_order(text_attempt_models(st)?))}
 pub fn model_status(st:&crate::store::Store)->Value{let v=selected(st).unwrap_or(Value::Null);json!({"text":v["text"],"text_attempt_models":text_attempt_models(st).ok(),"media":v["media"],"learning":v["learning"],"voice_reasoning":v["reasoning"],"voice_search":v["search"],"live":v["live"],"embedding":crate::semantic::MODEL,"speech":SPEECH_MODEL,"text_request_timeout_ms":12000,"generation_routing":"economy_first","complexity_promotes_model":false,"same_model_repair":true,"memory_interactive_fallback":false,"configuration_only":true,"decisions":crate::gemini_decisions::status()})}

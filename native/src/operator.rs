@@ -16,4 +16,24 @@ async fn home()->Response {
 }
 async fn script()->Response{ ([(header::CONTENT_TYPE,"application/javascript"),(header::CACHE_CONTROL,"no-store")],include_str!("../operator/operator.js")).into_response() }
 async fn style()->Response{ ([(header::CONTENT_TYPE,"text/css"),(header::CACHE_CONTROL,"no-store")],include_str!("../operator/operator.css")).into_response() }
-pub fn public_routes()->Router{Router::new().route("/",get(home)).route("/operator.js",get(script)).route("/operator.css",get(style)).route("/healthz",get(||async{"ok"})).route("/healthz/bea",get(crate::guardian::public_health)).route("/healthz/bea/key",axum::routing::post(crate::guardian::outside::bark_key))}
+pub fn public_routes()->Router{Router::new().route("/",get(home)).route("/operator.js",get(script)).route("/operator.css",get(style)).route("/healthz",get(||async{"ok"}))
+    .route("/healthz/ghost",get(crate::guardian::public_health)).route("/healthz/ghost/key",axum::routing::post(crate::guardian::outside::bark_key))
+    // The old addresses: a dashboard deployed before this server still asks there.
+    .route("/healthz/bea",get(crate::guardian::public_health)).route("/healthz/bea/key",axum::routing::post(crate::guardian::outside::bark_key))}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use tower::Service;
+    #[tokio::test]
+    async fn the_old_health_addresses_answer_like_the_new_ones(){
+        let ask=|method:&'static str,path:&'static str|async move{
+            let r=public_routes().call(axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            (r.status(),axum::body::to_bytes(r.into_body(),4096).await.unwrap())
+        };
+        let health=ask("GET","/healthz/ghost").await;
+        assert!(serde_json::from_slice::<serde_json::Value>(&health.1).unwrap()["ok"].is_boolean());
+        assert_eq!(health,ask("GET","/healthz/bea").await);
+        for path in ["/healthz/ghost/key","/healthz/bea/key"]{assert_eq!(ask("POST",path).await.0,StatusCode::UNAUTHORIZED,"{path}");}
+    }
+}

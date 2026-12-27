@@ -178,6 +178,7 @@ function updatePrivacyShield(){
   const enabled=$("privacy-shield").checked;
   document.documentElement.classList.toggle("privacy-shield-active",authenticated&&enabled&&(document.hidden||!document.hasFocus()));
 }
+// The key keeps its old name: it holds the choice saved in this browser.
 try{$("privacy-shield").checked=localStorage.getItem("bea_privacy_shield")==="on"}catch{}
 $("privacy-shield").onchange=()=>{try{localStorage.setItem("bea_privacy_shield",$("privacy-shield").checked?"on":"off")}catch{}updatePrivacyShield()};
 window.addEventListener("blur",updatePrivacyShield);window.addEventListener("focus",updatePrivacyShield);document.addEventListener("visibilitychange",updatePrivacyShield);

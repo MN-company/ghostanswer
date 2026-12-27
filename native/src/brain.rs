@@ -114,13 +114,13 @@ fn clean(text: &str, max: usize) -> String {
     crate::context_engine::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 const HANDS: &str = "TU (auto) = written by you in the owner's place. TU = typed by the owner, who is right when the two differ.";
-/// The conversation as a person would reread it, oldest line first. `bea` are the
-/// lines she wrote alone: a correction made right after is seen at once.
-fn transcript(ctx: &Value, media: &Value, group: bool, bea: &std::collections::HashSet<String>) -> String {
+/// The conversation as a person would reread it, oldest line first. `ghost` are the
+/// lines it wrote alone: a correction made right after is seen at once.
+fn transcript(ctx: &Value, media: &Value, group: bool, ghost: &std::collections::HashSet<String>) -> String {
     let mut people = std::collections::HashMap::<String, usize>::new();
     let mut lines = Vec::new();
     for m in ctx["messages"].as_array().into_iter().flatten().rev() {
-        let who = if m["is_from_me"] == true { if m["id"].as_str().is_some_and(|id| bea.contains(id)) { "TU (auto)".to_owned() } else { "TU".to_owned() } } else if group {
+        let who = if m["is_from_me"] == true { if m["id"].as_str().is_some_and(|id| ghost.contains(id)) { "TU (auto)".to_owned() } else { "TU".to_owned() } } else if group {
             let next = people.len() + 1;
             format!("PERSONA {}", people.entry(m["sender"].as_str().unwrap_or("").to_owned()).or_insert(next))
         } else { "LORO".into() };
@@ -134,7 +134,7 @@ fn transcript(ctx: &Value, media: &Value, group: bool, bea: &std::collections::H
         };
         if !body.trim().is_empty() { lines.push(format!("{} {who}: {}", when(stamp_ms(m)), body.trim())) }
     }
-    if !bea.is_empty() { lines.insert(0, HANDS.into()) }
+    if !ghost.is_empty() { lines.insert(0, HANDS.into()) }
     lines.join("\n")
 }
 const MAIL: &str = r#"MAIL
@@ -232,7 +232,7 @@ pub async fn compose(s: &App, chat: &str, instruction: &str) -> Result<Value> {
     if let Some(w) = crate::calendar::agenda_period(ctx["messages"][0]["content"].as_str().unwrap_or("")).filter(|_| (!group || ctx["policy"]["group_calendar"] == true) && access != Access::None) {
         e += &format!("\nCALENDAR: {}\n", crate::calendar::reply_day(&crate::calendar::day_for(&s.calendar, w, access == Access::Full && !group).await, group));
     }
-    let prompt = format!("OWNER_REQUEST: {instruction}\n\n{e}\nCONVERSATION:\n{}", transcript(&ctx, &Value::Null, group, &crate::corrections::by_bea(&s.store, chat, &ctx)?));
+    let prompt = format!("OWNER_REQUEST: {instruction}\n\n{e}\nCONVERSATION:\n{}", transcript(&ctx, &Value::Null, group, &crate::corrections::by_ghost(&s.store, chat, &ctx)?));
     let mut done = Err(anyhow::anyhow!("provider_configuration"));
     for model in crate::provider_http::text_attempt_models(&s.store)? {
         let request = json!({"systemInstruction":{"parts":[{"text":COMPOSE}]},"generationConfig":crate::provider_http::generation_config(false),"contents":[{"parts":[{"text":prompt}]}]});
@@ -280,8 +280,8 @@ pub async fn decide(s: &App, p: &Value, ctx: &Value, media: &Value, preferences:
     let mut mail: Option<String> = None;
     let mut agenda = None;
     if calendar { if let Some(w) = crate::calendar::agenda_period(latest) { agenda = Some(look(w).await) } }
-    let bea = if ctx["learning"] == false { Default::default() } else { crate::corrections::by_bea(&s.store, chat, ctx)? };
-    let talk = transcript(ctx, media, group, &bea);
+    let ghost = if ctx["learning"] == false { Default::default() } else { crate::corrections::by_ghost(&s.store, chat, ctx)? };
+    let talk = transcript(ctx, media, group, &ghost);
     let areas = !crate::contact_profile::instructions(p).is_empty();
     let task = [Some(TASK), group.then_some(GROUP), areas.then_some(AREAS), (mail_level != "none").then_some(MAIL)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
 
@@ -392,7 +392,7 @@ pub async fn start(s: &App, p: &Value, ctx: &Value, memory: &[Value], why: &str)
     let chat = ctx["chat_jid"].as_str().context("missing chat")?;
     let voice = Voice::of(&s.store, chat, ctx)?;
     let preferences = json!({"approved_style_observations":crate::learning::approved_style(&s.store, chat)?});
-    let e = format!("{}\n{why}\nCONVERSATION:\n{}", background(s, p, ctx, &preferences, memory, true, &voice)?, transcript(ctx, &Value::Null, false, &crate::corrections::by_bea(&s.store, chat, ctx)?));
+    let e = format!("{}\n{why}\nCONVERSATION:\n{}", background(s, p, ctx, &preferences, memory, true, &voice)?, transcript(ctx, &Value::Null, false, &crate::corrections::by_ghost(&s.store, chat, ctx)?));
     let text = json!({"type":"STRING"});
     let mut config = crate::provider_http::generation_config(false);
     config["responseMimeType"] = json!("application/json");
@@ -546,9 +546,9 @@ async fn versus(s: &App, chat: &str, rows: &[Line], case: &Case, ways: [(&str, V
     }
     Ok(out)
 }
-/// Does Bea write like the owner? The latest answers the owner typed, next to what Bea
+/// Does Ghost write like the owner? The latest answers the owner typed, next to what Ghost
 /// would have written with the way used before and with the one used now, on every chat
-/// where she answers alone, once per revision. Totals only, never a text.
+/// where it answers alone, once per revision. Totals only, never a text.
 pub async fn trial(s: std::sync::Arc<App>) {
     media_trial(&s).await;
     const REVISION: &str = "wording-1";
@@ -764,7 +764,7 @@ mod tests {
         { let mut c = st.0.lock().unwrap(); sql_query("UPDATE corrections SET state='learned',lesson='non accettare inviti da sola'").execute(&mut *c).unwrap(); }
         let rows = archive(&st, chat).unwrap();
         let ctx = moment(chat, &rows, rows.iter().position(|r| r.id == "d").unwrap());
-        let t = transcript(&ctx, &Value::Null, false, &crate::corrections::by_bea(&st, chat, &ctx).unwrap());
+        let t = transcript(&ctx, &Value::Null, false, &crate::corrections::by_ghost(&st, chat, &ctx).unwrap());
         assert!(t.contains("TU (auto): sì certo") && t.contains(" TU: no scusa, sabato no") && !t.contains("ti dico domani"), "{t}");
     }
     #[test]

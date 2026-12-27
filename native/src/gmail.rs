@@ -1,4 +1,4 @@
-//! The owner's mail, read only: what is unread, and what Bea looks up for the owner
+//! The owner's mail, read only: what is unread, and what Ghost looks up for the owner
 //! or for the people the owner chose. Mail is read when needed and never copied to
 //! the archive. Callers ask `plugins` first: without a choice of the owner, nothing
 //! here reaches a contact.
@@ -79,7 +79,7 @@ pub fn loops(rows: &[Value]) -> Vec<Value> {
     }).collect()
 }
 
-/// One message as Bea sees it. Codes and passwords are dropped whole.
+/// One message as Ghost sees it. Codes and passwords are dropped whole.
 fn mail(v: &Value, full: bool) -> Option<Value> {
     let header = |name: &str| v["payload"]["headers"].as_array().into_iter().flatten()
         .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).and_then(|h| h["value"].as_str()).unwrap_or("");

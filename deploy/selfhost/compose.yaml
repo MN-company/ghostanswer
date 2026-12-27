@@ -1,6 +1,9 @@
+# BEA_* are the names in the .env of older installations.
 services:
+  # This name and the volume's stay: older commands build "bea" while they update to this
+  # version, and the volume holds the archive and the WhatsApp session.
   bea:
-    image: ${BEA_IMAGE:-bea:local}
+    image: ${GHOSTANSWER_IMAGE:-${BEA_IMAGE:-ghostanswer:local}}
     build:
       context: ../..
       dockerfile: deploy/selfhost/Dockerfile
@@ -12,7 +15,7 @@ services:
   gateway:
     image: caddy:2.10.2-alpine
     environment:
-      BEA_DOMAIN: ${BEA_DOMAIN:?Run ./ghostanswer install first}
+      GHOSTANSWER_DOMAIN: ${GHOSTANSWER_DOMAIN:-${BEA_DOMAIN:-}}
     restart: unless-stopped
     ports:
       - "80:80"

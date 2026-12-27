@@ -41,7 +41,7 @@ pub(crate) fn private_chat(chat:&str)->bool{
     chat.split_once('@').is_some_and(|(id,domain)|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit())&&matches!(domain,"s.whatsapp.net"|"lid"))
 }
 pub(crate) const GROUP_SCOPE:&str="group_directed_text";
-/// Messages nobody asked Bea to answer, by reason and since the start. No chat, no words.
+/// Messages nobody asked Ghost to answer, by reason and since the start. No chat, no words.
 static LEFT_ALONE:std::sync::Mutex<std::collections::BTreeMap<&'static str,u64>>=std::sync::Mutex::new(std::collections::BTreeMap::new());
 pub(crate) fn left_alone()->Value{json!(*LEFT_ALONE.lock().unwrap_or_else(|e|e.into_inner()))}
 static GROUP_OBSERVED:AtomicU64=AtomicU64::new(0);
@@ -766,7 +766,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     if crate::memory_backfill::credential_hint(content){return finish("needs_owner","credential_like_input")}
     if content.starts_with(super::corrections::DELETED){return finish("skipped","message_deleted")}
     if media_type=="sticker"||(media_type.is_empty()&&emoji_only(content)){return finish("skipped","no_response_needed")}
-    // Bea never answers a sincere "are you a bot?", whatever engine is active: the owner does.
+    // Ghost never answers a sincere "are you a bot?", whatever engine is active: the owner does.
     if super::brain::asks_if_bot(&ctx){
         finish("needs_owner","bot_question")?;
         if super::brain::bot_question(content){super::companion::ask_owner(s,&j.chat,&j.id,content,&json!({"question":"Vuole sapere se sta parlando con un bot. Non rispondo più in questa chat finché non scrivi tu."}),"").await?;}
@@ -802,7 +802,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
                 let reason=evidence.iter().find(|r|r["status"]=="unavailable").and_then(|r|r["reason"].as_str()).unwrap_or("media_unavailable");
                 return unopened(s,j,reason)
             }
-            // Something just sent that Bea could not open is never answered blind.
+            // Something just sent that Ghost could not open is never answered blind.
             if single{if let Some(r)=evidence.iter().find(|r|r["status"]=="unavailable"){
                 return unopened(s,j,r["reason"].as_str().unwrap_or("media_unavailable"))
             }}

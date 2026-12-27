@@ -6,7 +6,7 @@ const path=require("node:path");
 const {execFileSync}=require("node:child_process");
 const {chromium}=require("playwright");
 const origin="https://localhost",link=process.argv[2];
-const bea=(...args)=>execFileSync(path.resolve(__dirname,"../../ghostanswer"),args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
+const ghost=(...args)=>execFileSync(path.resolve(__dirname,"../../ghostanswer"),args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
 const resetLink=text=>text.match(/https:\/\/localhost\/#reset=[A-Za-z0-9_-]{43}/)[0];
 const post=async(context,action,args={})=>(await context.request.post(origin+"/api/operator",{headers:{Origin:origin},data:{action,...args}})).status();
 (async()=>{
@@ -36,7 +36,7 @@ const post=async(context,action,args={})=>(await context.request.post(origin+"/a
     assert.notEqual(await post(phone,"session_login",{password:"wrong"}),200,"wrong password");
     assert.equal(await post(phone,"session_login",{password:"1234"}),200,"the same short password works on another device");
 
-    const url=resetLink(bea("reset-password"));
+    const url=resetLink(ghost("reset-password"));
     const reset=await choose(url,"5678");
     await reset.submit(["#recovery-password","#recovery-confirm"],"#recovery-form button[type=submit]");
     assert.equal(await post(phone,"session_status"),401,"a new password closes the old sessions");

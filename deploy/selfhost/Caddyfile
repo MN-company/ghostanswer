@@ -1,4 +1,4 @@
-{$BEA_DOMAIN} {
+{$GHOSTANSWER_DOMAIN} {
     header {
         X-Robots-Tag "noindex, nofollow"
         Referrer-Policy "no-referrer"

@@ -574,6 +574,7 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     let periods=futures_util::future::join_all(urls.values().map(|url|report_periods(&s.calendar,&u,&p,url,a,b))).await;
     for r in periods{ensure!(r?.1.is_empty()||request["overlap_shown"]==true,"calendar busy");}
     ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid meeting ID");
+    // Same id as the events already saved, or they would appear twice.
     let uid=format!("{id}@wacopilot.local");
     let mut url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,chosen)?;
     url.path_segments_mut().map_err(|_|anyhow::anyhow!("invalid collection"))?.pop_if_empty().push(&format!("{id}.ics"));
@@ -720,7 +721,7 @@ async fn finish(c:&Calendar,q:Callback)->Result<()>{
 }
 async fn callback(State(s):State<Arc<App>>,Query(q):Query<Callback>)->Response{
     let ok=finish(&s.calendar,q).await.is_ok();
-    (if ok{StatusCode::OK}else{StatusCode::BAD_REQUEST},[(header::CACHE_CONTROL,"no-store"),(header::REFERRER_POLICY,"no-referrer"),(header::CONTENT_TYPE,"text/plain; charset=utf-8")],if ok{"Google collegato. Puoi chiudere questa pagina."}else{"Autorizzazione non completata. Avvia un nuovo consenso dal tuo Copilot."}).into_response()
+    (if ok{StatusCode::OK}else{StatusCode::BAD_REQUEST},[(header::CACHE_CONTROL,"no-store"),(header::REFERRER_POLICY,"no-referrer"),(header::CONTENT_TYPE,"text/plain; charset=utf-8")],if ok{"Google collegato. Puoi chiudere questa pagina."}else{"Autorizzazione non completata. Avvia un nuovo consenso da Ghost."}).into_response()
 }
 pub fn routes(s:Arc<App>)->Router{Router::new().route("/oauth/google/callback",get(callback)).with_state(s)}
 /// Restore read-only availability after restart using existing explicit

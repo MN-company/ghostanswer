@@ -196,7 +196,7 @@ fn pairs(st:&Store,chat:&str,ctx:&Value,limit:usize,any:bool)->Result<Vec<Value>
     #[diesel(sql_type=Integer)] auto:i32,
 }
 /// Whole exchanges of this chat, oldest first, all before the message being answered.
-/// An answer Bea had a part in is not one of the owner's.
+/// An answer Ghost had a part in is not one of the owner's.
 pub fn turns(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Turn>>{
     if !enabled(st)?||ctx["chat_jid"].as_str()!=Some(chat)||!crate::autopilot::private_chat(chat)&&!crate::autopilot::group_chat(chat){return Ok(vec![])}
     let first=&ctx["messages"][0]["timestamp_ms"];
@@ -296,7 +296,7 @@ pub async fn control(s:Arc<crate::App>,a:&Value)->Result<Value>{
  #[test]fn an_exchange_is_whole_by_hand_and_from_the_past(){
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();let day=86_400_000i64;let t0=1_790_000_000_000i64;
   {let mut c=st.0.lock().unwrap();
-   for (id,own,ms,text) in [("a",0,0,"ci sei?"),("b",0,1000,"stasera calcetto"),("c",1,60_000,"sì"),("d",1,90_000,"porto io la palla"),("e",0,day,"tutto ok?"),("f",1,day+1000,"scritto da Bea"),("g",0,2*day,"la password?"),("h",1,2*day+1000,"password fixture"),("i",0,3*day,"e oggi?"),("j",1,3*day+1000,"dopo")]{
+   for (id,own,ms,text) in [("a",0,0,"ci sei?"),("b",0,1000,"stasera calcetto"),("c",1,60_000,"sì"),("d",1,90_000,"porto io la palla"),("e",0,day,"tutto ok?"),("f",1,day+1000,"scritto da Ghost"),("g",0,2*day,"la password?"),("h",1,2*day+1000,"password fixture"),("i",0,3*day,"e oggi?"),("j",1,3*day+1000,"dopo")]{
     sql_query("INSERT INTO messages(chat,id,sender,timestamp,own,text) VALUES('1@lid',?,'x',?,?,?)").bind::<Text,_>(id).bind::<Text,_>((t0+ms).to_string()).bind::<Integer,_>(own).bind::<Text,_>(text).execute(&mut *c).unwrap();}
    sql_query("INSERT INTO dispatch(request_id,state,remote_id) VALUES('auto-1','accepted','f')").execute(&mut *c).unwrap();}
   let ctx=|ms:i64|json!({"chat_jid":"1@lid","messages":[{"id":"i","content":"e oggi?","timestamp_ms":(t0+ms).to_string()}]});
