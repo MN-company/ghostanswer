@@ -3,17 +3,22 @@ use crate::store::Store;
 use anyhow::{Result,ensure,Context};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt,Integer}};
 use serde_json::{Value,json};
-use std::{collections::HashSet,sync::{Arc,Mutex}};
+use std::{collections::{BTreeMap,HashSet},sync::{Arc,Mutex}};
 
 const KEY:&str="historical_style_v1";
+/// Raised when more is counted: the archive is read again once.
+const VERSION:u64=3;
 const ENABLED:&str="historical_style_enabled";
 const MAX_ROWS:usize=200_000;
 const PAGE:i32=512;
 const MARKERS:[&str;8]=["ahah","haha","lol","boh","vabbè","ok","dai","cioè"];
 static SERIAL:Mutex<()>=Mutex::new(());
-#[derive(Default,serde::Serialize,serde::Deserialize)]struct Stats{
+#[derive(Default,serde::Serialize,serde::Deserialize)]#[serde(default)]struct Stats{
     n:u64, lengths:[u64;8], lowercase:u64, punctuation:u64, emoji:u64, question:u64,
     exclamation:u64, multiline:u64, markers:[u64;8],
+    dot:u64, apostrophes:u64, curly:u64,
+    // Counted from closed lists, plus laughs and emoji: never free text.
+    known:BTreeMap<String,u64>, marks:BTreeMap<String,u64>,
 }
 fn safe_sample(t:&str)->bool{
     let t=t.trim();
@@ -32,21 +37,32 @@ impl Stats{
         let b=bounds.iter().position(|v|n<=*v).unwrap_or(7);self.lengths[b]+=1;
         self.lowercase+=u64::from(t.chars().find(|c|c.is_alphabetic()).is_some_and(|c|c.is_lowercase()));
         self.punctuation+=u64::from(t.ends_with(['.','!','?']));
-        self.emoji+=u64::from(t.chars().any(|c|matches!(c,'\u{1f300}'..='\u{1faff}'|'\u{2600}'..='\u{27bf}')));
+        self.emoji+=u64::from(t.chars().any(|c|crate::wording::emoji(c)));
         self.question+=u64::from(t.contains('?'));self.exclamation+=u64::from(t.contains('!'));self.multiline+=u64::from(t.contains('\n'));
         let l=t.to_lowercase();let words=l.split(|c:char|!c.is_alphanumeric()).collect::<HashSet<_>>();
         for (i,k) in MARKERS.iter().enumerate(){if words.contains(k)||(*k=="ahah"&&words.iter().any(|v|v.starts_with("ahah"))){self.markers[i]+=1}}
+        self.dot+=u64::from(t.ends_with('.')&&!t.ends_with(".."));
+        self.apostrophes+=u64::from(t.contains(['\'','’']));self.curly+=u64::from(t.contains('’'));
+        let plain=crate::wording::norm(t);
+        for k in crate::wording::STOCK.iter().chain(&crate::wording::CHAT){if crate::wording::says(&plain,k){*self.known.entry((*k).into()).or_default()+=1}}
+        let mut marks=words.iter().filter(|w|crate::wording::laugh(w)).map(|w|w.chars().take(8).collect::<String>()).chain(t.chars().filter(|c|crate::wording::emoji(*c)).map(String::from)).collect::<HashSet<_>>();
+        for m in marks.drain(){*self.marks.entry(m).or_default()+=1}
     }
     fn merge(&mut self,other:&Self){
         self.n+=other.n;self.lowercase+=other.lowercase;self.punctuation+=other.punctuation;self.emoji+=other.emoji;self.question+=other.question;self.exclamation+=other.exclamation;self.multiline+=other.multiline;
         for i in 0..8{self.lengths[i]+=other.lengths[i];self.markers[i]+=other.markers[i];}
+        self.dot+=other.dot;self.apostrophes+=other.apostrophes;self.curly+=other.curly;
+        for (a,b) in [(&mut self.known,&other.known),(&mut self.marks,&other.marks)]{for (k,n) in b{*a.entry(k.clone()).or_default()+=n}}
     }
     fn value(&self)->Value{
         let pct=|n:u64|if self.n==0{0}else{(n*100+self.n/2)/self.n};
-        let mut acc=0u64;let mut median=0;
-        for (i,n) in self.lengths.iter().enumerate(){acc+=n;if acc*2>=self.n&&self.n>0{median=[5,12,25,50,100,200,400,800][i];break}}
+        let within=|share:u64|{let mut acc=0u64;self.lengths.iter().position(|n|{acc+=n;self.n>0&&acc*100>=self.n*share}).map_or(0,|i|[5,12,25,50,100,200,400,800][i])};
+        let median=within(50);
+        let top=|m:&BTreeMap<String,u64>,least:u64,max:usize|{let mut v=m.iter().filter(|(_,n)|**n>=least.max(3)).collect::<Vec<_>>();v.sort_by_key(|(_,n)|std::cmp::Reverse(**n));v.into_iter().take(max).map(|(k,_)|k.clone()).collect::<Vec<_>>()};
+        // Once in a thousand messages is a slip, not a way of speaking.
+        let stock=crate::wording::STOCK.iter().filter(|k|self.known.get(**k).is_some_and(|n|n*1000>=self.n)).collect::<Vec<_>>();
         let marker_rates=MARKERS.iter().enumerate().filter(|(i,_)|self.markers[*i]>=3).map(|(i,k)|(k.to_string(),json!(pct(self.markers[i])))).collect::<serde_json::Map<String,Value>>();
-        json!({"samples":self.n,"median_length_bucket_chars":median,"lowercase_start_pct":pct(self.lowercase),"final_punctuation_pct":pct(self.punctuation),"emoji_pct":pct(self.emoji),"question_pct":pct(self.question),"exclamation_pct":pct(self.exclamation),"multiline_pct":pct(self.multiline),"common_style_marker_pct":marker_rates,"confidence":if self.n>=100{"high"}else if self.n>=20{"moderate"}else{"low"}})
+        json!({"samples":self.n,"median_length_bucket_chars":median,"length_p90_chars":within(90),"final_dot_pct":pct(self.dot),"apostrophes":self.apostrophes,"curly_pct":(self.curly*100).checked_div(self.apostrophes).unwrap_or(0),"words":top(&self.known,self.n/100,12),"marks":top(&self.marks,self.n/200,8),"stock_said":stock,"lowercase_start_pct":pct(self.lowercase),"final_punctuation_pct":pct(self.punctuation),"emoji_pct":pct(self.emoji),"question_pct":pct(self.question),"exclamation_pct":pct(self.exclamation),"multiline_pct":pct(self.multiline),"common_style_marker_pct":marker_rates,"confidence":if self.n>=100{"high"}else if self.n>=20{"moderate"}else{"low"}})
     }
 }
 #[derive(QueryableByName)]struct CorpusRow{
@@ -122,14 +138,14 @@ fn refresh_dirty(st:&Store,force:bool)->Result<Value>{
   if crate::autopilot::group_chat(&r.chat){group_samples+=stats.n;group_examined+=r.examined;groups_with_samples+=u64::from(stats.n>0);groups_profileable+=u64::from(stats.n>=8);continue}
   if !crate::autopilot::private_chat(&r.chat){continue}
   examined+=r.examined;global.merge(&stats);private_with_samples+=u64::from(stats.n>0);if stats.n>=8{per.insert(r.chat,stats.value());}}
- let snapshot=json!({"version":2,"updated_ms":chrono::Utc::now().timestamp_millis(),"eligible_outgoing_examined":examined,"samples":global.n,"profiled_chats":per.len(),"coverage":{"private_chats_with_samples":private_with_samples,"private_chats_below_profile_threshold":private_with_samples.saturating_sub(per.len()as u64),"group_samples_local_only":group_samples,"groups_with_samples":groups_with_samples,"groups_profileable":groups_profileable,"group_outgoing_examined":group_examined,"group_routing_authority":false},"scan_complete":complete,"history_complete":false,"global":global.value(),"chats":per,"raw_text_persisted":false,"external_training":false,"known_automated_messages_excluded":true,"incremental_by_chat":true});
+ let snapshot=json!({"version":VERSION,"updated_ms":chrono::Utc::now().timestamp_millis(),"eligible_outgoing_examined":examined,"samples":global.n,"profiled_chats":per.len(),"coverage":{"private_chats_with_samples":private_with_samples,"private_chats_below_profile_threshold":private_with_samples.saturating_sub(per.len()as u64),"group_samples_local_only":group_samples,"groups_with_samples":groups_with_samples,"groups_profileable":groups_profileable,"group_outgoing_examined":group_examined,"group_routing_authority":false},"scan_complete":complete,"history_complete":false,"global":global.value(),"chats":per,"raw_text_persisted":false,"external_training":false,"known_automated_messages_excluded":true,"incremental_by_chat":true});
  st.dash_save(KEY,&snapshot)?;status(st)
 }
 
 pub fn rebuild(st:&Store)->Result<Value>{refresh_dirty(st,true)?;crate::history_scan::refresh(st,true)?;status(st)}
 pub fn status(st:&Store)->Result<Value>{
     let active=enabled(st)?;let v=st.dash_setting(KEY)?;
-    Ok(json!({"enabled":active,"trained":active&&v["samples"].as_u64().unwrap_or(0)>0,"samples":v["samples"].as_u64().unwrap_or(0),"profiled_chats":v["profiled_chats"].as_u64().unwrap_or(0),"coverage":v["coverage"],"eligible_outgoing_examined":v["eligible_outgoing_examined"],"updated_ms":v["updated_ms"],"scan_complete":v["scan_complete"],"history_complete":false,"global_style":if active{v["global"].clone()}else{Value::Null},"external_training":false,"raw_text_persisted":false,"known_automated_messages_excluded":true,"incremental_by_chat":v["version"]==2,"full_history_local":if active{crate::history_scan::status(st)?}else{json!({"state":"disabled"})}}))
+    Ok(json!({"enabled":active,"trained":active&&v["samples"].as_u64().unwrap_or(0)>0,"samples":v["samples"].as_u64().unwrap_or(0),"profiled_chats":v["profiled_chats"].as_u64().unwrap_or(0),"coverage":v["coverage"],"eligible_outgoing_examined":v["eligible_outgoing_examined"],"updated_ms":v["updated_ms"],"scan_complete":v["scan_complete"],"history_complete":false,"global_style":if active{v["global"].clone()}else{Value::Null},"external_training":false,"raw_text_persisted":false,"known_automated_messages_excluded":true,"incremental_by_chat":v["version"]==VERSION,"full_history_local":if active{crate::history_scan::status(st)?}else{json!({"state":"disabled"})}}))
 }
 pub fn profile(st:&Store,chat:Option<&str>)->Result<Value>{
     if !enabled(st)?{return Ok(Value::Null)}
@@ -144,7 +160,7 @@ pub fn profile(st:&Store,chat:Option<&str>)->Result<Value>{
     #[diesel(sql_type=Text)] previous:String,
     #[diesel(sql_type=Integer)] previous_own:i32,
 }
-fn words(t:&str)->HashSet<String>{t.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>=3&&!matches!(*w,"che"|"per"|"come"|"sono"|"della"|"delle"|"quello"|"questa"|"questo"|"anche"|"allora"|"cosa"|"quando"|"the"|"and"|"you")).map(str::to_owned).collect()}
+pub(crate) fn words(t:&str)->HashSet<String>{t.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>=3&&!matches!(*w,"che"|"per"|"come"|"sono"|"della"|"delle"|"quello"|"questa"|"questo"|"anche"|"allora"|"cosa"|"quando"|"the"|"and"|"you")).map(str::to_owned).collect()}
 pub fn examples(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Value>>{pairs(st,chat,ctx,3,false)}
 /// Real answers of the owner to this person: those on similar messages first, then the latest.
 pub fn reply_pairs(st:&Store,chat:&str,ctx:&Value,limit:usize)->Result<Vec<Value>>{pairs(st,chat,ctx,limit,true)}
@@ -169,6 +185,46 @@ fn pairs(st:&Store,chat:&str,ctx:&Value,limit:usize,any:bool)->Result<Vec<Value>
     let mut distinct=HashSet::new();
     Ok(ranked.into_iter().filter(|(_,r)|distinct.insert(r.content.to_lowercase())).take(limit).map(|(_,r)|json!({"past_contact_message":r.previous,"past_manual_reply":r.content,"source":"same_chat_historical_style_example","not_current_facts":true})).collect())
 }
+/// One exchange: what the other person wrote and what the owner answered by hand.
+#[derive(Clone,Debug,PartialEq)]pub struct Turn{pub at_ms:i64,pub contact:Vec<String>,pub owner:Vec<String>,/** Already in the conversation. */pub shown:bool}
+#[derive(QueryableByName)]struct Said{
+    #[diesel(sql_type=Text)] id:String,
+    #[diesel(sql_type=Text)] text:String,
+    #[diesel(sql_type=Text)] media:String,
+    #[diesel(sql_type=BigInt)] ms:i64,
+    #[diesel(sql_type=Integer)] own:i32,
+    #[diesel(sql_type=Integer)] auto:i32,
+}
+/// Whole exchanges of this chat, oldest first, all before the message being answered.
+/// An answer Bea had a part in is not one of the owner's.
+pub fn turns(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Turn>>{
+    if !enabled(st)?||ctx["chat_jid"].as_str()!=Some(chat)||!crate::autopilot::private_chat(chat)&&!crate::autopilot::group_chat(chat){return Ok(vec![])}
+    let first=&ctx["messages"][0]["timestamp_ms"];
+    let before=first.as_i64().or_else(||first.as_str()?.parse::<i64>().ok()).map(|t|if t<100_000_000_000{t*1000}else{t}).filter(|t|*t>0).unwrap_or(i64::MAX);
+    let seen=ctx["messages"].as_array().into_iter().flatten().filter_map(|r|r["id"].as_str()).collect::<HashSet<_>>();
+    let mut rows={let mut c=st.read()?;sql_query("SELECT m.id,m.text,COALESCE(x.media_type,'') AS media,m.ms,m.own,CASE WHEN m.own<>0 AND (EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') OR EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'')) THEN 1 ELSE 0 END AS auto FROM (SELECT *,rowid AS rid FROM (SELECT chat,id,text,own,rowid,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) AS ms FROM messages WHERE chat=?) WHERE ms<? ORDER BY ms DESC,rid DESC LIMIT 3000) m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id ORDER BY m.ms DESC,m.rid DESC").bind::<Text,_>(chat).bind::<BigInt,_>(before).load::<Said>(&mut *c)?};
+    rows.reverse();
+    const MINUTE:i64=60_000;
+    let mut out=vec![];let mut i=0;
+    while i<rows.len(){
+        if rows[i].own!=0{i+=1;continue}
+        let from=i;while i<rows.len()&&rows[i].own==0{i+=1}
+        let start=i;while i<rows.len()&&rows[i].own!=0{i+=1}
+        if start==i{break}
+        let (them,mine)=(&rows[from..start],&rows[start..i]);
+        let mut end=1;while end<mine.len()&&mine[end].ms-mine[end-1].ms<=5*MINUTE{end+=1}
+        let mine=&mine[..end];let last=&them[them.len()-1];
+        if mine[0].ms-last.ms>24*60*MINUTE||mine.iter().any(|r|r.auto!=0||!r.media.is_empty()||r.text.len()>800||!safe_sample(&r.text)&&!emoji_only(&r.text)){continue}
+        let contact=them.iter().rev().take(3).take_while(|r|last.ms-r.ms<=30*MINUTE).map(|r|if r.media.is_empty(){r.text.trim().to_owned()}else{format!("[{}] {}",r.media,r.text.trim()).trim().to_owned()}).collect::<Vec<_>>().into_iter().rev().filter(|t|!t.is_empty()).collect::<Vec<_>>();
+        if contact.is_empty()||contact.iter().any(|t|t.starts_with(crate::corrections::DELETED)||!safe_sample(t)&&!emoji_only(t)){continue}
+        let line=|t:&str|t.split_whitespace().collect::<Vec<_>>().join(" ");
+        out.push(Turn{at_ms:mine[0].ms,contact:contact.iter().map(|t|line(t)).collect(),owner:mine.iter().map(|r|line(&r.text)).collect(),shown:mine.iter().any(|r|seen.contains(r.id.as_str()))});
+    }
+    Ok(out)
+}
+fn emoji_only(t:&str)->bool{t.chars().any(crate::wording::emoji)&&!t.chars().any(char::is_alphanumeric)}
+/// The archive has been counted with everything this version looks at.
+pub fn ready(st:&Store)->bool{st.dash_setting(KEY).is_ok_and(|v|v["version"]==VERSION)}
 pub async fn run(s:Arc<crate::App>){
     use crate::guardian::Outcome;
     loop {
@@ -178,7 +234,7 @@ pub async fn run(s:Arc<crate::App>){
         let result=tokio::task::spawn_blocking(move||->Result<Outcome>{
             if !enabled(&st)? { return Ok(Outcome::Skipped); }
             let v=st.dash_setting(KEY)?;
-            if v["version"]!=2 { let _=refresh_dirty(&st,true)?; }
+            if v["version"]!=VERSION { let _=refresh_dirty(&st,true)?; }
             else { let _=refresh_dirty(&st,false)?; }
             crate::history_scan::refresh(&st,false)?;
             Ok(Outcome::Healthy)
@@ -232,5 +288,27 @@ pub async fn control(s:Arc<crate::App>,a:&Value)->Result<Value>{
   assert_eq!(refresh_dirty(&s,false).unwrap()["samples"],1);
   {let mut c=s.0.lock().unwrap();sql_query("DELETE FROM messages WHERE chat='456@lid' AND id='b'").execute(&mut *c).unwrap();}
   assert_eq!(refresh_dirty(&s,false).unwrap()["samples"],0);
+ }
+}
+
+#[cfg(test)]mod turn_tests{
+ use super::*;
+ #[test]fn an_exchange_is_whole_by_hand_and_from_the_past(){
+  let st=Store::open(std::path::Path::new(":memory:")).unwrap();let day=86_400_000i64;let t0=1_790_000_000_000i64;
+  {let mut c=st.0.lock().unwrap();
+   for (id,own,ms,text) in [("a",0,0,"ci sei?"),("b",0,1000,"stasera calcetto"),("c",1,60_000,"sì"),("d",1,90_000,"porto io la palla"),("e",0,day,"tutto ok?"),("f",1,day+1000,"scritto da Bea"),("g",0,2*day,"la password?"),("h",1,2*day+1000,"password fixture"),("i",0,3*day,"e oggi?"),("j",1,3*day+1000,"dopo")]{
+    sql_query("INSERT INTO messages(chat,id,sender,timestamp,own,text) VALUES('1@lid',?,'x',?,?,?)").bind::<Text,_>(id).bind::<Text,_>((t0+ms).to_string()).bind::<Integer,_>(own).bind::<Text,_>(text).execute(&mut *c).unwrap();}
+   sql_query("INSERT INTO dispatch(request_id,state,remote_id) VALUES('auto-1','accepted','f')").execute(&mut *c).unwrap();}
+  let ctx=|ms:i64|json!({"chat_jid":"1@lid","messages":[{"id":"i","content":"e oggi?","timestamp_ms":(t0+ms).to_string()}]});
+  let v=turns(&st,"1@lid",&ctx(3*day)).unwrap();
+  assert_eq!(v,[Turn{at_ms:t0+60_000,contact:vec!["ci sei?".into(),"stasera calcetto".into()],owner:vec!["sì".into(),"porto io la palla".into()],shown:false}]);
+  assert_eq!(turns(&st,"1@lid",&ctx(4*day)).unwrap().len(),2);assert!(turns(&st,"2@lid",&ctx(4*day)).unwrap().is_empty());
+ }
+ #[test]fn counts_the_dot_apart_and_only_listed_words(){
+  let mut s=Stats::default();for t in ["ok ahahah 😂","certo che vengo?","c’è Marta."]{s.add(t)}for _ in 0..3{s.add("ok ahahah 😂")}
+  let v=s.value();assert_eq!((&v["final_dot_pct"],&v["curly_pct"],&v["words"]),(&json!(17),&json!(100),&json!(["ok"])));
+  assert_eq!(v["marks"].as_array().unwrap().len(),2);assert_eq!(v["stock_said"],json!(["certo"]));assert!(!serde_json::to_string(&s).unwrap().contains("marta"));
+  // A count made by an older version is still read.
+  assert_eq!(serde_json::from_str::<Stats>(r#"{"n":3,"lengths":[3,0,0,0,0,0,0,0],"lowercase":0,"punctuation":0,"emoji":0,"question":0,"exclamation":0,"multiline":0,"markers":[0,0,0,0,0,0,0,0]}"#).unwrap().n,3);
  }
 }

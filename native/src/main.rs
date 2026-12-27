@@ -70,6 +70,7 @@ mod cost_ledger;
 mod command_engine;
 mod contact_profile;
 mod plugins;
+mod wording;
 mod api;
 mod self_context;
 mod credentials;

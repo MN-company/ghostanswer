@@ -184,7 +184,6 @@ pub fn revised(st: &Store, chat: &str, id: &str, own: bool, sender: &str, after:
 struct Lesson {
     #[diesel(sql_type = Text)] chat: String,
     #[diesel(sql_type = Text)] bea_id: String,
-    #[diesel(sql_type = Text)] mid: String,
     #[diesel(sql_type = Text)] kind: String,
     #[diesel(sql_type = Text)] incoming: String,
     #[diesel(sql_type = Text)] bea: String,
@@ -197,7 +196,7 @@ struct Lesson {
 const GENERAL: &str = "everywhere=1 AND kind<>'answered'";
 /// The answer the owner wrote on purpose stands above what was read from the archive.
 const LEARNED: &str = "state='learned' AND (kind='taught' OR NOT EXISTS(SELECT 1 FROM corrections t WHERE t.chat=corrections.chat AND t.mid=corrections.mid AND t.kind='taught' AND t.state='learned' AND t.owner<>''))";
-const FIELDS: &str = "chat,bea_id,mid,kind,incoming,bea,owner,about,lesson,at_ms";
+const FIELDS: &str = "chat,bea_id,kind,incoming,bea,owner,about,lesson,at_ms";
 /// A lesson leaves its chat only as a rule: no names, numbers or quotations.
 fn general(lesson: &str) -> bool {
     if lesson.len() > 240 || lesson.contains(['«', '"', '“', '@']) || lesson.chars().any(|c| c.is_ascii_digit()) || crate::memory_backfill::credential_hint(lesson) { return false }
@@ -335,11 +334,6 @@ pub fn evidence(st: &Store, chat: &str, latest: &str, case_ms: Option<i64>) -> R
     if !rules.is_empty() { e += "\nWHAT THE OWNER'S CORRECTIONS TAUGHT YOU IN GENERAL:\n" }
     for x in rules { e += &format!("- {}\n", x.lesson) }
     Ok(e)
-}
-/// Exchanges where the owner corrected Bea: (message answered, the owner's words).
-pub fn cases(st: &Store, chat: &str) -> Result<Vec<(String, String)>> {
-    let mut c = st.read()?;
-    Ok(sql_query(format!("SELECT {FIELDS} FROM corrections WHERE chat=? AND {LEARNED} AND mid<>'' AND (kind<>'taught' OR owner<>'') ORDER BY at_ms DESC")).bind::<Text, _>(chat).load::<Lesson>(&mut *c)?.into_iter().map(|x| (x.mid, x.owner)).collect())
 }
 /// Numbers only: safe for the log.
 pub fn totals(st: &Store) -> Result<Value> {
@@ -531,7 +525,6 @@ mod tests {
         kind("answered");
         assert!(evidence(&st, "2@lid", "x", None).unwrap().is_empty() && evidence(&st, CHAT, "x", None).unwrap().contains("LESSON: non accettare"));
         kind("rewrote");
-        assert_eq!(cases(&st, CHAT).unwrap(), [("in1".into(), "no scusa, domani non riesco".into())]);
         assert_eq!(totals(&st).unwrap()["weeks"][0]["corrected"], 1);
         assert!(!totals(&st).unwrap().to_string().contains("scusa"));
         forget(&st, CHAT, "bea1").unwrap();
@@ -554,7 +547,6 @@ mod tests {
         let other = evidence(&st, "2@lid", "x", None).unwrap();
         assert!(other.contains("non confermare mai") && !other.contains("ti dico dopo"));
         assert!(evidence(&st, CHAT, "x", Some(at)).unwrap().is_empty(), "a replay never reads its own answer");
-        assert_eq!(cases(&st, CHAT).unwrap(), [("in1".into(), "dai, ti dico dopo".into())]);
         // The verdict on the choice is another thing: neither touches the other.
         crate::adaptive_feedback::save(&st, CHAT, "in1", at, "correct").unwrap();
         let d = decisions(&st, &json!({"limit":1})).unwrap();
