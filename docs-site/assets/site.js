@@ -1,24 +1,94 @@
 document.documentElement.classList.add('js');
-const initSwitch=(buttons,panels,buttonKey,panelKey)=>{
-  const bs=[...document.querySelectorAll(buttons)],ps=[...document.querySelectorAll(panels)];
-  if(!bs.length)return;
-  function select(b){bs.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));ps.forEach(x=>x.hidden=x.dataset[panelKey]!==b.dataset[buttonKey]);}
-  bs.forEach(b=>b.addEventListener('click',()=>select(b)));select(bs.find(b=>b.getAttribute('aria-pressed')==='true')||bs[0]);
-};
-initSwitch('[data-route]','[data-route-panel]','route','routePanel');
-initSwitch('[data-method]','[data-panel]','method','panel');
-async function copy(el,status){
-  const value=el.innerText.trim();
-  try{await navigator.clipboard.writeText(value);status.textContent='Copied.';}
-  catch{const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);status.textContent='Text selected. Copy using your keyboard.';}
-}
-for(const button of document.querySelectorAll('[data-copy]'))button.addEventListener('click',()=>copy(document.getElementById(button.dataset.copy),document.querySelector('.copy-status')));
-for(const p of document.querySelectorAll('article pre')){const wrap=document.createElement('div'),b=document.createElement('button'),status=document.createElement('span');wrap.className='code-wrap';b.className='code-copy';b.type='button';b.textContent='Copy';status.className='code-status';status.setAttribute('role','status');p.before(wrap);wrap.append(b,status,p);b.addEventListener('click',()=>copy(p,status));}
-const input=document.querySelector('#tool-filter'),mode=document.querySelector('#tool-mode');
-if(input&&mode){const rows=[...document.querySelectorAll('[data-tool]')];function filter(){let n=0;const q=input.value.toLowerCase().trim();for(const row of rows){const allowed=mode.value==='all'||mode.value==='compact'&&row.dataset.compact==='true'||mode.value==='readonly'&&row.dataset.readonly==='true';row.hidden=!allowed||!row.dataset.tool.includes(q);if(!row.hidden)n++;}document.querySelector('#tool-count').textContent=n+(n===1?' tool':' tools');document.querySelector('#tool-empty').hidden=n!==0;}
-input.addEventListener('input',filter);mode.addEventListener('change',filter);document.querySelector('#tool-clear').addEventListener('click',()=>{input.value='';mode.value='all';filter();input.focus();});
-function openTarget(){const id=location.hash.slice(1);const row=document.getElementById(id);if(row&&row.matches('.tool-row')){input.value='';mode.value='all';filter();row.open=true;row.scrollIntoView({block:'start'});}}
-addEventListener('hashchange',openTarget);openTarget();}
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const words = document.documentElement.lang === 'it'
+  ? {copy: 'Copia', copied: 'Copiato.', selected: 'Testo selezionato: copialo dalla tastiera.', edit: 'Modifica', done: 'Fatto'}
+  : {copy: 'Copy', copied: 'Copied.', selected: 'Text selected: copy it with your keyboard.', edit: 'Edit', done: 'Done'};
 
-const docsNav=document.querySelector('.docs-disclosure');
-if(docsNav){const wide=matchMedia('(min-width:801px)');const sync=()=>{docsNav.open=wide.matches;};sync();wide.addEventListener('change',sync);}
+async function copy(element, status) {
+  try {
+    await navigator.clipboard.writeText(element.innerText.trim());
+    status.textContent = words.copied;
+  } catch {
+    getSelection().selectAllChildren(element);
+    status.textContent = words.selected;
+  }
+}
+for (const button of $$('[data-copy]')) button.addEventListener('click', () => copy(document.getElementById(button.dataset.copy), $('.copy-status', button.parentElement)));
+
+for (const pre of $$('article pre')) {
+  const wrap = document.createElement('div'), button = document.createElement('button'), status = document.createElement('span');
+  wrap.className = 'code-wrap';
+  button.className = 'code-copy';
+  button.type = 'button';
+  button.textContent = words.copy;
+  status.className = 'copy-status';
+  status.setAttribute('role', 'status');
+  pre.tabIndex = 0;
+  pre.before(wrap);
+  wrap.append(pre, button, status);
+  button.addEventListener('click', () => copy(pre, status));
+}
+
+// Opening scene. The three levels are plain radio buttons and CSS; this adds sending and editing the draft.
+const hero = $('.hero');
+if (hero) {
+  const draft = $('[data-draft]'), editor = $('[data-editor]'), edit = $('[data-edit]'), reply = $('[data-reply]'), original = draft.textContent;
+  const editing = on => {
+    draft.hidden = on;
+    editor.hidden = !on;
+    edit.textContent = on ? words.done : words.edit;
+  };
+  const keep = () => { draft.textContent = editor.value.trim() || original; editing(false); };
+  const reset = () => { hero.classList.remove('sent'); draft.textContent = reply.textContent = original; editing(false); };
+  edit.addEventListener('click', () => {
+    if (!editor.hidden) return keep();
+    editor.value = draft.textContent;
+    editing(true);
+    editor.focus();
+  });
+  $('[data-send]').addEventListener('click', () => {
+    if (!editor.hidden) keep();
+    reply.textContent = draft.textContent;
+    hero.classList.add('sent');
+    reply.focus({preventScroll: true});
+  });
+  $('[data-again]').addEventListener('click', () => { reset(); $('#level-propone').focus(); });
+  for (const level of $$('[name=level]')) level.addEventListener('change', reset);
+}
+
+const input = $('#tool-filter'), mode = $('#tool-mode');
+if (input && mode) {
+  const rows = $$('[data-tool]');
+  const filter = () => {
+    const query = input.value.toLowerCase().trim();
+    let count = 0;
+    for (const row of rows) {
+      const allowed = mode.value === 'all' || row.dataset[mode.value] === 'true';
+      row.hidden = !allowed || !row.dataset.tool.includes(query);
+      if (!row.hidden) count++;
+    }
+    $('#tool-count').textContent = count + (count === 1 ? ' tool' : ' tools');
+    $('#tool-empty').hidden = count !== 0;
+  };
+  const clear = () => { input.value = ''; mode.value = 'all'; filter(); };
+  const openTarget = () => {
+    const row = document.getElementById(location.hash.slice(1));
+    if (!row?.matches('.tool-row')) return;
+    clear();
+    row.open = true;
+    row.scrollIntoView({block: 'start'});
+  };
+  input.addEventListener('input', filter);
+  mode.addEventListener('change', filter);
+  $('#tool-clear').addEventListener('click', () => { clear(); input.focus(); });
+  addEventListener('hashchange', openTarget);
+  openTarget();
+}
+
+const docsNav = $('.docs-disclosure');
+if (docsNav) {
+  const wide = matchMedia('(min-width:861px)'), sync = () => { docsNav.open = wide.matches; };
+  sync();
+  wide.addEventListener('change', sync);
+}

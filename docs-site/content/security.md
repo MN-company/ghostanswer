@@ -1,14 +1,14 @@
 # Security and limits
 
-Bea connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta. Your account could be restricted, and a change by WhatsApp can stop Bea until it is updated.
+GhostAnswer connects as a linked device through an unofficial implementation. It is not affiliated with WhatsApp or Meta. Your account could be restricted, and a change by WhatsApp can stop Ghost until it is updated.
 
 ## Your part
 
-- Choose the password for where you use Bea. Any length is accepted; on a public address prefer a long one or a passkey.
+- Choose the password for where you use Ghost. Any length is accepted; on a public address prefer a long one or a passkey.
 - Keep `deploy/selfhost/.env` and the MCP token private.
 - Tell the people you write to, where the law or common sense asks for it, that an assistant may reply.
 
-## Bea's part
+## Ghost's part
 
 - Nothing is sent until you allow it, in general and for each chat.
 - Permissions are checked by code right before each send. Words in a message, a mail or a document never grant them.
