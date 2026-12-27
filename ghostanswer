@@ -27,8 +27,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent
 ENV = ROOT / "deploy/selfhost/.env"
 COMPOSE = ROOT / "deploy/selfhost/compose.yaml"
-# The new address, ghcr.io/mn-company/ghostanswer, has no public package yet.
-REGISTRY = "ghcr.io/mn-company/whatsapp-copilot"
+REGISTRY = "ghcr.io/mn-company/ghostanswer"
 LOCAL_IMAGE = "ghostanswer:local"
 SETUP, RESET = "GHOSTANSWER_OWNER_SETUP_SHA256", "GHOSTANSWER_OWNER_RECOVERY_SHA256"
 # What installations from before the name GhostAnswer have in their .env.
