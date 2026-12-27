@@ -182,7 +182,7 @@ impl Store{
         let mut out=Vec::new();for row in rows.iter(){let v=row.value()?;if current(&v){out.push(v)}}
         Ok(out)
     }
-    // Everything Bea knows, for the owner only: no confirmation required and no
+    // Everything Ghost knows, for the owner only: no confirmation required and no
     // window on how much can be remembered. Never use this for a contact.
     pub(crate) fn owner_memory_candidates(&self,chat:Option<&str>)->Result<Vec<Value>>{
         let mut c=self.read()?;
@@ -365,7 +365,8 @@ fn fold(line:&str)->String{let mut out=String::new();let mut size=0;for ch in li
 pub(crate) fn meeting(v:&Value)->Result<Value>{
     let d=&v["data"];ensure!(d["state"]=="confirmed","meeting not confirmed");
     let id=strarg(v,"record_id",128)?;ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid id");
-    let mut lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//WhatsApp Copilot//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),format!("LOCATION:{}",ics_text(d["place"].as_str().unwrap_or(""))),"END:VEVENT".into(),"END:VCALENDAR".into()];lines.retain(|l:&String|l!="LOCATION:");
+    // The UID domain keeps the first name, or events already imported would appear twice.
+    let mut lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//GhostAnswer//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),format!("LOCATION:{}",ics_text(d["place"].as_str().unwrap_or(""))),"END:VEVENT".into(),"END:VCALENDAR".into()];lines.retain(|l:&String|l!="LOCATION:");
     Ok(json!({"ics":lines.iter().map(|s|fold(s)).collect::<Vec<_>>().join("\r\n")+"\r\n","external_event_created":false}))
 }
 pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{

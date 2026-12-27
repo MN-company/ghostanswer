@@ -193,7 +193,7 @@ pub async fn retrieve(s:&App,q:&str,chat:Option<&str>,limit:usize,lexical:Vec<Va
 #[cfg(test)]mod shared_query_cache_tests{use super::*;
 #[tokio::test]async fn cache_hit_does_not_spend_provider_budget(){
     let store=Store::open(std::path::Path::new(":memory:")).unwrap();
-    let q="wa-copilot-cache-test-fixture";let cache_key=fingerprint(&format!("{MODEL}\0{q}"));
+    let q="ghostanswer-cache-test-fixture";let cache_key=fingerprint(&format!("{MODEL}\0{q}"));
     let mut v=vec![0.0;768];v[0]=1.0;
     {let mut c=QUERY_CACHE.lock().await;c.push_back((cache_key,std::time::Instant::now(),v.clone()));}
     let (a,hit)=query_cached(&store,q,"sticker_query").await.unwrap();

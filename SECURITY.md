@@ -1,6 +1,6 @@
 # Security
 
-Report a vulnerability through [GitHub private reporting](https://github.com/MN-company/whatsapp-copilot/security/advisories/new). Do not open a public issue, and do not attach tokens, chats or phone numbers.
+Report a vulnerability through [GitHub private reporting](https://github.com/MN-company/ghostanswer/security/advisories/new). Do not open a public issue, and do not attach tokens, chats or phone numbers.
 
 Only the latest version on `main` gets fixes.
 

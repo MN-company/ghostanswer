@@ -1,6 +1,6 @@
-//! What can go wrong for the owner, in the owner's words, and what Bea does about it.
+//! What can go wrong for the owner, in the owner's words, and what Ghost does about it.
 //! One table: how long a problem must last before it counts, whether it is worth a
-//! notification, and after how long Bea restarts herself. A blip is never an incident.
+//! notification, and after how long Ghost restarts itself. A blip is never an incident.
 use diesel::{Connection, RunQueryDsl, QueryableByName, sql_query, sql_types::{BigInt, Text}};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,11 +15,11 @@ pub(crate) struct Kind {
     /// Seconds a problem must last before it is an incident.
     grace: i64,
     notify: bool,
-    /// Bea cannot read or answer while this is open.
+    /// Ghost cannot read or answer while this is open.
     pub blocks: bool,
     /// Only the owner can fix it.
     owner: bool,
-    /// Seconds after which Bea restarts herself, when a restart can help.
+    /// Seconds after which Ghost restarts itself, when a restart can help.
     restart: Option<i64>,
     /// Seconds after which Claude is called, when a fix in the code may help.
     pub call: Option<i64>,
@@ -113,7 +113,7 @@ pub(crate) fn load(st: &crate::store::Store) -> anyhow::Result<Vec<(String, i64)
     for r in old { sql_query("DELETE FROM guardian_incident_state WHERE component=?").bind::<Text, _>(&r.component).execute(&mut *c)?; }
     Ok(known.into_iter().map(|r| (r.component, r.at_ms / 1000)).collect())
 }
-/// When Bea last restarted herself, oldest first, in epoch seconds.
+/// When Ghost last restarted itself, oldest first, in epoch seconds.
 pub(crate) fn restarts(st: &crate::store::Store) -> anyhow::Result<Vec<i64>> {
     let rows = sql_query("SELECT kind AS component,at_ms FROM guardian_repairs WHERE kind='runtime_restart' ORDER BY seq DESC LIMIT 16").load::<Row>(&mut *st.read()?)?;
     Ok(rows.into_iter().rev().map(|r| r.at_ms / 1000).collect())

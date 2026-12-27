@@ -1,4 +1,4 @@
-//! What Bea spends on AI this month, and the owner's optional monthly limit.
+//! What Ghost spends on AI this month, and the owner's optional monthly limit.
 //! Only money that was really spent counts: the cost the provider reports, or
 //! the tokens it reports at list price. Nothing is set aside before a request.
 use crate::store::Store;
@@ -33,7 +33,7 @@ fn period() -> String { chrono::Utc::now().format("%Y-%m").to_string() }
 fn spent(c: &mut SqliteConnection) -> Result<i64> {
     Ok(sql_query("SELECT COALESCE(SUM(charged),0) AS n FROM v18_cost_attempts WHERE period=?").bind::<Text, _>(period()).get_result::<Amount>(c)?.n)
 }
-/// No limit, or zero, means the owner lets Bea spend what she needs.
+/// No limit, or zero, means the owner lets Ghost spend what it needs.
 fn exhausted(c: &mut SqliteConnection) -> Result<bool> {
     let limit = config(c)?.map_or(0, |v| v.total);
     Ok(limit > 0 && spent(c)? >= limit)
@@ -80,7 +80,7 @@ pub(crate) fn recount(c: &mut SqliteConnection) -> Result<Option<(i64, i64, i64)
                 let u = sql_query("SELECT COALESCE(SUM(requests),0) AS requests,COALESCE(SUM(input_tokens),0) AS input,COALESCE(SUM(output_tokens+thinking_tokens),0) AS output FROM v17_provider_meter WHERE day LIKE ?||'%' AND kind=? AND model=?").bind::<Text, _>(&p).bind::<Text, _>(&g.kind).bind::<Text, _>(&g.model).get_result::<Used>(c)?;
                 if u.requests == 0 { 5_000 }
                 else if g.model == crate::gemini_decisions::MODEL { decision_cost((u.input / u.requests).max(0) as u64) }
-                // Above the list price of every text model Bea has used.
+                // Above the list price of every text model Ghost has used.
                 else { (u.input.saturating_mul(3) / 2 + u.output.saturating_mul(15) / 2) / u.requests + 1 }
             };
             sql_query("UPDATE v18_cost_attempts SET charged=MIN(charged,?),state='estimated' WHERE period=? AND state IN('reserved','unknown') AND charged>0 AND id IN(SELECT a.id FROM v18_cost_attempts a LEFT JOIN v18_cost_provenance p ON p.id=a.id WHERE COALESCE(p.kind,'')=? AND COALESCE(p.model,'')=?)")

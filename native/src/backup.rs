@@ -135,7 +135,7 @@ pub fn create(root:&Path)->Result<Value>{
             let out=copy_database(root,n,&tmp,"ro")?;
             files.push(json!({"name":n,"bytes":fs::metadata(&out)?.len(),"sha256":digest(&out)?}));
         }
-        // Restore a disposable copy of the Copilot database using the actual application schema.
+        // Restore a disposable copy of the archive using the actual application schema.
         let drill=tmp.join("restore-drill.db");fs::copy(tmp.join("copilot-rust.db"),&drill)?;let restored=crate::store::Store::open(&drill)?;let _=restored.counts()?;let _=restored.v18_cost_status()?;drop(restored);verify(&drill)?;fs::remove_file(&drill)?;
         let manifest=json!({"status":"verified_local","verified_copy_present":true,"off_volume":false,"restore_drill":"copilot_schema_open_counts_and_v18_settings","vault_key_included":false,"google_consent_storage":"encrypted_database_row_when_migrated","application_restore_tested":true,"snapshot":name,"files":files,"created_at":chrono::Utc::now().to_rfc3339(),"session_included":true});
         let p=dir.join("latest.tmp");let _=fs::remove_file(&p);let mut f=OpenOptions::new().create_new(true).write(true).mode(0o600).open(&p)?;f.write_all(manifest.to_string().as_bytes())?;f.sync_all()?;fs::rename(p,dir.join("latest.json"))?;fs::File::open(&dir)?.sync_all()?;
@@ -256,7 +256,7 @@ mod manifest_input_tests{
 #[cfg(test)]mod upgrade_tests{
     use super::*;
     #[test]fn the_old_archive_is_kept_once_before_its_tables_change(){
-        let root=std::env::temp_dir().join(format!("bea-upgrade-{}",std::process::id()));let _=fs::remove_dir_all(&root);fs::create_dir(&root).unwrap();
+        let root=std::env::temp_dir().join(format!("ghostanswer-upgrade-{}",std::process::id()));let _=fs::remove_dir_all(&root);fs::create_dir(&root).unwrap();
         let sql=|p:&Path,q:&str|{let mut c=SqliteConnection::establish(p.to_str().unwrap()).unwrap();sql_query(q).execute(&mut c).map(|_|())};
         assert!(!before_upgrade(&root).unwrap());
         let main=root.join(DATABASES[0]);

@@ -12,7 +12,7 @@ const MAX_PENDING:usize=24;
 fn webauthn(origin:&str)->Result<Webauthn>{
     #[cfg(test)]
     if origin=="https://auth-fixture.example.test"{return build(origin)}
-    ensure!(std::env::var("WACOPILOT_PASSKEYS").as_deref()==Ok("1"),"passkeys disabled");
+    ensure!(crate::config::renamed("GHOSTANSWER_PASSKEYS").as_deref()==Some("1"),"passkeys disabled");
     build(origin)
 }
 fn build(origin:&str)->Result<Webauthn>{
@@ -121,6 +121,7 @@ pub(super) async fn handle(s:&App,a:&Value,origin:&str,account:Option<&OwnerAcco
             ensure!(session,"session required");reauth(account,a).await?;
             let (_,keys)=load(&s.store,origin,k)?;
             ensure!(keys.len()<LIMIT,"passkey limit");
+            // The identity in passkeys already saved on the owner's devices: never change it.
             let mut uid=[0u8;16];uid.copy_from_slice(&Sha256::digest(format!("bea-owner:{origin}:{k}").as_bytes())[..16]);
             let (options,state)=w.start_passkey_registration(Uuid::from_bytes(uid),"owner","GhostAnswer owner",Some(keys.iter().map(|key|key.cred_id().clone()).collect()))?;
             let id=pending(origin,k,Some(digest(old.context("session cookie")?)),Ceremony::Register(state))?;
@@ -181,34 +182,34 @@ pub(super) async fn handle(s:&App,a:&Value,origin:&str,account:Option<&OwnerAcco
 mod tests{
     use super::*;
     fn registration(at:Instant)->Pending{
-        let origin="https://bea.example.test";
+        let origin="https://ghost.example.test";
         let (_,state)=build(origin).unwrap().start_passkey_registration(Uuid::from_bytes([1;16]),"owner","Owner",None).unwrap();
         Pending{at,origin:origin.into(),epoch:"epoch".into(),owner_session:Some("session".into()),ceremony:Ceremony::Register(state)}
     }
     #[test]fn secure_origin_only(){
-        assert!(build("https://bea.example.test").is_ok());
-        assert!(build("http://bea.example.test").is_err());
-        assert!(build("https://bea.example.test/path").is_err());
+        assert!(build("https://ghost.example.test").is_ok());
+        assert!(build("http://ghost.example.test").is_err());
+        assert!(build("https://ghost.example.test/path").is_err());
     }
     #[test]fn one_time_and_session_bound(){
         let at=Instant::now();let mut p=Pool::default();
         let id=p.insert(registration(at)).unwrap();
-        assert!(p.take(&id,"https://bea.example.test","epoch",Some("wrong"),at).is_err());
-        assert!(p.take(&id,"https://bea.example.test","epoch",Some("session"),at).is_err());
+        assert!(p.take(&id,"https://ghost.example.test","epoch",Some("wrong"),at).is_err());
+        assert!(p.take(&id,"https://ghost.example.test","epoch",Some("session"),at).is_err());
         let id=p.insert(registration(at)).unwrap();
-        assert!(p.take(&id,"https://bea.example.test","epoch",Some("session"),at).is_ok());
-        assert!(p.take(&id,"https://bea.example.test","epoch",Some("session"),at).is_err());
+        assert!(p.take(&id,"https://ghost.example.test","epoch",Some("session"),at).is_ok());
+        assert!(p.take(&id,"https://ghost.example.test","epoch",Some("session"),at).is_err());
     }
     #[test]fn expired_challenge_and_old_epoch_rejected(){
         let at=Instant::now();let mut p=Pool::default();
         let id=p.insert(registration(at)).unwrap();
-        assert!(p.take(&id,"https://bea.example.test","epoch",Some("session"),at+CHALLENGE_TTL).is_err());
+        assert!(p.take(&id,"https://ghost.example.test","epoch",Some("session"),at+CHALLENGE_TTL).is_err());
         let id=p.insert(registration(at)).unwrap();
-        assert!(p.take(&id,"https://bea.example.test","new",Some("session"),at).is_err());
+        assert!(p.take(&id,"https://ghost.example.test","new",Some("session"),at).is_err());
     }
     #[test]fn cryptographic_roundtrip_persistence_and_revocation(){
         use webauthn_authenticator_rs::{WebauthnAuthenticator,softpasskey::SoftPasskey};
-        let origin="https://bea.example.test";
+        let origin="https://ghost.example.test";
         let url=Url::parse(origin).unwrap();
         let w=build(origin).unwrap();
         let st=Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -241,4 +242,4 @@ mod tests{
 
 }
 
-#[cfg(test)]mod revoked_registration_tests{use super::*;#[test]fn revoked_session_cannot_commit_registration(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let a=make_account("fixture owner long password").unwrap();assert!(s.save_owner_account(&a,None).unwrap());let origin="https://bea.example.test";let token=s.dashboard_issue(origin,&a.session_key,None).unwrap();s.dashboard_revoke(origin,Some(&token)).unwrap();assert!(save_with_session(&s,origin,&a.session_key,None,&[],Some(&digest(&token))).is_err());}}
+#[cfg(test)]mod revoked_registration_tests{use super::*;#[test]fn revoked_session_cannot_commit_registration(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let a=make_account("fixture owner long password").unwrap();assert!(s.save_owner_account(&a,None).unwrap());let origin="https://ghost.example.test";let token=s.dashboard_issue(origin,&a.session_key,None).unwrap();s.dashboard_revoke(origin,Some(&token)).unwrap();assert!(save_with_session(&s,origin,&a.session_key,None,&[],Some(&digest(&token))).is_err());}}

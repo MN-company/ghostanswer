@@ -8,7 +8,11 @@ use diesel::{Connection,RunQueryDsl,sql_query,QueryableByName,SqliteConnection,s
 use ring::{aead,hmac,rand::{SystemRandom,SecureRandom}};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use std::{collections::BTreeMap,sync::{OnceLock,RwLock},env::VarError,time::Duration};
-const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),("WACOPILOT_BARK_DEVICE_KEY","Bark"),("RESEND","Resend"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth"),(crate::guardian::claude::NAME,"Claude")];
+/// The Bark key's name in the vault: saved rows are found and decrypted by it, so it keeps
+/// its old spelling. The server variable has the new one, see `environment`.
+pub(crate) const BARK:&str="WACOPILOT_BARK_DEVICE_KEY";
+const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),(BARK,"Bark"),("RESEND","Resend"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth"),(crate::guardian::claude::NAME,"Claude")];
+// Key derivation: changing this text makes every saved credential unreadable.
 const DOMAIN:&[u8]=b"bea-v18-credential-vault-derive-1";
 #[derive(Clone,QueryableByName)]struct Row{
  #[diesel(sql_type=Text)]name:String,
@@ -32,7 +36,7 @@ fn decode_named(name:&str,raw:&str)->Result<(String,String)>{
 pub fn encode_named(name:&str,user:&str,password:&str)->Result<String>{ensure!(paired(name),"unsupported account");let s=json!({"user":user.trim(),"password":password}).to_string();decode_named(name,&s)?;Ok(s)}
 pub fn revision(name:&str)->i64{VAULT.get().and_then(|v|v.rows.read().ok()).and_then(|r|r.get(name).map(|row|row.revision)).unwrap_or(0)}
 pub fn pair(name:&str)->Result<(String,String)>{ensure!(paired(name),"unsupported account");if let Some(v)=VAULT.get(){let rows=v.rows.read().map_err(|_|anyhow::anyhow!("vault unavailable"))?;if let Some(r)=rows.get(name){let key=v.keys.get(&r.slot).context("vault unavailable")?;return decode_named(name,&open(key,r)?);}}legacy_pair(name).context("account not configured")}
-fn legacy_configured(name:&str)->bool{if paired(name){legacy_pair(name).is_some_and(|(u,p)|!u.is_empty()&&!p.is_empty())}else{std::env::var(name).is_ok_and(|x|!x.is_empty())}}
+fn legacy_configured(name:&str)->bool{if paired(name){legacy_pair(name).is_some_and(|(u,p)|!u.is_empty()&&!p.is_empty())}else{environment(name).is_ok_and(|x|!x.is_empty())}}
 pub fn dashboard_managed(name:&str)->bool{VAULT.get().and_then(|v|v.rows.read().ok()).and_then(|r|r.get(name).map(|row|row.enabled==1)).unwrap_or(false)}
 pub fn init(c:&mut SqliteConnection)->Result<()>{
  sql_query("CREATE TABLE IF NOT EXISTS v18_credentials(name TEXT PRIMARY KEY,slot TEXT NOT NULL,ciphertext TEXT NOT NULL,revision INTEGER NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)))").execute(c)?;
@@ -43,6 +47,7 @@ fn derive(raw:&str)->Result<[u8;32]>{
  let mut key=[0u8;32];for(i,b)in key.iter_mut().enumerate(){*b=u8::from_str_radix(&raw[i*2..i*2+2],16)?;}
  let k=hmac::Key::new(hmac::HMAC_SHA256,&key);Ok(hmac::sign(&k,DOMAIN).as_ref().try_into()?)
 }
+// Authenticated with every saved row: never change it.
 fn aad(name:&str,slot:&str,revision:i64)->Vec<u8>{format!("bea-v18-credential:1:{name}:{slot}:{revision}").into_bytes()}
 fn seal(key:&[u8;32],name:&str,slot:&str,rev:i64,secret:&str)->Result<String>{
  let key=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM,key).map_err(|_|anyhow::anyhow!("vault encryption unavailable"))?);
@@ -72,7 +77,10 @@ pub fn var(name:&str)->std::result::Result<String,VarError>{
   if r.enabled!=1{return Err(VarError::NotPresent)}
   return v.keys.get(&r.slot).and_then(|k|open(k,r).ok()).ok_or(VarError::NotPresent)
  }}}
- std::env::var(name)
+ environment(name)
+}
+fn environment(name:&str)->std::result::Result<String,VarError>{
+ if name==BARK{crate::config::renamed("GHOSTANSWER_BARK_DEVICE_KEY").ok_or(VarError::NotPresent)}else{std::env::var(name)}
 }
 pub fn status()->Value{
  let v=VAULT.get();let rows=v.and_then(|v|v.rows.read().ok());
@@ -86,14 +94,14 @@ pub fn status()->Value{
 }
 fn valid(name:&str,value:&str)->bool{
  if paired(name){return decode_named(name,value).is_ok()}
- allowed(name)&&value.len()>=8&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic())&&(name!="WACOPILOT_BARK_DEVICE_KEY"||(value.len()<=256&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')))
+ allowed(name)&&value.len()>=8&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic())&&(name!=BARK||(value.len()<=256&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')))
 }
 pub async fn verify(name:&str,value:&str)->Result<Value>{
  ensure!(valid(name,value),"invalid credential");
  ensure!(!paired(name),"paired credential verification requires service transport");
  // Bark's ordinary test button sends an explicitly requested notification;
  // saving the key does not send one or claim device delivery was verified.
- if name=="WACOPILOT_BARK_DEVICE_KEY"{return Ok(json!({"verified":false,"format_valid":true,"network_test_required":true}))}
+ if name==BARK{return Ok(json!({"verified":false,"format_valid":true,"network_test_required":true}))}
  let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(10)).build().map_err(|_|anyhow::anyhow!("connection unavailable"))?;
  let request=match name{
   "GEMINI_API_KEY"=>client.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1").header("x-goog-api-key",value),
@@ -127,6 +135,7 @@ pub(crate) fn save(st:&Store,name:&str,value:Option<&str>,expected:i64,owner:&cr
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn cipher_binds_service_revision_and_key(){let k=derive(&"11".repeat(32)).unwrap();let key2=derive(&"22".repeat(32)).unwrap();let secret="fixture-not-a-real-credential";let mut r=Row{name:"ICLOUD_CALENDAR".into(),slot:"fixture".into(),revision:1,enabled:1,ciphertext:seal(&k,"ICLOUD_CALENDAR","fixture",1,secret).unwrap()};assert_ne!(r.ciphertext,secret);assert_eq!(open(&k,&r).unwrap(),secret);assert!(open(&key2,&r).is_err());r.revision=2;assert!(open(&k,&r).is_err());r.revision=1;r.name="GEMINI_API_KEY".into();assert!(open(&k,&r).is_err());}
+ #[test]fn a_bark_key_saved_before_the_new_name_is_still_found(){assert_eq!(BARK,"WACOPILOT_BARK_DEVICE_KEY");assert!(valid(BARK,"fixture_key"));}
  #[test]fn allowlist_blocks_infrastructure_keys(){assert!(valid("GEMINI_API_KEY","fixture-credential"));assert!(!valid("V12_OPERATOR_TOKEN","fixture-credential"));assert!(!valid("V12_BACKUP_KEY","fixture-credential"));assert!(!valid("GEMINI_API_KEY","fixture\ncredential"));}
  #[test]fn encryption_nonce_unique_and_storage_no_plaintext(){let k=derive(&"33".repeat(32)).unwrap();let value="fixture-not-real";let a=seal(&k,"GEMINI_API_KEY","fixture",1,value).unwrap();let b=seal(&k,"GEMINI_API_KEY","fixture",1,value).unwrap();assert_ne!(a,b);let st=Store::open(std::path::Path::new(":memory:")).unwrap();let mut c=st.0.lock().unwrap();sql_query("INSERT INTO v18_credentials VALUES(?,?,?,?,1)").bind::<Text,_>("GEMINI_API_KEY").bind::<Text,_>("fixture").bind::<Text,_>(&a).bind::<BigInt,_>(1).execute(&mut *c).unwrap();let r=sql_query("SELECT name,slot,ciphertext,revision,enabled FROM v18_credentials").get_result::<Row>(&mut *c).unwrap();assert!(!r.ciphertext.contains(value));assert_eq!(open(&k,&r).unwrap(),value);}
 }

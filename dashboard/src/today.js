@@ -47,7 +47,7 @@ function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerso
 const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
 const bodyOf=t=>t?t[0].toUpperCase()+t.slice(1):"";
 function resetBoard(){feed=[];talks.clear();feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
-// What Bea prepared for a chat on "Propone": it is sent from the person's page, never by itself.
+// What Ghost prepared for a chat on "Propone": it is sent from the person's page, never by itself.
 const unsure=new Map();
 function renderDraft(){
   const box=$("person-draft"),x=selected&&(today?.ready||[]).find(r=>r.jid===selected.jid);
@@ -100,14 +100,14 @@ function proposalRow(p){
   if(p.state==="pending"||p.state==="approved"){const detail=node("div");el.append(action("Controlla e conferma",()=>executeProposal(p,detail)),detail);if(p.state==="pending")el.append(action("Rifiuta",async()=>{await call("today_proposal_review",{call_id:p.call_id,action_id:p.action_id,decision:"rejected"});await refreshToday()}));}
   return el;
 }
-// Her state in one sentence, a few numbers, and the facts that say whether she is well.
+// Ghost's state in one sentence, a few numbers, and the facts that say whether it is well.
 function renderHealth(){
   const h=today?.autopilot_health,people=state?.contacts||[],alone=people.filter(c=>c.level==="risponde").length,asks=people.filter(c=>c.level==="propone").length;
   const chats=n=>n+(n===1?" chat":" chat");
-  $("bea-now").textContent=!state?"Un momento…":state.paused?"Ghost è in pausa":alone?"Ghost risponde da solo in "+chats(alone):asks?"Ghost propone le risposte in "+chats(asks):"Ghost osserva e impara";
+  $("ghost-now").textContent=!state?"Un momento…":state.paused?"Ghost è in pausa":alone?"Ghost risponde da solo in "+chats(alone):asks?"Ghost propone le risposte in "+chats(asks):"Ghost osserva e impara";
   const week=(lessons?.weeks||[]).find(w=>w.weeks_ago===0&&w.sent>0);
   const stat=(value,name,go)=>{const b=action("",go);b.className="stat";b.append(node("strong",value),node("span",name));return b};
-  $("bea-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
+  $("ghost-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
   const line=(name,ok,text)=>{const el=node("p",null,ok===null?"":ok?"good":"warn");el.append(node("span",name),node("span",text));return el};
   const g=guardianView(today?.guardian),b=state?.backup,rows=[];
   if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
@@ -153,7 +153,7 @@ async function refreshToday(){
     fill("today-integrations",[row("Guardian",guardianView(d.guardian).title+(d.guardian?.runtime?.restarts?.length?" · ultimo riavvio automatico "+fmt(Math.max(...d.guardian.runtime.restarts)):"")),row("Uso dell’AI",meter?`${sum("requests")} richieste · ${sum("input_tokens")} token letti · ${meter.reduce((a,v)=>a+v.output_tokens+v.thinking_tokens,0).toLocaleString("it-IT")} scritti · non è una fattura`:"Dati non disponibili"),row("Decisioni, ultimi 30 giorni",d.decision_usage?`${d.decision_usage.requests} richieste · ${Number(d.decision_usage.estimated_usd||0).toFixed(3)} USD stimati`:"Dati non disponibili"),row("Valutazioni",adaptiveSummary(d.system1,d.adaptive_feedback))]);
   }finally{todayBusy=false}
 }
-// What Bea understood from the owner's corrections. An older server does not know the
+// What Ghost understood from the owner's corrections. The server calls its side `bea`. An older server does not know the
 // action, so without an answer the block stays hidden.
 let lessons=null,lessonsShown=3;
 function lessonsTrend(weeks){
@@ -184,7 +184,7 @@ async function loadLessons(){
   lessons=Array.isArray(d?.items)?d:null;renderLessons();
 }
 $("lessons-more").onclick=()=>{lessonsShown=Infinity;renderLessons()};
-// The feed: what Bea wrote, proposed or left unanswered. Two judgements each: was the choice
+// The feed: what Ghost wrote, proposed or left unanswered. Two judgements each: was the choice
 // right, and what would the owner have written. An older server knows only the first one.
 let feed=[],feedMore=false,feedFull=null,feedFilter="all",teaching=null,feedBusy=false;
 const FILTERS={all:"Tutto",wrote:"Ha scritto",silent:"Non ha scritto",taught:"Corretti da te"};
@@ -224,8 +224,8 @@ function feedRow(x){
   if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
   el.append(avatar(name),head,body);return el;
 }
-// The conversation around the decision: what came before, the message Bea decided on with
-// what she did, and how it went on. More of it is drawn in place, so nothing typed is lost.
+// The conversation around the decision: what came before, the message Ghost decided on with
+// what it did, and how it went on. More of it is drawn in place, so nothing typed is lost.
 const talks=new Map();
 function paintTalk(x,box){
   const c=talks.get(decisionKey(x))||x.context,spot=node("div",null,"spot"),rows=[];
@@ -238,7 +238,7 @@ function paintTalk(x,box){
   const target=[x.incoming||x.media?bubble(words({text:x.incoming,media:x.media}),"theirs"):node("p","Messaggio non disponibile","muted who")];
   const did=x.bea?[node("small",wrote(x)?"Ghost ha risposto":"Ghost proponeva","who"),bubble(x.bea,"mine")]:[node("p",[wrote(x)?"":"Ghost non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who")];
   if(c){
-    // Messages that arrived before Bea's answer stay in front of it.
+    // Messages that arrived before Ghost's answer stay in front of it.
     const first=c.after.findIndex(m=>m.answer),waited=first<0?[]:c.after.slice(0,first),then=c.after.slice(first<0?0:first).filter(m=>!m.answer);
     if(c.earlier)rows.push(more("Mostra messaggi precedenti","before"));
     rows.push(...c.before.map(line));spot.append(node("small","Ghost ha deciso qui"),...target,...waited.map(line),...did);rows.push(spot,...then.map(line));

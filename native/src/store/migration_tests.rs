@@ -2,7 +2,7 @@
 use super::*;
 #[test]
 fn legacy_schema_migration_preserves_policy_messages_and_no_retry(){
-    let root=std::env::temp_dir().join(format!("wacopilot-v14-migration-{}",format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+    let root=std::env::temp_dir().join(format!("ghostanswer-v14-migration-{}",format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
     std::fs::create_dir_all(&root).unwrap();
     let path=root.join("fixture.sqlite");
     {

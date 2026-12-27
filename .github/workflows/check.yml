@@ -12,7 +12,8 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  REGISTRY: ghcr.io/mn-company/whatsapp-copilot
+  # The second address is where existing installations look for updates.
+  REGISTRIES: ghcr.io/mn-company/ghostanswer ghcr.io/mn-company/whatsapp-copilot
 jobs:
   fast:
     runs-on: ubuntu-24.04
@@ -81,8 +82,9 @@ jobs:
       - name: Install GhostAnswer the way the guide says
         run: |
           set -o pipefail
-          ./bea install --domain localhost | tee "$RUNNER_TEMP/install.log"
-          ./bea status
+          ./ghostanswer install --domain localhost | tee "$RUNNER_TEMP/install.log"
+          ./ghostanswer status
+          ./bea status  # the earlier name of the command
       - name: First login, second device and password reset in a browser
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1.56.1
@@ -94,7 +96,7 @@ jobs:
         run: docker compose --env-file deploy/selfhost/.env -f deploy/selfhost/compose.yaml logs --tail 100
       - name: No fixable serious vulnerability in the image
         run: |
-          image="$(sed -n 's/^BEA_IMAGE=//p' deploy/selfhost/.env)"
+          image="$(sed -n 's/^GHOSTANSWER_IMAGE=//p' deploy/selfhost/.env)"
           docker save "$image" -o "$RUNNER_TEMP/image.tar"
           docker run --rm -v "$RUNNER_TEMP:/in:ro" aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
@@ -104,9 +106,12 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          tag="$REGISTRY:$(cat SOURCE-REVISION)-${{ matrix.arch }}"
-          docker tag "$(sed -n 's/^BEA_IMAGE=//p' deploy/selfhost/.env)" "$tag"
-          docker push "$tag"
+          image="$(sed -n 's/^GHOSTANSWER_IMAGE=//p' deploy/selfhost/.env)"
+          for registry in $REGISTRIES; do
+            tag="$registry:$(cat SOURCE-REVISION)-${{ matrix.arch }}"
+            docker tag "$image" "$tag"
+            docker push "$tag"
+          done
 
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -124,5 +129,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          tag="$REGISTRY:$(cat SOURCE-REVISION)"
-          docker buildx imagetools create -t "$tag" -t "$REGISTRY:latest" "$tag-amd64" "$tag-arm64"
+          for registry in $REGISTRIES; do
+            tag="$registry:$(cat SOURCE-REVISION)"
+            docker buildx imagetools create -t "$tag" -t "$registry:latest" "$tag-amd64" "$tag-arm64"
+          done

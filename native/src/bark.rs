@@ -10,7 +10,7 @@ use diesel::sql_types::{Text,BigInt};
 /// The owner's own dashboard: a notification must never open somebody else's.
 fn root()->String{std::env::var("DASHBOARD_ORIGIN").ok().and_then(|v|v.split(',').map(str::trim).find(|x|!x.is_empty()).map(|x|format!("{}/",x.trim_end_matches('/')))).unwrap_or_default()}
 const MEMORY_NOTICE_MS:i64=6*60*60_000;
-pub(crate) fn key()->Option<String>{crate::credentials::var("WACOPILOT_BARK_DEVICE_KEY").ok().filter(|k|valid_key(k))}
+pub(crate) fn key()->Option<String>{crate::credentials::var(crate::credentials::BARK).ok().filter(|k|valid_key(k))}
 fn valid_key(k:&str)->bool{(8..=256).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn clip(s:&str,n:usize)->String{
     let s=s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -22,7 +22,7 @@ impl Notice{
     fn payload(&self,key:&str)->Value{
         // Never put external/user-controlled content in title, group or URL.
         // Alarm Bridge matches its own ALARM_BRIDGE title, not this namespace.
-        json!({"device_key":key,"title":format!("WACOPILOT · {}",self.title),"subtitle":clip(&self.subtitle,80),"body":clip(&self.body,430),"group":format!("WaCopilot · {}",self.kind),"level":if self.urgent{"timeSensitive"}else{"active"},"sound":"minuet","url":format!("{}#{}",root(),self.route),"isArchive":0})
+        json!({"device_key":key,"title":format!("GhostAnswer · {}",self.title),"subtitle":clip(&self.subtitle,80),"body":clip(&self.body,430),"group":format!("GhostAnswer · {}",self.kind),"level":if self.urgent{"timeSensitive"}else{"active"},"sound":"minuet","url":format!("{}#{}",root(),self.route),"isArchive":0})
     }
 }
 fn reason_label(r:&str)->&'static str{match r{
@@ -80,12 +80,12 @@ pub(crate) fn init(c:&mut diesel::SqliteConnection)->Result<()>{
 }
 #[derive(QueryableByName)]struct Delivery{#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]next_ms:i64}
 #[derive(QueryableByName)]struct DeliveryCount{#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]n:i64}
-pub fn status(st:&Store)->Value{json!({"configured":key().is_some(),"enabled":enabled(st),"previews":previews(st),"namespace":"WACOPILOT","alarm_bridge_title":"ALARM_BRIDGE","last_result":st.dash_setting("bark_last_result").unwrap_or(Value::Null),"journal":st.bark_journal().unwrap_or(Value::Null),"device_delivery_verified":false})}
+pub fn status(st:&Store)->Value{json!({"configured":key().is_some(),"enabled":enabled(st),"previews":previews(st),"namespace":"GhostAnswer","alarm_bridge_title":"ALARM_BRIDGE","last_result":st.dash_setting("bark_last_result").unwrap_or(Value::Null),"journal":st.bark_journal().unwrap_or(Value::Null),"device_delivery_verified":false})}
 pub async fn invoke(s:&App,action:&str,a:&Value)->Result<Value>{
     match action{
         "bark_status"=>Ok(status(&s.store)),
         "bark_save"=>{let enabled=a["enabled"].as_bool().context("enabled required")?;ensure!(!enabled||key().is_some(),"Bark key missing in server configuration");if enabled&&!s.store.dash_setting("bark_enabled").is_ok_and(|v|v==true){s.store.bark_checkpoint(s.store.bark_cursor()?)?;}s.store.dash_save("bark_enabled",&json!(enabled))?;if let Some(p)=a["previews"].as_bool(){s.store.dash_save("bark_previews",&json!(p))?;}Ok(status(&s.store))}
-        "bark_test"=>{ensure!(key().is_some(),"Bark not configured");let n=Notice{kind:"Test",title:"Test notifiche",subtitle:"Canale WaCopilot".into(),body:"Notifica di prova. Nessun comando sveglia, nessun invio WhatsApp.".into(),route:"today",urgent:false};let r=deliver(&http()?,&n).await;let v=json!({"at":chrono::Utc::now().timestamp(),"kind":"test","provider_accepted":r.is_ok(),"device_delivery_verified":false});s.store.dash_save("bark_last_result",&v)?;Ok(v)}
+        "bark_test"=>{ensure!(key().is_some(),"Bark not configured");let n=Notice{kind:"Test",title:"Test notifiche",subtitle:"Canale GhostAnswer".into(),body:"Notifica di prova. Nessun comando sveglia, nessun invio WhatsApp.".into(),route:"today",urgent:false};let r=deliver(&http()?,&n).await;let v=json!({"at":chrono::Utc::now().timestamp(),"kind":"test","provider_accepted":r.is_ok(),"device_delivery_verified":false});s.store.dash_save("bark_last_result",&v)?;Ok(v)}
         _=>anyhow::bail!("unknown Bark operation")
     }
 }
@@ -251,7 +251,7 @@ pub async fn run(s:Arc<App>){
 #[cfg(test)]mod tests{use super::*;
  #[test]fn separated_namespace_and_preview_control(){
     let n=auto_notice("ALARM_BRIDGE","accepted","","image","private incoming","private reply",false);
-    let v=n.payload("fixture_key");assert_eq!(v["title"],"WACOPILOT · Risposta accettata");assert!(!v["title"].as_str().unwrap().contains("ALARM_BRIDGE"));assert!(!v["body"].as_str().unwrap().contains("private"));assert_eq!(v["url"],format!("{}#today",root()));assert_eq!(v["level"],"active");assert!(v.get("autoCopy").is_none());assert!(v.get("call").is_none());
+    let v=n.payload("fixture_key");assert_eq!(v["title"],"GhostAnswer · Risposta accettata");assert!(!v["title"].as_str().unwrap().contains("ALARM_BRIDGE"));assert!(!v["body"].as_str().unwrap().contains("private"));assert_eq!(v["url"],format!("{}#today",root()));assert_eq!(v["level"],"active");assert!(v.get("autoCopy").is_none());assert!(v.get("call").is_none());
     let p=auto_notice("Test","draft_ready","","audio","private incoming","private reply",true).payload("fixture_key");assert!(p["body"].as_str().unwrap().contains("private reply"));assert!(p["body"].as_str().unwrap().contains("non ancora inviata"));assert!(!accepted(200,&json!({"code":400})));assert!(accepted(200,&json!({"code":200})));
  }
  #[test]fn exact_source_event_does_not_mix_chats(){
@@ -285,7 +285,7 @@ pub async fn run(s:Arc<App>){
     let st=Store::open(std::path::Path::new(":memory:")).unwrap();
     let event=|key:&str|Event{seq:1,kind:"bark_guardian".into(),record_id:key.into(),state:"attention".into()};
     let p=st.bark_notice(&event("whatsapp_logged_out"),false).unwrap().unwrap().payload("fixture_key");
-    assert_eq!(p["title"],"WACOPILOT · WhatsApp ha scollegato Ghost");assert_eq!(p["level"],"timeSensitive");assert!(p["body"].as_str().unwrap().contains("QR"));
+    assert_eq!(p["title"],"GhostAnswer · WhatsApp ha scollegato Ghost");assert_eq!(p["level"],"timeSensitive");assert!(p["body"].as_str().unwrap().contains("QR"));
     assert!(st.bark_notice(&event("runtime"),false).unwrap().is_none());
  }
  #[test]fn technical_failure_never_claims_delivery(){

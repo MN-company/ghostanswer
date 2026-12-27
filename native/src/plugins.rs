@@ -1,4 +1,4 @@
-//! What Bea may use and where: one list of plugins, each with the permissions the
+//! What Ghost may use and where: one list of plugins, each with the permissions the
 //! owner set. Everyone who reads a plugin asks `level` first, right before
 //! reading; a saved value that makes no sense counts as a no.
 use crate::{App, store::Store};
@@ -10,7 +10,7 @@ const SETTING: &str = "plugins";
 const NONE: &str = "none";
 
 /// Where the answer goes. `Asked` and `CallOut` are the owner's own initiative:
-/// a message the owner asked Bea to write, a call the owner had her make.
+/// a message the owner asked Ghost to write, a call the owner had it make.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place { Owner, Chat, Asked, CallIn, CallOut }
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -107,7 +107,7 @@ pub async fn status(s: &App) -> Result<Value> {
             "gmail" => vec![account("google", "Google", "GOOGLE_OAUTH", google_state(&google["mail"], google["mail_failing"] == true))],
             "contacts" => vec![account("icloud", "iCloud", "ICLOUD_CONTACTS", state(contacts["configured"] == true, contacts["enabled"] == true && contacts["last_result"]["ok"] == false))],
             "api" => vec![],
-            "notifications" => vec![account("bark", "Bark", "WACOPILOT_BARK_DEVICE_KEY", state(bark["configured"] == true, false))],
+            "notifications" => vec![account("bark", "Bark", crate::credentials::BARK, state(bark["configured"] == true, false))],
             _ => vec![account("openrouter", "OpenRouter", "OPENROUTER_API_KEY", state(crate::config::ai(), false))],
         };
         let value = |x: &Permission| match (p.id, x.key) {

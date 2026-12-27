@@ -1,7 +1,7 @@
 //! The outside check runs on Vercel and must reach the owner's phone when this server
-//! cannot. It asks for the Bark key while Bea is well, with the identity token Vercel
+//! cannot. It asks for the Bark key while Ghost is well, with the identity token Vercel
 //! signs for each of its functions, so nobody has to copy the key into a second place.
-//! Off unless `BEA_OUTSIDE_PROJECT` and `BEA_OUTSIDE_ISSUER` name the owner's own project.
+//! Off unless `GHOSTANSWER_OUTSIDE_PROJECT` and `GHOSTANSWER_OUTSIDE_ISSUER` name the owner's own project.
 use anyhow::{Context, ensure};
 use axum::{http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response}};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -24,7 +24,7 @@ impl Caller {
         (!project.is_empty() && vercel).then(|| Self { project: project.into(), issuer: issuer.into() })
     }
     fn from_env() -> Option<Self> {
-        Self::new(&std::env::var("BEA_OUTSIDE_PROJECT").ok()?, &std::env::var("BEA_OUTSIDE_ISSUER").ok()?)
+        Self::new(&crate::config::renamed("GHOSTANSWER_OUTSIDE_PROJECT")?, &crate::config::renamed("GHOSTANSWER_OUTSIDE_ISSUER")?)
     }
 }
 struct Token<'a> { signed: &'a str, signature: Vec<u8>, kid: String, issuer: &'a str }

@@ -3,12 +3,10 @@
 Servono Docker con Compose v2, Python 3.10 o successivo, Git e le porte 80 e 443 libere. Funziona su Linux e macOS.
 
 ~~~sh
-git clone https://github.com/MN-company/whatsapp-copilot.git
-cd whatsapp-copilot
+git clone https://github.com/MN-company/ghostanswer.git
+cd ghostanswer
 ./ghostanswer install
 ~~~
-
-Anche `./bea` continua a funzionare ed esegue gli stessi comandi.
 
 ## 1. Scegli l'indirizzo
 

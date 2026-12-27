@@ -21,7 +21,7 @@ function contactButton(c) {
   b.append(avatar(name),info,node("span",ago(lastSeen(c)),"contact-time"+(trouble?" warn":"")));
   b.onclick=()=>manage(b,()=>choose(c));return b;
 }
-// The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
+// The list is grouped by how much Ghost may do, so the answer to "where does it write alone?" is the first thing on it.
 const lastSeen=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
 const GROUPS=[["risponde","Risponde da solo"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
 let showAllContacts=false;

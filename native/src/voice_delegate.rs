@@ -122,7 +122,7 @@ async fn mail(st: &Store, scope: &Scope, q: &str, until: Instant) -> Option<Valu
     let rows = tokio::time::timeout_at(until.min(Instant::now() + STEP), found).await.ok().flatten()?;
     Some(rows.iter().map(|m| json!({"from":m["from"],"at":m["at"],"subject":m["subject"],"text":m["text"].as_str().or(m["preview"].as_str()).unwrap_or("").chars().take(1500).collect::<String>()})).collect::<Vec<_>>().into())
 }
-/// What a memory lets Bea say to this person. A memory the owner approved for them is
+/// What a memory lets Ghost say to this person. A memory the owner approved for them is
 /// told as it is; of any other, only the lines exchanged in this very chat, which the
 /// person has already read. A conclusion the owner has not approved is never told.
 fn told(record: &Value, chats: &[String]) -> Vec<Value> {
@@ -185,13 +185,13 @@ pub(crate) fn conversation(st: &Store, call_id: &str, limit: usize) -> String {
     let t = st.transcript(call_id).unwrap_or_default();
     let mut turns: Vec<(bool, String)> = Vec::new();
     for s in t["segments"].as_array().into_iter().flatten() {
-        let (bea, text) = (s["speaker"] == "assistant", s["text"].as_str().unwrap_or(""));
+        let (ghost, text) = (s["speaker"] == "assistant", s["text"].as_str().unwrap_or(""));
         match turns.last_mut() {
-            Some((who, line)) if *who == bea => { line.push(' '); line.push_str(text) }
-            _ => turns.push((bea, text.to_owned())),
+            Some((who, line)) if *who == ghost => { line.push(' '); line.push_str(text) }
+            _ => turns.push((ghost, text.to_owned())),
         }
     }
-    let all = turns.iter().map(|(bea, t)| format!("{}: {t}", if *bea { "GHOST" } else { "CALLER" })).collect::<Vec<_>>().join("\n");
+    let all = turns.iter().map(|(ghost, t)| format!("{}: {t}", if *ghost { "GHOST" } else { "CALLER" })).collect::<Vec<_>>().join("\n");
     let skip = all.chars().count().saturating_sub(limit);
     all.chars().skip(skip).collect()
 }
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(told(&r, &chats)[0]["approved"], "Marta è permalosa");
     }
     #[tokio::test]
-    async fn what_bea_remembers_reaches_the_voice_and_the_text_model() {
+    async fn what_ghost_remembers_reaches_the_voice_and_the_text_model() {
         let st = store();
         st.new_call("c", "1@lid", "inbound", true).unwrap();
         let save = |text: &str, chat: &str, share: bool| st.save_record("memory", None, json!({"chat_jid":chat,"text":text,"confirmed_by_user":true,"shareable":share,"allowed_chat_jids":if share { json!([chat]) } else { json!([]) }})).unwrap();

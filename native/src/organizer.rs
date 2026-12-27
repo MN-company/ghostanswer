@@ -10,7 +10,7 @@ static RUNNING:AtomicBool=AtomicBool::new(false);
 struct Worker;impl Drop for Worker{fn drop(&mut self){RUNNING.store(false,Ordering::Release);}}
 fn now()->i64{chrono::Utc::now().timestamp_millis()}
 pub fn status(st:&Store)->Value{json!({"worker_running":RUNNING.load(Ordering::Acquire),"self_chat_enabled":true,"settings":settings(st),"third_party_sends":false})}
-/// Saved choices over the defaults: Bea speaks first, quiet at night, brief at eight.
+/// Saved choices over the defaults: Ghost speaks first, quiet at night, brief at eight.
 pub fn settings(st:&Store)->Value{
  let mut v=json!({"reminders_enabled":true,"proactive":true,"only_when_called":false,"digest_hour":8,"quiet_from":23,"quiet_to":7,"timezone":"Europe/Rome"});
  if let Some(o)=st.dash_setting("organizer_settings").unwrap_or(Value::Null).as_object(){for(k,x)in o{v[k.as_str()]=x.clone();}}v
@@ -68,7 +68,7 @@ impl Store{
       }Ok(emitted)
     })
  }
- /// Phone notification for a message Bea started: WhatsApp stays silent for messages to oneself.
+ /// Phone notification for a message Ghost started: WhatsApp stays silent for messages to oneself.
  pub(crate) fn companion_notice(&self,text:&str)->Result<()>{
    let id=crate::store::fingerprint("companion_notice",&json!({"at":now(),"text":text}));
    let mut c=self.0.lock()?;
@@ -152,7 +152,7 @@ async fn send_confirmed(s:&Arc<App>,id:&str,target:&str)->Result<String>{
  let result=crate::assistant::invoke(s.clone(),"send_draft",json!({"draft_id":id})).await?;
  Ok(match result["status"].as_str(){Some("accepted")=>{let _=crate::proactive::mark_useful(&s.store,target);format!("Inviato a {}.",s.store.memory_contact_name(target)?)},_=>"Non so se è partito, quindi non lo rimando: controlla la chat.".into()})
 }
-/// Write a draft in the owner's style and stage it. `lead` is what Bea says before it.
+/// Write a draft in the owner's style and stage it. `lead` is what Ghost says before it.
 pub(crate) async fn prepare_draft(s:&Arc<App>,self_chat:&str,target:&str,instruction:&str,lead:&str)->Result<String>{
  ensure!(!s.store.pause()?&&!instruction.trim().is_empty()&&instruction.len()<=2000&&!crate::memory_backfill::credential_hint(instruction),"self draft unavailable");
  ensure!(!owner_chat(&s.client,target),"self recipient blocked");
@@ -167,7 +167,7 @@ pub(crate) async fn prepare_draft(s:&Arc<App>,self_chat:&str,target:&str,instruc
  if !pending.is_empty(){let _=s.store.draft_status(&pending,true);}
  stage_draft(s,self_chat,target,text,fp,lead).map(|(preview,_)|preview)
 }
-/// Put a ready text in front of the owner. Returns what Bea says and the draft id.
+/// Put a ready text in front of the owner. Returns what Ghost says and the draft id.
 pub(crate) fn stage_draft(s:&Arc<App>,self_chat:&str,target:&str,text:&str,fp:&str,lead:&str)->Result<(String,String)>{
  ensure!(!owner_chat(&s.client,target),"self recipient blocked");
  let draft=s.store.prepare_for(target,"","",text,"",crate::self_context::DRAFT_TTL)?;
@@ -262,7 +262,7 @@ async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
   None=>return Ok(None)
  }))
 }
-/// None: the owner wants Bea only when called, and this message does not call her.
+/// None: the owner wants Ghost only when called, and this message does not call it.
 async fn respond(s:&Arc<App>,j:&SelfJob,only_when_called:bool)->Result<Option<String>>{
  use crate::command_engine::{called,only_called,plain};
  let mut attachment=None;let mut text=j.text.clone();
@@ -279,7 +279,7 @@ async fn respond(s:&Arc<App>,j:&SelfJob,only_when_called:bool)->Result<Option<St
  let ask=if only_called(&text)&&attachment.is_some(){"Guarda questo allegato: dimmi in breve cosa contiene e cosa mi conviene farne."}else if only_called(&text)&&j.quoted.is_some(){"Guarda il messaggio a cui sto rispondendo: dimmi in breve cosa contiene e cosa mi conviene farne."}else{plain(&text)};
  crate::companion::answer(s,j,ask,attachment.as_deref()).await.map(Some)
 }
-/// With "only when called" on, a written "invia" or "elimina" still answers what Bea has just shown.
+/// With "only when called" on, a written "invia" or "elimina" still answers what Ghost has just shown.
 fn addressed(st:&Store,j:&SelfJob)->Result<bool>{
  if crate::command_engine::called(&j.text)||j.media_kind=="audio"{return Ok(true)}
  if !j.media_kind.is_empty(){return Ok(false)}

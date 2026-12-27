@@ -9,4 +9,4 @@ mkdir -p /data/v12
 chown copilot:copilot /data/v12
 chmod 0700 /data/v12
 printf '%s\n' 'v13: volume permissions ready; starting binary'
-exec gosu copilot /usr/local/bin/wacopilot-native "$@"
+exec gosu copilot /usr/local/bin/ghostanswer-native "$@"

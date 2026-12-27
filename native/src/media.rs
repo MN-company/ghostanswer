@@ -116,6 +116,7 @@ pub async fn download(s:&App,a:&Value)->Result<Value>{
     ensure!(bytes.len()<=MAX,"media limit");
     let name=ctx["message"]["filename"].as_str().unwrap_or("");
     let (kind,_)=mime(name,&bytes);
+    // MCP clients may have kept these addresses.
     Ok(json!({"content":[{"type":"resource","resource":{"uri":format!("wacopilot://media/{}",id.replace(|c:char|!c.is_ascii_alphanumeric(),"_")),"mimeType":kind,"blob":STANDARD.encode(&bytes)}}],"isError":false}))
 }
 fn transcode(bytes:Vec<u8>)->Result<Vec<u8>>{transcode_inner(bytes,false)}

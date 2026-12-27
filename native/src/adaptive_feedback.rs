@@ -11,12 +11,12 @@ pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{
     sql_query("CREATE TRIGGER IF NOT EXISTS v17_feedback_source_delete AFTER DELETE ON messages BEGIN DELETE FROM decision_owner_feedback WHERE chat=OLD.chat AND mid=OLD.id; END").execute(c)?;
     Ok(())
 }
-/// The owner lets Bea learn from this chat right now.
+/// The owner lets Ghost learn from this chat right now.
 pub(crate) fn authorised(p:&Value)->bool{
     p["confirmed_by_user"]==true&&p["learn_persona"]==true&&p["paused"]==false&&p["legacy_review_required"]!=true
         &&(p["expires_at"].is_null()||p["expires_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|d|d.timestamp_millis()>chrono::Utc::now().timestamp_millis()))
 }
-/// What the owner is judging, unchanged since it was shown: (incoming, its time, what Bea wrote or proposed).
+/// What the owner is judging, unchanged since it was shown: (incoming, its time, what Ghost wrote or proposed).
 pub(crate) fn target(c:&mut diesel::SqliteConnection,chat:&str,mid:&str,revision:i64)->Result<(String,i64,String)>{
     let p=crate::assistant::policy(c,chat)?;
     ensure!(authorised(&p),"feedback learning not authorized");

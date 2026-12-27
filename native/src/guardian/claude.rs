@@ -1,5 +1,5 @@
-//! The last resort: when a fault outlasts Bea's own repairs, or she keeps restarting,
-//! she calls Claude once. The call opens a session that looks for the cause and proposes
+//! The last resort: when a fault outlasts Ghost's own repairs, or it keeps restarting,
+//! it calls Claude once. The call opens a session that looks for the cause and proposes
 //! a fix; it can publish nothing. No fault, no call, no cost.
 use super::problems::{Kind, lasted};
 use anyhow::{Context, ensure};
@@ -47,7 +47,7 @@ pub(crate) fn past(st: &crate::store::Store) -> anyhow::Result<Vec<Call>> {
         Call { reason: v["reason"].as_str().unwrap_or("").into(), at: r.at_ms / 1000, refused: v["state"] == "refused" }
     }).collect())
 }
-/// Written before the call: if Bea dies halfway she does not call twice.
+/// Written before the call: if Ghost dies halfway it does not call twice.
 pub(crate) fn record(st: &crate::store::Store, reason: &str, now: i64) -> anyhow::Result<()> {
     let mut c = st.0.lock().map_err(|_| anyhow::anyhow!("store unavailable"))?;
     super::record_repair(&mut c, "claude_call", 1, &json!({"reason":reason,"state":"sent"}), now * 1000)

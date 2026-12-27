@@ -6,6 +6,7 @@ use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
 use std::{path::{Path,PathBuf},fs::{self,OpenOptions},io::Write,os::unix::fs::{OpenOptionsExt,PermissionsExt},time::Duration};
 
+// Heads every backup already uploaded: never change it.
 const MAGIC:&[u8]=b"WACOPILOT-ENC1";
 const MAX:usize=128*1024*1024;
 const FILES:[&str;2]=["copilot-rust.db","whatsapp-rust.db"];

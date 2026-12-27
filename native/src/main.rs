@@ -642,7 +642,7 @@ async fn run_once()->Result<bool> {
     ops_log::emit("runtime","startup","starting",1,0);
     let token=std::env::var("V12_OPERATOR_TOKEN").context("V12_OPERATOR_TOKEN required")?;
     anyhow::ensure!(token.len()>=32,"operator token too short");
-    let mcp_token=std::env::var("COPILOT_MCP_TOKEN").context("MCP token required")?;
+    let mcp_token=config::renamed("GHOSTANSWER_MCP_TOKEN").context("MCP token required")?;
     anyhow::ensure!(mcp_token.len()>=32,"MCP token too short");
     println!("v13: credential configuration validated");
     // Railway's PORT is authoritative, with V12_PORT as local fallback.
@@ -665,7 +665,7 @@ async fn run_once()->Result<bool> {
     credentials::load(&store)?;
     let recounted=cost_ledger::recount(&mut *store.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?)?;
     if let Some((rows,before,after))=recounted{println!("v20_budget recounted={rows} before_micros={before} after_micros={after} spent={}",store.budget_spent()?);}
-    println!("v13: Copilot database opened");
+    println!("v13: archive opened");
     // Training is an explicit offline CLI, not a production startup task.
     let connected=Arc::new(AtomicBool::new(false));let qr:Qr=Arc::new(Mutex::new(None));let offers:Offers=Arc::new(Mutex::new(HashMap::new()));let ingest_errors=Arc::new(AtomicU64::new(0));
     let qr2=qr.clone();let st=store.clone();let errs=ingest_errors.clone();

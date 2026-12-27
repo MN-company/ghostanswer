@@ -119,7 +119,7 @@ summary:hover,details[open]>summary{color:var(--ink)}
 #results:not(:empty){border-bottom:1px solid var(--line);padding:8px 0}
 #open-memory{margin-top:12px;width:100%;text-align:left;padding-left:8px}
 
-/* Messages: theirs on the left, yours and Bea's on the right. */
+/* Messages: theirs on the left, yours and Ghost's on the right. */
 .bubble{width:fit-content;max-width:86%;padding:7px 11px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}
 .bubble.theirs{background:var(--theirs)}
 .bubble.mine{background:var(--mine);margin-left:auto}
@@ -146,7 +146,7 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .said-body .bubble{margin-top:0}
 .talk,.spot{display:grid;gap:6px}
 .talk>.quiet{justify-self:start;font-size:13px;padding:3px 8px;min-height:28px}
-/* The message Bea decided on, with what she did, stands out from the talk around it. */
+/* The message Ghost decided on, with what it did, stands out from the talk around it. */
 .spot{border-left:2px solid var(--accent);background:var(--side);border-radius:0 10px 10px 0;padding:10px 12px;margin:4px 0}
 .spot .bubble.theirs{background:var(--bg);box-shadow:inset 0 0 0 1px var(--line)}
 .said-body .who{margin:4px 0 -2px}
@@ -343,7 +343,7 @@ progress::-moz-progress-bar{background:var(--ink)}
 #voice-message{background:var(--side);border:1px solid var(--line);padding:10px 14px;border-radius:9px;margin:12px 0}
 .voice-empty{padding:28px 0;text-align:center}
 
-/* What Bea knows, and search */
+/* What Ghost knows, and search */
 #memory-coverage{margin:0 0 16px}
 #memory-page .add,#memory-page>.section-head{margin:12px 0}
 #memory-filter{max-width:720px}

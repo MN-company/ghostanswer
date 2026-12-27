@@ -3,7 +3,7 @@
 GhostAnswer is also an MCP server, with 95 tools to read, search and act on your WhatsApp.
 
 - **Address:** `https://YOUR-HOST/mcp`
-- **Authentication:** bearer token, the value of `COPILOT_MCP_TOKEN` in `deploy/selfhost/.env`
+- **Authentication:** bearer token, the value of `GHOSTANSWER_MCP_TOKEN` in `deploy/selfhost/.env` (`COPILOT_MCP_TOKEN` in older installations)
 
 The client must reach the address, so a cloud client needs an installation with a public hostname, not `localhost`. The token gives access to your messages: treat it like a password.
 

@@ -1,4 +1,4 @@
-//! Bea writing first to a contact. Only chats the owner put on "risponde", only
+//! Ghost writing first to a contact. Only chats the owner put on "risponde", only
 //! when the last exchange is over, and never twice without an answer. The model
 //! judges whether there is a reason; this file decides whether it may be sent.
 use crate::{App, rhythm::Row, store::Store};
@@ -29,7 +29,7 @@ pub(crate) fn grants_first_message(chat: &str, p: &Value) -> bool {
     crate::autopilot::private_chat(chat) && crate::contact_profile::level(p, false) == "risponde" && p["allow_freeform"] == true
         && p["scope"].as_str().is_some_and(|v| !v.trim().is_empty())
 }
-/// Chats where the owner already lets Bea answer alone.
+/// Chats where the owner already lets Ghost answer alone.
 pub fn authorised(st: &Store) -> Result<Vec<(String, Value)>> {
     Ok(policies(st)?.into_iter().filter(|(chat, p)| grants_first_message(chat, p)).collect())
 }
@@ -52,7 +52,7 @@ pub fn grants(st: &Store) -> Result<Value> {
 fn moment(rows: &[Row], now: chrono::DateTime<chrono_tz::Tz>) -> Option<String> {
     let last = rows.last()?;
     let silence = now.timestamp_millis() - last.ms;
-    // Bea spoke last: whoever got no answer does not insist.
+    // Ghost spoke last: whoever got no answer does not insist.
     if silence < OVER || last.own != 0 && last.auto != 0 { return None }
     let at = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&now.timezone()));
     let mine = rows.iter().filter(|r| r.own != 0 && r.auto == 0).filter_map(|r| at(r.ms)).collect::<Vec<_>>();
@@ -74,7 +74,7 @@ fn left_to_owner(st: &Store, chat: &str, ctx: &Value) -> Result<bool> {
     let mut c = st.read()?;
     Ok(sql_query("SELECT COUNT(*) AS n FROM auto_reply_events WHERE chat=? AND message_id=? AND state IN ('draft_ready','needs_owner')").bind::<Text, _>(chat).bind::<Text, _>(id).get_result::<Count>(&mut *c)?.n > 0)
 }
-/// Bea's opinion on one chat, with what is needed to act on it. Sends nothing.
+/// Ghost's opinion on one chat, with what is needed to act on it. Sends nothing.
 pub async fn consider(s: &App, chat: &str, p: &Value) -> Result<(Value, Value, Vec<Value>)> {
     let now = chrono::Utc::now().with_timezone(&crate::companion::zone(&s.store));
     let rows = { let mut c = s.store.read()?; crate::rhythm::recent(&mut c, chat, "")? };

@@ -35,7 +35,7 @@ function showPage(name,settingsArea=null,back=false){
   if(next!==view){trail=back?trail.slice(0,-1):TABS.includes(next)?[]:[...trail.filter(v=>v!==next),view];view=next;$("view").scrollTop=0}
   if(!["people","memory"].includes(next)&&selected)leavePerson();
   for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
-  // Bea's own page and the list of people open with their own heading.
+  // Ghost's own page and the list of people open with their own heading.
   $("page-head").hidden=next==="today"||next==="people";$("panel-title").textContent=PAGES[next];$("panel-close").hidden=TABS.includes(next);
   for(const n of TABS){const active=next===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
   showPerson();
@@ -237,7 +237,7 @@ function peopleNamed(text){
   const q=text.trim().toLocaleLowerCase("it");
   return q?(state?.contacts||[]).filter(c=>!c.jid.endsWith("@g.us")&&(c.name||"").toLocaleLowerCase("it").includes(q)).sort((a,b)=>lastSeen(b)-lastSeen(a)).slice(0,4):[];
 }
-// The people Bea already knows appear while typing; the rest of the address book after the press.
+// The people Ghost already knows appear while typing; the rest of the address book after the press.
 function suggestPeople(){
   voiceChosen=null;nameDial("");
   $("voice-candidates").replaceChildren(...peopleNamed($("voice-recipient").value).map(c=>{const b=action("",()=>{selectCandidate({chat_jid:c.jid,name:c.name});$("voice-objective").focus()});b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));

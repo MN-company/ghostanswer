@@ -184,15 +184,15 @@ pub fn forget_note(st: &Store, key: &str) -> Result<()> {
     sql_query("DELETE FROM open_loop_notes WHERE key=?").bind::<Text, _>(key).execute(&mut *c)?;
     Ok(())
 }
-/// Things that live outside the archive: here Bea only remembers what was decided.
+/// Things that live outside the archive: here Ghost only remembers what was decided.
 fn outside(key: &str) -> bool { ["mail:", "conflict:", "event:"].iter().find_map(|p| key.strip_prefix(p)).is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())) }
-/// The owner acted on something Bea had raised about this chat.
+/// The owner acted on something Ghost had raised about this chat.
 pub fn mark_useful(st: &Store, chat: &str) -> Result<()> {
     let mut c = st.0.lock()?;
     sql_query("UPDATE open_loop_notes SET state='useful' WHERE chat=? AND state='told' AND at_ms>CAST(unixepoch()*1000 AS INTEGER)-172800000").bind::<Text, _>(chat).execute(&mut *c)?;
     Ok(())
 }
-/// An emoji on one of Bea's messages is the simplest possible feedback.
+/// An emoji on one of Ghost's messages is the simplest possible feedback.
 pub fn react(st: &Store, message_id: &str, emoji: &str) -> Result<usize> {
     let state = match emoji.trim_end_matches(|c: char| ('\u{1F3FB}'..='\u{1F3FF}').contains(&c) || c == '\u{FE0F}') {
         "👎" | "❌" | "🙄" | "😡" | "🚫" => "dismissed",
@@ -225,7 +225,7 @@ pub fn dismiss(st: &Store, key: &str, now: i64) -> Result<Value> {
 }
 /// The owner says it is done: close the commitment, or the conversation.
 pub fn complete(st: &Store, key: &str, now: i64) -> Result<Value> {
-    // Bea reads mail and never changes it: a handled one is only remembered here.
+    // Ghost reads mail and never changes it: a handled one is only remembered here.
     if outside(key) { note(st, key, "", "useful", "", now, 0)?; return Ok(json!({"completed":true,"title":if key.starts_with("mail:") { "email" } else { "calendario" }})) }
     let v = open_loops(st, now)?.into_iter().find(|v| v["key"] == key).context("open loop already closed")?;
     let chat = v["chat_jid"].as_str().unwrap_or("");
@@ -360,11 +360,11 @@ mod tests {
     #[test]
     fn reactions_teach_what_is_useful() {
         let st = store(); let now = chrono::Utc::now().timestamp_millis();
-        note(&st, "silent:1@lid:a", "1@lid", "told", "bea-1", now, 0).unwrap();
-        assert_eq!(react(&st, "bea-1", "👎🏻").unwrap(), 1);
+        note(&st, "silent:1@lid:a", "1@lid", "told", "ghost-1", now, 0).unwrap();
+        assert_eq!(react(&st, "ghost-1", "👎🏻").unwrap(), 1);
         assert_eq!(feedback(&st, now).unwrap()["silent"]["dismissed"], 1);
-        assert_eq!(react(&st, "bea-1", "👍").unwrap(), 1);
+        assert_eq!(react(&st, "ghost-1", "👍").unwrap(), 1);
         assert_eq!(feedback(&st, now).unwrap()["silent"]["useful"], 1);
-        assert_eq!(react(&st, "bea-1", "🤔").unwrap(), 0);
+        assert_eq!(react(&st, "ghost-1", "🤔").unwrap(), 0);
     }
 }

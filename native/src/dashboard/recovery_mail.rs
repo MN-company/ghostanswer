@@ -44,7 +44,7 @@ fn message(to:&str,origin:&str,code:&str)->Value{
         "text":format!("Apri questo link e scegli la nuova password:\n\n{origin}/#reset={code}\n\nVale 20 minuti e una sola volta. Se non l'hai chiesto tu, ignora questa email: la password non cambia.")})
 }
 async fn send(api:&str,key:&str,body:&Value)->Result<()>{
-    let http=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent("bea").timeout(Duration::from_secs(15)).build()?;
+    let http=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent("ghostanswer").timeout(Duration::from_secs(15)).build()?;
     let r=http.post(api).bearer_auth(key).json(body).send().await.map_err(|_|anyhow::anyhow!("mail_unreachable"))?;
     let status=r.status();if status.is_success(){return Ok(())}
     // Resend uses 403 both for a wrong key and for an address it will not write to.
@@ -117,12 +117,12 @@ mod tests{
         use axum::{Router,routing::post,Json};
         let app=Router::new().route("/ok",post(|h:HeaderMap,Json(v):Json<Value>|async move{
             assert_eq!(h["authorization"],"Bearer fixture");assert_eq!(v["to"][0],"owner@example.test");assert!(v.get("html").is_none());
-            assert!(v["text"].as_str().unwrap().contains("https://bea.example.test/#reset=CODE\n"));Json(json!({"id":"x"}))
+            assert!(v["text"].as_str().unwrap().contains("https://ghost.example.test/#reset=CODE\n"));Json(json!({"id":"x"}))
         })).route("/no",post(||async{StatusCode::FORBIDDEN}))
             .route("/address",post(||async{(StatusCode::FORBIDDEN,Json(json!({"name":"validation_error"})))})).route("/test",post(||async{Json(json!({"id":"x"}))}));
         let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",l.local_addr().unwrap());
         tokio::spawn(async move{axum::serve(l,app).await.unwrap()});
-        let m=message("owner@example.test","https://bea.example.test","CODE");
+        let m=message("owner@example.test","https://ghost.example.test","CODE");
         send(&format!("{base}/ok"),"fixture",&m).await.unwrap();
         assert_eq!(send(&format!("{base}/no"),"fixture",&m).await.unwrap_err().to_string(),"mail_http_403");
         assert_eq!(verify_at(&format!("{base}/test"),"owner@example.test","re_fixture").await.unwrap()["verified"],true);

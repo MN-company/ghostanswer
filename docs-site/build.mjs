@@ -6,7 +6,7 @@ import {sourceCatalog} from './source-catalog.mjs';
 import {landing} from './landing.mjs';
 import {ghost,mark} from './ghost.mjs';
 const catalog=sourceCatalog();
-const version=catalog.version,base='https://ghostanswer.vercel.app',repo='https://github.com/MN-company/whatsapp-copilot';
+const version=catalog.version,base='https://ghostanswer.vercel.app',repo='https://github.com/MN-company/ghostanswer';
 const nav=[['quickstart','Install','Start here'],['quickstart-it','Installare (italiano)','Start here'],['how-it-works','How it works','Start here'],['connections','Connections','Use it'],['mcp','ChatGPT, Claude and MCP','Use it'],['tools','Tool explorer','Use it'],['operations','Keep it running','Look after it'],['security','Security and limits','Look after it']];
 const groups=['Start here','Use it','Look after it'];
 const docs=Object.fromEntries(nav.filter(([s])=>s!=='tools').map(([s])=>[s,fs.readFileSync(path.join(root,'content',s+'.md'),'utf8')]));
