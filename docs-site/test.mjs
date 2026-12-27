@@ -22,10 +22,10 @@ for (const file of walk(dist).filter(f => f.endsWith('.html'))) {
   }
 }
 
-// Every command in the guide and on the public page exists, with the new name and with the earlier one.
+// Every command in the guide and on the public page exists, and the earlier name of the command still runs them.
 const landings = ['index.html', 'en/index.html'].map(read);
-const help = execFileSync('python3', [path.join(root, '../bea'), '--help'], {encoding: 'utf8'});
-assert.equal(execFileSync(path.join(root, '../ghostanswer'), ['--help'], {encoding: 'utf8'}), help, './ghostanswer runs ./bea');
+const help = execFileSync('python3', [path.join(root, '../ghostanswer'), '--help'], {encoding: 'utf8'});
+assert.equal(execFileSync(path.join(root, '../bea'), ['--help'], {encoding: 'utf8'}), help, './bea runs ./ghostanswer');
 const text = ['../README.md', ...fs.readdirSync(path.join(root, 'content')).map(f => 'content/' + f)].map(f => fs.readFileSync(path.join(root, f), 'utf8')).concat(landings).join('\n');
 const commands = [...text.matchAll(/\.\/(?:bea|ghostanswer) ([a-z-]+)/g)].filter(([, command]) => command);
 assert.ok(commands.some(([full]) => full === './ghostanswer install'));

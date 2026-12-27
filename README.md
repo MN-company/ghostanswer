@@ -9,8 +9,8 @@
 You need [Docker](https://docs.docker.com/get-docker/) and Python 3.10 or later, on Linux or macOS.
 
 ```sh
-git clone https://github.com/MN-company/whatsapp-copilot.git
-cd whatsapp-copilot
+git clone https://github.com/MN-company/ghostanswer.git
+cd ghostanswer
 ./ghostanswer install
 ```
 

@@ -212,7 +212,7 @@ const control = ({control5: t}) => `
 </section>`;
 
 const setup = (t, {repo, base}) => {
-  const s = t.setup, commands = `git clone ${repo}.git\ncd whatsapp-copilot\n./ghostanswer install`;
+  const s = t.setup, commands = `git clone ${repo}.git\ncd ghostanswer\n./ghostanswer install`;
   const block = (id, text, label) => `<div class="code"><pre id="${id}" tabindex="0"><code>${text}</code></pre><button type="button" class="button" data-copy="${id}">${label}</button><span class="copy-status" role="status"></span></div>`;
   return `
 <section class="setup" id="install"><div class="shell">

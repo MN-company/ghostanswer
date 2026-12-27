@@ -17,4 +17,4 @@ GhostAnswer connects as a linked device through an unofficial implementation. It
 
 Tests, a real installation, and searches for secrets and known vulnerabilities run on every change. They do not make the software free of defects.
 
-To report a problem, see the [security policy](https://github.com/MN-company/whatsapp-copilot/blob/main/SECURITY.md).
+To report a problem, see the [security policy](https://github.com/MN-company/ghostanswer/blob/main/SECURITY.md).
