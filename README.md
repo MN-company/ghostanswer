@@ -2,7 +2,7 @@
 
 **A personal assistant that lives in your WhatsApp.** GhostAnswer (Ghost for short) reads the chats you choose, learns how you write, prepares or sends replies in your style, reminds you what you left open, and answers calls. It runs on your own machine, for one person.
 
-[Website and guide](https://whatsapp-copilot-docs.vercel.app/) · [Guida in italiano](https://whatsapp-copilot-docs.vercel.app/docs/quickstart-it/)
+[Website and guide](https://ghostanswer.vercel.app/) · [Guida in italiano](https://ghostanswer.vercel.app/docs/quickstart-it/)
 
 ## Install
 
