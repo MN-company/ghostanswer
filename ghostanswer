@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""GhostAnswer's command: runs the adjacent `bea` with the same arguments and exit code."""
+import os
+from pathlib import Path
+import sys
+
+if __name__ == "__main__":
+    command = str(Path(__file__).resolve().parent / "bea")
+    os.execv(sys.executable, [sys.executable, command, *sys.argv[1:]])

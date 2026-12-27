@@ -1,14 +1,14 @@
 const LEVELS={
   osserva:["Osserva","Legge e impara. Rispondi tu."],
   propone:["Propone","Prepara la risposta. Parte solo se dici di sì."],
-  risponde:["Risponde","Scrive come te. Se non è sicura chiede a te."]
+  risponde:["Risponde","Scrive come te. Se non è sicuro chiede a te."]
 };
 const TROUBLE=["unknown_no_retry","exception","blocked","blocked_before_dispatch","failed","failed_no_retry","media_failed","expired","needs_owner"];
 const isFavorite=jid=>favorites.some(f=>f.jid===jid);
 function ownerIsWriting(c){return c.level==="risponde"&&Number(c.owner_active_until||0)>Date.now()/1000}
 function chatStatus(c){
-  if(state?.paused&&c.level!=="osserva")return "Bea è in pausa ovunque";
-  if(ownerIsWriting(c))return "Stai rispondendo tu, Bea aspetta";
+  if(state?.paused&&c.level!=="osserva")return "Ghost è in pausa ovunque";
+  if(ownerIsWriting(c))return "Stai rispondendo tu, Ghost aspetta";
   return (LEVELS[c.level]||LEVELS.osserva)[0];
 }
 function contactButton(c) {
@@ -23,7 +23,7 @@ function contactButton(c) {
 }
 // The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
 const lastSeen=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
-const GROUPS=[["risponde","Risponde da sola"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
+const GROUPS=[["risponde","Risponde da solo"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
 let showAllContacts=false;
 function renderContacts(){
   const query=$("name").value.trim().toLocaleLowerCase("it"),parts=[];
@@ -40,7 +40,7 @@ function renderContacts(){
 function showStatus(d) {
   state=d;
   if(selected){const latest=(d.contacts||[]).find(c=>c.jid===selected.jid);if(latest){selected.latest=latest.latest;selected.owner_active_until=latest.owner_active_until;if(!person)selected.level=latest.level;showChatState();}}
-  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Bea":"Metti Bea in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attiva";
+  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Ghost":"Metti Ghost in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attivo";
   renderHealth();
   renderNativeNotices(d.notifications||[]);renderIssues(d.issues||[]);
   const gemini=d.gemini,backup=d.backup;
@@ -165,10 +165,10 @@ function renderPerson(v,fill){
     b.onclick=()=>{
       if(key===v.level&&!v.fixed_replies)return;
       if(key!=="risponde")return manage(b,()=>saveLevel(key));
-      $("level-question").textContent="Bea scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
+      $("level-question").textContent="Ghost scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
     };return b;
   }));
-  $("level-note").textContent=v.group?"Nei gruppi Bea non scrive mai da sola: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarla scrivere liberamente.":"";
+  $("level-note").textContent=v.group?"Nei gruppi Ghost non scrive mai da solo: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarlo scrivere liberamente.":"";
   if(fill)$("scope").value=v.instructions;$("person-save").disabled=false;
   $("person-facts").replaceChildren(...v.memories.slice(0,6).map(m=>node("p",m.text+(m.confirmed?"":" (da confermare)"))));
   if(!v.memories.length)$("person-facts").append(node("p","Ancora niente. Impara leggendo la chat.","muted"));
@@ -178,7 +178,7 @@ function renderPerson(v,fill){
 async function saveLevel(level){
   const mine=selected,v=await call("person_level",{jid:mine.jid,level,expected_revision:person.revision,confirmed:true});
   if(selected!==mine)return;renderPerson(v,false);if(policySnapshot)await loadPolicy(mine);
-  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Bea risponde qui come te."}[level]);
+  notice({osserva:"Ghost osserva e basta in questa chat.",propone:"Ghost ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Ghost risponde qui come te."}[level]);
 }
 $("level-yes").onclick=()=>manage($("level-yes"),()=>saveLevel("risponde"));
 $("level-no").onclick=()=>{$("level-confirm").hidden=true};
@@ -197,7 +197,7 @@ async function events() {
   const list=await call("reply_feed",{jid:c.jid}),container=$("events");
   if(selected!==c||container.querySelector("details[open]"))return;
   container.replaceChildren(...list.map(item=>replyRow(item)));
-  if(!list.length)container.append(node("p","Bea non ha ancora gestito messaggi qui.","muted"));
+  if(!list.length)container.append(node("p","Ghost non ha ancora gestito messaggi qui.","muted"));
 }
 $("activity-view").addEventListener("toggle",()=>{if($("activity-view").open&&selected)manage(null,events)});
 $("person-advanced").addEventListener("toggle",()=>{const c=selected;if(!$("person-advanced").open||!c)return;

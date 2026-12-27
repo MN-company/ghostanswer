@@ -75,7 +75,8 @@ pub(crate) fn owner_global_eligible(d:&Value)->bool{
       &&!matches!(d["category"].as_str(),Some("shared_language"|"communication_pattern"))
 }
 pub(crate) fn memory_mentions_agent(text:&str)->bool{
-    text.split(|c:char|!c.is_alphanumeric()).any(|w|w.eq_ignore_ascii_case("bea"))
+    // "ghost" in lower case is an ordinary word, not the assistant.
+    text.split(|c:char|!c.is_alphanumeric()).any(|w|w=="Ghost"||w.eq_ignore_ascii_case("ghostanswer")||w.eq_ignore_ascii_case("bea"))
 }
 pub(crate) fn memory_label_text(text:&str,label:&str)->String{
     format!("{} — {}",label,text.trim())
@@ -364,7 +365,7 @@ fn fold(line:&str)->String{let mut out=String::new();let mut size=0;for ch in li
 pub(crate) fn meeting(v:&Value)->Result<Value>{
     let d=&v["data"];ensure!(d["state"]=="confirmed","meeting not confirmed");
     let id=strarg(v,"record_id",128)?;ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid id");
-    let lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//WhatsApp Copilot//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),"END:VEVENT".into(),"END:VCALENDAR".into()];
+    let mut lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//WhatsApp Copilot//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),format!("LOCATION:{}",ics_text(d["place"].as_str().unwrap_or(""))),"END:VEVENT".into(),"END:VCALENDAR".into()];lines.retain(|l:&String|l!="LOCATION:");
     Ok(json!({"ics":lines.iter().map(|s|fold(s)).collect::<Vec<_>>().join("\r\n")+"\r\n","external_event_created":false}))
 }
 pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
@@ -481,7 +482,7 @@ pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
  {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO saved_contacts(jid,name) VALUES('123@lid','Fixture Alice'),('456@lid','Fixture Alice')").execute(&mut *c).unwrap();}
  assert_eq!(st.memory_contact_name("123@lid").unwrap(),"Fixture Alice");
  assert_eq!(st.memory_contact_name("").unwrap(),"Owner");
- assert!(memory_mentions_agent("Bea preferisce il jazz"));assert!(!memory_mentions_agent("beat musicale"));
+ assert!(memory_mentions_agent("Bea preferisce il jazz"));assert!(!memory_mentions_agent("beat musicale"));assert!(memory_mentions_agent("Ghost preferisce il jazz")&&memory_mentions_agent("scrive a GhostAnswer"));assert!(!memory_mentions_agent("odia il ghosting")&&!memory_mentions_agent("dice di essere un ghost writer"));
  assert_eq!(memory_label_text("Suona il piano","Owner"),"Owner — Suona il piano");
  for (chat,subject) in [("123@lid","owner"),("123@lid","contact"),("456@lid","contact")]{st.save_record("memory",None,json!({"chat_jid":chat,"subject":subject,"text":"fixture fact","confirmed_by_user":false})).unwrap();}
  let groups=st.memory_review_groups(None,"all",0).unwrap();

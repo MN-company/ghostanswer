@@ -1,5 +1,6 @@
 //! Durable live-input queue. Only the authenticated live observer enqueues.
-/// Pending input can resume within the freshness window. Claimed work is never replayed.
+/// Pending input can resume within the freshness window. Claimed work goes back to
+/// the queue only while nothing has been dispatched for it.
 use crate::{store::Store,autopilot::Job};
 use anyhow::{Result,ensure};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection,SqliteConnection};
@@ -45,9 +46,24 @@ pub fn init(c:&mut SqliteConnection)->Result<()>{
     sql_query("CREATE INDEX IF NOT EXISTS v20_live_jobs_expiry ON live_jobs(timestamp_ms) WHERE state='queued'").execute(c)?;
     sql_query("CREATE TABLE IF NOT EXISTS live_group_targets(chat TEXT NOT NULL,id TEXT NOT NULL,timestamp_ms INTEGER NOT NULL,PRIMARY KEY(chat,id))").execute(c)?;
     c.transaction::<(),anyhow::Error,_>(|c|{
+        let t=now();
+        for e in sql_query("SELECT chat,id,timestamp_ms,queued_ms FROM live_jobs WHERE state='claimed'").load::<Entry>(c)?{
+            back_to_queue(c,&Job{chat:e.chat,id:e.id,timestamp_ms:e.timestamp_ms},0,t)?;
+        }
         sql_query("INSERT OR IGNORE INTO auto_reply_events(chat,message_id,state,reply,remote,reason,created_ms,updated_ms) SELECT chat,id,'unknown_no_retry','','','restart_after_claim',queued_ms,? FROM live_jobs WHERE state='claimed'").bind::<BigInt,_>(now()).execute(c)?;
         sql_query("DELETE FROM live_jobs WHERE state='claimed'").execute(c)?;Ok(())
     })
+}
+/// The request id under which the reply to this message is dispatched.
+pub(crate) fn dispatch_id(chat:&str,id:&str)->String{use sha2::Digest;format!("auto-{:x}",sha2::Sha256::digest(format!("{chat}\0{id}").as_bytes()))}
+/// Safe only before any dispatch: the journal is written before each send, so a
+/// message without a journal entry has certainly not been answered.
+fn back_to_queue(c:&mut SqliteConnection,j:&Job,wait:i64,t:i64)->Result<bool>{
+    if j.timestamp_ms<=t+wait-FRESH_MS||sql_query("SELECT COUNT(*) AS n FROM dispatch WHERE substr(request_id,1,69)=?").bind::<Text,_>(dispatch_id(&j.chat,&j.id)).get_result::<Count>(c)?.n>0{return Ok(false)}
+    if sql_query("SELECT COUNT(*) AS n FROM auto_reply_events WHERE chat=? AND message_id=? AND state<>'processing'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).get_result::<Count>(c)?.n>0{return Ok(false)}
+    if sql_query("UPDATE live_jobs SET state='queued',queued_ms=?,delay_ms=? WHERE chat=? AND id=? AND state='claimed'").bind::<BigInt,_>(t).bind::<BigInt,_>(wait).bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?!=1{return Ok(false)}
+    sql_query("DELETE FROM auto_reply_events WHERE chat=? AND message_id=? AND state='processing'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?;
+    Ok(true)
 }
 fn cleanup_queued(c:&mut SqliteConnection,t:i64)->Result<(usize,usize,usize)>{
             // Coalesce only provably older expired inputs, retaining the newest
@@ -176,9 +192,18 @@ impl Store{
         if changed{crate::events::publish("decisions");}
         Ok(rows)
     }
+    /// Try this message again after `wait`. False when it is too late or something may have left.
+    pub(crate) fn queue_release(&self,j:&Job,wait:i64)->Result<bool>{
+        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let back=c.transaction::<bool,anyhow::Error,_>(|c|back_to_queue(c,j,wait,now()))?;
+        drop(c);
+        if back{crate::ops_log::emit("autopilot","decision","queued_again",1,wait.max(0) as u64);crate::events::publish("decisions");}
+        Ok(back)
+    }
     pub fn queue_finish(&self,j:&Job)->Result<()>{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         let changed=c.transaction::<bool,anyhow::Error,_>(|c|{
+            if sql_query("SELECT COUNT(*) AS n FROM live_jobs WHERE chat=? AND id=? AND state='queued'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).get_result::<Count>(c)?.n>0{return Ok(false)}
             let inserted=decision(c,&j.chat,&j.id,"failed_no_retry","missing_terminal_decision",now())?;
             let updated=sql_query("UPDATE auto_reply_events SET state='unknown_no_retry',reason='interrupted_processing',updated_ms=? WHERE chat=? AND message_id=? AND state='processing'").bind::<BigInt,_>(now()).bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?;
             sql_query("DELETE FROM live_jobs WHERE chat=? AND id=?").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?;
@@ -283,7 +308,28 @@ mod resilience_tests {
         assert!(!st.enqueue_live(&a).unwrap());
     }
     #[test]
-    fn restart_preserves_pending_but_never_replays_claimed() {
+    fn work_goes_back_to_the_queue_only_before_a_dispatch() {
+        let st=Store::open(std::path::Path::new(":memory:")).unwrap();
+        let a=job("111@lid","a",now()-1000);
+        let claim=||{quiet(&st);st.queue_claim(&HashSet::new(),1,true).unwrap().len()};
+        assert!(st.enqueue_live(&a).unwrap());
+        assert!(!st.queue_release(&a,0).unwrap(),"only claimed work");
+        assert_eq!(claim(),1);
+        assert!(st.queue_release(&a,60_000).unwrap());
+        // The worker always closes its claim: a message that waits again stays.
+        st.queue_finish(&a).unwrap();
+        assert_eq!(st.queue_status().unwrap()["pending"],1);
+        assert_eq!(claim(),0,"the wait is respected");
+        {let mut c=st.0.lock().unwrap();sql_query("UPDATE live_jobs SET queued_ms=queued_ms-60000").execute(&mut *c).unwrap();}
+        assert_eq!(claim(),1);
+        assert!(!st.queue_release(&a,FRESH_MS).unwrap(),"never past the freshness window");
+        st.claim(&format!("{}-2",dispatch_id(&a.chat,&a.id))).unwrap();
+        assert!(!st.queue_release(&a,0).unwrap(),"something may have left");
+        st.queue_finish(&a).unwrap();
+        assert_eq!(st.queue_status().unwrap()["pending"],0);
+    }
+    #[test]
+    fn restart_resumes_what_was_not_dispatched_and_never_the_rest() {
         let root=std::env::temp_dir().join(format!("v14-live-queue-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&root).unwrap();
         let path=root.join("fixture.sqlite");
@@ -297,6 +343,12 @@ mod resilience_tests {
             quiet(&st);
             let mut blocked=HashSet::new();blocked.insert(b.chat.clone());
             assert_eq!(st.queue_claim(&blocked,1,true).unwrap()[0].id,a.id);
+            let c=job("333@lid","interrupted",t);
+            assert!(st.enqueue_live(&c).unwrap());quiet(&st);
+            assert_eq!(st.queue_claim(&blocked,1,true).unwrap()[0].id,c.id);
+            // Killed while the model was writing, not only before.
+            sql_query("INSERT INTO auto_reply_events(chat,message_id,state,reply,remote,reason,created_ms,updated_ms) VALUES('333@lid','interrupted','processing','','','',?,?)").bind::<BigInt,_>(t).bind::<BigInt,_>(t).execute(&mut *st.0.lock().unwrap()).unwrap();
+            st.claim(&dispatch_id(&a.chat,&a.id)).unwrap();
         }
         {
             let st=Store::open(&path).unwrap();
@@ -305,6 +357,10 @@ mod resilience_tests {
             let rows=st.queue_claim(&HashSet::new(),2,true).unwrap();
             assert_eq!(rows.len(),1);assert_eq!(rows[0].id,b.id);
             st.queue_finish(&b).unwrap();
+            quiet(&st);
+            let rows=st.queue_claim(&HashSet::new(),2,true).unwrap();
+            assert_eq!(rows.len(),1);assert_eq!(rows[0].id,"interrupted");
+            st.queue_finish(&rows[0]).unwrap();
             assert_eq!(st.queue_status().unwrap()["claimed"],0);
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -487,12 +543,13 @@ mod guardian_finalization_tests {
    assert!(st.queue_claim(&HashSet::new(),100,true).unwrap().is_empty());
    for i in 0..100{
     let chat=format!("{}@lid",10000+i);let v=st.reply_events(&chat,10).unwrap();
-    if i%4==3{assert!(v["events"].as_array().unwrap().iter().any(|e|e["state"]=="unknown_no_retry"));}
+    // Claimed but never dispatched: the restart takes it up again.
+    if i%4==3{assert!(v["events"].as_array().unwrap().iter().all(|e|e["state"]!="unknown_no_retry"&&e["message_id"]!="m1"));}
     if i%4==2{assert!(v["events"].as_array().unwrap().iter().any(|e|e["state"]=="expired"));}
     if i%4!=1{assert!(!st.enqueue_live(&Job{chat,id:"m1".into(),timestamp_ms:t-999}).unwrap());}
    }
-   {let mut c=st.0.lock().unwrap();sql_query("UPDATE live_owner_activity SET observed_ms=observed_ms-?").bind::<BigInt,_>(OWNER_QUIET_MS+1000).execute(&mut *c).unwrap();}
-   let rows=st.queue_claim(&HashSet::new(),100,true).unwrap();assert_eq!(rows.len(),25);assert!(rows.iter().all(|j|j.id=="m1"));
+   {let mut c=st.0.lock().unwrap();sql_query("UPDATE live_owner_activity SET observed_ms=observed_ms-?").bind::<BigInt,_>(OWNER_QUIET_MS+1000).execute(&mut *c).unwrap();sql_query("UPDATE live_jobs SET queued_ms=queued_ms-16000").execute(&mut *c).unwrap();}
+   let rows=st.queue_claim(&HashSet::new(),100,true).unwrap();assert_eq!(rows.len(),50);assert!(rows.iter().all(|j|j.id=="m1"));
    for j in rows{st.queue_finish(&j).unwrap();}
    assert_eq!(st.queue_status().unwrap()["pending"],0);assert_eq!(st.queue_status().unwrap()["claimed"],0);
    let mut c=st.read().unwrap();assert_eq!(sql_query("SELECT COUNT(*) AS n FROM auto_reply_events").get_result::<Count>(&mut *c).unwrap().n,200);

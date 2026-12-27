@@ -5,7 +5,6 @@ use serde_json::{Value,json};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
 use diesel::sql_types::{Text,Integer,BigInt};
 use std::{sync::{Arc,atomic::{Ordering,AtomicBool,AtomicU64}},time::Duration};
-use sha2::{Sha256,Digest};
 #[derive(Clone,Debug)]pub struct Job{pub chat:String,pub id:String,pub timestamp_ms:i64}
 pub fn enabled()->bool{crate::config::allowed("V12_ENABLE_AUTOPILOT")&&crate::config::ai()}
 fn now()->i64{chrono::Utc::now().timestamp_millis()}
@@ -15,8 +14,8 @@ static COMPLETED:AtomicU64=AtomicU64::new(0);
 static DROPPED:AtomicU64=AtomicU64::new(0);
 static LIVE_READY:AtomicBool=AtomicBool::new(false);
 static LIVE_SEEN:AtomicU64=AtomicU64::new(0);
-static OFFLINE_SKIPPED:AtomicU64=AtomicU64::new(0);
-static GATE_SKIPPED:AtomicU64=AtomicU64::new(0);
+static OFFLINE_SEEN:AtomicU64=AtomicU64::new(0);
+static STALE_SKIPPED:AtomicU64=AtomicU64::new(0);
 static JOB_ERRORS:AtomicU64=AtomicU64::new(0);
 static TASK_RECOVERIES:AtomicU64=AtomicU64::new(0);
 static FINALIZATION_PENDING:AtomicU64=AtomicU64::new(0);
@@ -26,22 +25,25 @@ pub(crate) fn transition_ready(ready:&AtomicBool,event:ReadinessEvent){
  match event{ReadinessEvent::Connected=>{},ReadinessEvent::OfflineComplete=>{ready.store(true,Ordering::Release);note_ready(true);},ReadinessEvent::Interrupted=>{ready.store(false,Ordering::Release);note_ready(false);}}
 }
 
-fn live_provenance(ready:bool,live_batch:bool,offline:bool)->bool{ready&&live_batch&&!offline}
-pub fn allow_live_event(ready:bool,live_batch:bool,offline:bool)->bool{
- if offline||!live_batch{OFFLINE_SKIPPED.fetch_add(1,Ordering::Relaxed);}
- else if !ready{GATE_SKIPPED.fetch_add(1,Ordering::Relaxed);}
- else{LIVE_SEEN.fetch_add(1,Ordering::Relaxed);}
- live_provenance(ready,live_batch,offline)
+/// Messages that arrived during a restart or a lost connection count too, while they
+/// are fresh: the queue waits for the end of the sync before touching any of them,
+/// and by then an answer the owner gave meanwhile is known.
+pub fn admit(offline:bool,sent_ms:i64,t:i64)->bool{
+ if sent_ms<=t-super::live_queue::FRESH_MS{STALE_SKIPPED.fetch_add(1,Ordering::Relaxed);return false}
+ if offline{OFFLINE_SEEN.fetch_add(1,Ordering::Relaxed);}else{LIVE_SEEN.fetch_add(1,Ordering::Relaxed);}
+ true
 }
 struct Running;
 impl Drop for Running{fn drop(&mut self){RUNNING.store(false,Ordering::Release);note_ready(false);}}
 pub fn note_drop(){DROPPED.fetch_add(1,Ordering::Relaxed);}
-pub fn status()->Value{json!({"configured":enabled(),"worker_running":RUNNING.load(Ordering::Acquire),"jobs_received":RECEIVED.load(Ordering::Relaxed),"jobs_completed":COMPLETED.load(Ordering::Relaxed),"jobs_dropped":DROPPED.load(Ordering::Relaxed),"job_errors":JOB_ERRORS.load(Ordering::Relaxed),"terminated_tasks_recovered":TASK_RECOVERIES.load(Ordering::Relaxed),"local_finalization_pending":FINALIZATION_PENDING.load(Ordering::Relaxed),"live_event_gate_ready":LIVE_READY.load(Ordering::Acquire),"live_events_seen":LIVE_SEEN.load(Ordering::Relaxed),"offline_events_skipped":OFFLINE_SKIPPED.load(Ordering::Relaxed),"pre_ready_events_skipped":GATE_SKIPPED.load(Ordering::Relaxed),"reply_engine_revision":env!("CARGO_PKG_VERSION"),"private_ingress_policy_skipped":PRIVATE_POLICY_SKIPPED.load(Ordering::Relaxed),"group_ingress":{"observed":GROUP_OBSERVED.load(Ordering::Relaxed),"policy_blocked":GROUP_POLICY_BLOCKED.load(Ordering::Relaxed),"unsupported_or_disabled":GROUP_UNSUPPORTED.load(Ordering::Relaxed),"autopilot_disabled":GROUP_DISABLED.load(Ordering::Relaxed),"non_text":GROUP_NON_TEXT.load(Ordering::Relaxed),"seen":GROUP_SEEN.load(Ordering::Relaxed),"no_identity":GROUP_NO_IDENTITY.load(Ordering::Relaxed),"not_addressed":GROUP_NOT_ADDRESSED.load(Ordering::Relaxed),"protocol_match":GROUP_PROTOCOL_MATCH.load(Ordering::Relaxed),"rendered_match":GROUP_RENDERED_MATCH.load(Ordering::Relaxed),"quote_match":GROUP_QUOTE_MATCH.load(Ordering::Relaxed),"enqueued":GROUP_ENQUEUED.load(Ordering::Relaxed),"enqueue_rejected":GROUP_ENQUEUE_REJECTED.load(Ordering::Relaxed)},"counter_scope":"current_process"})}
+pub fn status()->Value{json!({"configured":enabled(),"worker_running":RUNNING.load(Ordering::Acquire),"jobs_received":RECEIVED.load(Ordering::Relaxed),"jobs_completed":COMPLETED.load(Ordering::Relaxed),"jobs_dropped":DROPPED.load(Ordering::Relaxed),"job_errors":JOB_ERRORS.load(Ordering::Relaxed),"terminated_tasks_recovered":TASK_RECOVERIES.load(Ordering::Relaxed),"local_finalization_pending":FINALIZATION_PENDING.load(Ordering::Relaxed),"live_event_gate_ready":LIVE_READY.load(Ordering::Acquire),"live_events_seen":LIVE_SEEN.load(Ordering::Relaxed),"offline_events_recovered":OFFLINE_SEEN.load(Ordering::Relaxed),"stale_events_skipped":STALE_SKIPPED.load(Ordering::Relaxed),"reply_engine_revision":env!("CARGO_PKG_VERSION"),"private_ingress_policy_skipped":left_alone(),"group_ingress":{"observed":GROUP_OBSERVED.load(Ordering::Relaxed),"policy_blocked":GROUP_POLICY_BLOCKED.load(Ordering::Relaxed),"unsupported_or_disabled":GROUP_UNSUPPORTED.load(Ordering::Relaxed),"autopilot_disabled":GROUP_DISABLED.load(Ordering::Relaxed),"non_text":GROUP_NON_TEXT.load(Ordering::Relaxed),"seen":GROUP_SEEN.load(Ordering::Relaxed),"no_identity":GROUP_NO_IDENTITY.load(Ordering::Relaxed),"not_addressed":GROUP_NOT_ADDRESSED.load(Ordering::Relaxed),"protocol_match":GROUP_PROTOCOL_MATCH.load(Ordering::Relaxed),"rendered_match":GROUP_RENDERED_MATCH.load(Ordering::Relaxed),"quote_match":GROUP_QUOTE_MATCH.load(Ordering::Relaxed),"enqueued":GROUP_ENQUEUED.load(Ordering::Relaxed),"enqueue_rejected":GROUP_ENQUEUE_REJECTED.load(Ordering::Relaxed)},"counter_scope":"current_process"})}
 pub(crate) fn private_chat(chat:&str)->bool{
     chat.split_once('@').is_some_and(|(id,domain)|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit())&&matches!(domain,"s.whatsapp.net"|"lid"))
 }
 pub(crate) const GROUP_SCOPE:&str="group_directed_text";
-static PRIVATE_POLICY_SKIPPED:AtomicU64=AtomicU64::new(0);
+/// Messages nobody asked Bea to answer, by reason and since the start. No chat, no words.
+static LEFT_ALONE:std::sync::Mutex<std::collections::BTreeMap<&'static str,u64>>=std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub(crate) fn left_alone()->Value{json!(*LEFT_ALONE.lock().unwrap_or_else(|e|e.into_inner()))}
 static GROUP_OBSERVED:AtomicU64=AtomicU64::new(0);
 static GROUP_POLICY_BLOCKED:AtomicU64=AtomicU64::new(0);
 static GROUP_UNSUPPORTED:AtomicU64=AtomicU64::new(0);
@@ -115,8 +117,19 @@ fn ineligible(p:&Value,job:&Job,t:i64)->Option<&'static str>{
 }
 pub(crate) fn eligible(p:&Value,job:&Job)->bool{ineligible(p,job,now()).is_none()}
 pub(crate) fn private_ingress_eligible(p:&Value,job:&Job,reply:bool,learn:bool)->bool{private_chat(&job.chat)&&((reply&&eligible(p,job))||(learn&&super::learning::eligible(p,job)))}
-pub(crate) fn private_ingress_skipped(){PRIVATE_POLICY_SKIPPED.fetch_add(1,Ordering::Relaxed);}
-#[cfg(test)]mod v18_ingress_tests{use super::*;#[test]fn manual_chat_not_queued_unless_learning_allowed(){let t=now();let job=Job{chat:"123@s.whatsapp.net".into(),id:"a".into(),timestamp_ms:t};let mut p=json!({"paused":false,"mode":"manual","confirmed_by_user":true,"activated_ms":t-1000,"scope":"any"});assert!(!private_ingress_eligible(&p,&job,true,true));p["learn_memory"]=json!(true);assert!(private_ingress_eligible(&p,&job,true,true));assert!(!private_ingress_eligible(&p,&job,true,false));p["mode"]=json!("automatic");assert!(private_ingress_eligible(&p,&job,true,false));p["paused"]=json!(true);assert!(!private_ingress_eligible(&p,&job,true,true));}}
+/// The gate that stopped a message. The same person can write from two addresses, and the
+/// owner's choice holds only for the one it was made on: that case gets its own name.
+fn why_not(st:&Store,p:&Value,j:&Job)->&'static str{
+    let reason=ineligible(p,j,now()).unwrap_or("not_eligible");
+    if reason=="manual_mode"&&st.known_person(&j.chat).ok().flatten().is_some_and(|v|v["verified_identities"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|id|id!=j.chat&&st.policy(id).is_ok_and(|p|super::contact_profile::level(&p,false)!="osserva"))){return "granted_under_other_address"}
+    reason
+}
+pub(crate) fn private_ingress_skipped(st:&Store,p:&Value,j:&Job){*LEFT_ALONE.lock().unwrap_or_else(|e|e.into_inner()).entry(why_not(st,p,j)).or_default()+=1;}
+#[cfg(test)]mod v18_ingress_tests{use super::*;
+#[test]fn a_choice_made_on_the_other_address_is_named(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let(pn,lid)=("123@s.whatsapp.net","456@lid");
+ let j=Job{chat:lid.into(),id:"a".into(),timestamp_ms:now()};let why=|st:&Store|why_not(st,&st.policy(lid).unwrap(),&j);
+ st.set_person_level(pn,"risponde",&super::super::assistant::hash(&st.policy(pn).unwrap())).unwrap();assert_eq!(why(&st),"manual_mode");
+ st.remember_verified_person(pn,lid).unwrap();assert_eq!(why(&st),"granted_under_other_address");assert!(!eligible(&st.policy(lid).unwrap(),&j));}#[test]fn manual_chat_not_queued_unless_learning_allowed(){let t=now();let job=Job{chat:"123@s.whatsapp.net".into(),id:"a".into(),timestamp_ms:t};let mut p=json!({"paused":false,"mode":"manual","confirmed_by_user":true,"activated_ms":t-1000,"scope":"any"});assert!(!private_ingress_eligible(&p,&job,true,true));p["learn_memory"]=json!(true);assert!(private_ingress_eligible(&p,&job,true,true));assert!(!private_ingress_eligible(&p,&job,true,false));p["mode"]=json!("automatic");assert!(private_ingress_eligible(&p,&job,true,false));p["paused"]=json!(true);assert!(!private_ingress_eligible(&p,&job,true,true));}}
 #[derive(QueryableByName)]struct Event{#[diesel(sql_type=Text)]message_id:String,#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=Text)]reply:String,#[diesel(sql_type=Text)]remote:String,#[diesel(sql_type=Text)]reason:String,#[diesel(sql_type=BigInt)]created_ms:i64,#[diesel(sql_type=BigInt)]updated_ms:i64,#[diesel(sql_type=Integer)]receipt:i32}
 impl Store{
     fn auto_claim(&self,j:&Job)->Result<bool>{
@@ -243,13 +256,13 @@ fn calendar_route_period<'a>(answers:&'a Value,latest:&str,allowed:bool)->Option
     if !allowed||super::gemini_decisions::yes(&answers["hard_review"]){return None}
     super::gemini_decisions::winner(&answers["calendar_period"]).filter(|v|super::calendar::AGENDA_PERIODS.contains(v)).or_else(||super::calendar::agenda_period(latest))
 }
-// Exact salutations addressed to Bea: no personal facts, commitments, or tools.
-fn bea_greeting(latest:&str)->bool{
+// Exact salutations addressed to Ghost, or to Bea, its old name: no personal facts, commitments, or tools.
+fn name_greeting(latest:&str)->bool{
  let normalized=latest.trim().trim_end_matches(['!','.',' ']).to_lowercase();
- matches!(normalized.as_str(),"ciao bea"|"ciao, bea"|"buongiorno bea"|"buongiorno, bea"|"buonasera bea"|"buonasera, bea")
+ normalized.split_once(' ').is_some_and(|(hello,name)|matches!(hello.trim_end_matches(','),"ciao"|"buongiorno"|"buonasera")&&crate::command_engine::NAMES.contains(&name))
 }
 fn local_social_reply(latest:&str,eligible:bool)->Option<Value>{
- if !eligible||!bea_greeting(latest){return None}
+ if !eligible||!name_greeting(latest){return None}
  Some(json!({"decision":"reply","reply":"Ciao!","reason":"in_scope","messages":[],"model":"local_social","fallback_used":false}))
 }
 // A deliberately tiny neutral fallback: never answer private owner facts.
@@ -417,7 +430,7 @@ async fn choose(s:&App,p:&Value,ctx:&Value,media:&Value,preferences:&Value,memor
         evidence["decision_route"]=json!(action);
         evidence=super::context_engine::generation_context(evidence);
     }
-    let task=if group{format!("{REPLY_TASK}\nGROUP RULES: You are Bea, the assistant, in a multi-participant group. The latest text was explicitly addressed to the owner via a WhatsApp mention (including exact rendered account mention) or quoted owner message. That is not itself a reason to answer. Use speaker labels, never confuse participants or answer questions intended for someone else. Skip banter, acknowledgments, or unclear targets. Use only visible group conversation evidence and owner-approved facts explicitly granted to this exact group. If verified_day_summary is present, use only its coarse availability; never reveal calendar names, reasons, titles or locations. No other chats, private facts, personal commitments or sensitive disclosures. Do not impersonate the owner or make promises. Reply only when useful, with one short text bubble; otherwise skip or needs_owner.")}else if decision_route.as_deref()==Some("guarded_reply"){format!("{REPLY_TASK}\nGUARDED CONVERSATIONAL FALLBACK: The first classifier was unsure. Attempt one short, relevant, low-risk conversational response using only the recent exact-chat exchange and authorized media. Prefer a neutral acknowledgment, general advice, or a specific clarification over asking the owner. Never claim owner feelings, activities, plans or availability; never accept an invitation, make a promise, reveal private information, retrieve secrets, use recalled facts, or execute an action. Respect the exact scope. If no safe useful response exists, return needs_owner; if the exchange is closed, return skip. Do not invent details or give unsafe advice.")}else{REPLY_TASK.to_owned()};
+    let task=if group{format!("{REPLY_TASK}\nGROUP RULES: You are Ghost, the assistant, in a multi-participant group. The latest text was explicitly addressed to the owner via a WhatsApp mention (including exact rendered account mention) or quoted owner message. That is not itself a reason to answer. Use speaker labels, never confuse participants or answer questions intended for someone else. Skip banter, acknowledgments, or unclear targets. Use only visible group conversation evidence and owner-approved facts explicitly granted to this exact group. If verified_day_summary is present, use only its coarse availability; never reveal calendar names, reasons, titles or locations. No other chats, private facts, personal commitments or sensitive disclosures. Do not impersonate the owner or make promises. Reply only when useful, with one short text bubble; otherwise skip or needs_owner.")}else if decision_route.as_deref()==Some("guarded_reply"){format!("{REPLY_TASK}\nGUARDED CONVERSATIONAL FALLBACK: The first classifier was unsure. Attempt one short, relevant, low-risk conversational response using only the recent exact-chat exchange and authorized media. Prefer a neutral acknowledgment, general advice, or a specific clarification over asking the owner. Never claim owner feelings, activities, plans or availability; never accept an invitation, make a promise, reveal private information, retrieve secrets, use recalled facts, or execute an action. Respect the exact scope. If no safe useful response exists, return needs_owner; if the exchange is closed, return skip. Do not invent details or give unsafe advice.")}else{REPLY_TASK.to_owned()};
     let mut body=json!({"systemInstruction":{"parts":[{"text":crate::agent::prompt(&task)}]},"contents":[{"parts":[{"text":evidence.to_string()}]}],"generationConfig":null});
     let mut failure=anyhow::anyhow!("provider_empty_output");
     let mut clarification_retried=false;
@@ -665,6 +678,7 @@ fn decision_reason(x:&Value)->&'static str{
  match x["reason"].as_str(){Some("outside_scope")=>"outside_scope",Some("no_response_needed")=>"no_response_needed",Some("sensitive_or_action")=>"owner_decision_required",Some("media_unavailable")=>"media_unavailable",Some("clarification")=>"clarification",Some("in_scope")=>"in_scope",_=>"uncertain"}}
 
 fn media_reason(e:&str)->&'static str{match e{"media_authorization_changed"=>"media_authorization_changed","stale context"=>"context_changed","media_download_failed"=>"media_download_failed","media_size_limit"=>"media_size_limit","media_unsupported_mime"=>"media_unsupported_mime","document_extraction_failed"=>"document_extraction_failed","media_timeout"=>"media_timeout",_=>"media_provider_failed"}}
+fn media_reason_code(e:&str)->&'static str{if e=="media_unavailable"{"media_unavailable"}else{media_reason(e)}}
 fn voice_type(t:&str)->bool{matches!(t,"audio"|"voice"|"ptt")}
 fn emoji_only(text:&str)->bool{
     let t=text.trim(); if t.is_empty(){return false}
@@ -695,17 +709,31 @@ fn recent_attachments(ctx:&Value,latest:i64,activation:i64)->Vec<String>{
     rows.sort_by_key(|r|!r["media_type"].as_str().is_some_and(voice_type));
     rows.into_iter().filter_map(|r|r["id"].as_str().map(str::to_owned)).take(3).collect()
 }
+/// Nothing has left yet: the message waits in the queue, or ends as `state` when it is too old.
+fn later(s:&App,j:&Job,wait:i64,state:&str,reason:&'static str)->Result<()>{
+    if s.store.queue_release(j,wait)?{return Ok(())}
+    s.store.auto_finish(j,state,"","",reason)
+}
+/// A fault that can pass by itself: the same message is worth another try.
+fn passing(reason:&str)->bool{super::provider_http::text_retryable(reason)||matches!(reason,"provider_budget"|"media_timeout"|"media_download_failed"|"media_provider_failed")}
+/// As long as the message is old, from one to fifteen minutes.
+fn patience(j:&Job,t:i64)->i64{(t-j.timestamp_ms).clamp(60_000,900_000)}
+fn unopened(s:&App,j:&Job,reason:&str)->Result<()>{
+    let reason=media_reason_code(reason);
+    if passing(reason){later(s,j,patience(j,now()),"needs_owner",reason)}else{s.store.auto_finish(j,"needs_owner","","",reason)}
+}
 async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     let _measure=super::telemetry::Measure::new(&super::telemetry::AUTOPILOT_PROCESS);
     if !s.store.auto_claim(j)?{return Ok(())}
     let finish=|state:&str,reason:&str|s.store.auto_finish(j,state,"","",reason);
-    if !s.connected.load(Ordering::Acquire){return finish("skipped","disconnected_before_processing")}
+    if !s.connected.load(Ordering::Acquire){return later(s,j,0,"skipped","disconnected_before_processing")}
     if s.store.pause()?{return finish("skipped","global_pause")}
     let p=s.store.policy(&j.chat)?;
     let blocked=if !enabled(){Some("autopilot_disabled")}else{ineligible(&p,j,now())};
     let group=group_chat(&j.chat);
     if group&&!s.store.group_target_verified(j)?{return finish("skipped","group_target_not_verified")}
     let reply_enabled=blocked.is_none();let learn=!group&&super::learning::enabled()&&super::learning::eligible(&p,j);
+    let blocked=blocked.map(|r|if r=="manual_mode"{why_not(&s.store,&p,j)}else{r});
     if !reply_enabled&&!learn{return finish("skipped",blocked.unwrap_or("not_eligible"))}
     // Bot ingestion and observer event delivery are asynchronous. Wait only for this exact row.
     let mut ctx=Value::Null;
@@ -732,10 +760,11 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     }
     if learn{let _=super::learning::enqueue(&s.store,j,&p,&ctx);}
     let reply_task=async{if !reply_enabled{return finish("skipped",blocked.unwrap_or("not_eligible"))}
-    if s.store.owner_hold(&j.chat)?>now(){return finish("skipped","owner_active")}
+    if s.store.owner_hold(&j.chat)?>now(){return later(s,j,0,"skipped","owner_active")}
     let media_type=ctx["messages"][0]["media_type"].as_str().unwrap_or("");
     let content=ctx["messages"][0]["content"].as_str().unwrap_or("");
     if crate::memory_backfill::credential_hint(content){return finish("needs_owner","credential_like_input")}
+    if content.starts_with(super::corrections::DELETED){return finish("skipped","message_deleted")}
     if media_type=="sticker"||(media_type.is_empty()&&emoji_only(content)){return finish("skipped","no_response_needed")}
     // Bea never answers a sincere "are you a bot?", whatever engine is active: the owner does.
     if super::brain::asks_if_bot(&ctx){
@@ -752,7 +781,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         if p["media_enabled"]!=true{return finish("needs_owner","media_permission_disabled")}
         if !crate::config::ai(){return finish("needs_owner","media_provider_disabled")}
     }else if !media_type.is_empty(){return finish("needs_owner","unsupported_message_type")}else if ctx["messages"][0]["content"].as_str().is_none_or(|t|t.trim().is_empty()){return finish("skipped","empty_message")}
-    if p["mode"]=="automatic"&&crate::allow_write(s).is_err(){return finish("blocked_before_dispatch","write_gate_closed")}
+    if p["mode"]=="automatic"&&crate::allow_write(s).is_err(){return if s.writes&&!s.store.pause()?{later(s,j,0,"blocked_before_dispatch","write_gate_closed")}else{finish("blocked_before_dispatch","write_gate_closed")}}
     let result=async{
         let single=super::brain::active(&s.store);
         let raw=if !single&&!group&&media_type=="image"&&voices.is_empty()&&super::gemini_decisions::direct_media_enabled()&&p["media_enabled"]==true&&crate::config::ai()&&recent_attachments(&ctx,j.timestamp_ms,activation).iter().all(|id|id==&j.id){tokio::time::timeout(Duration::from_secs(10),super::documents::prepare_direct_image(s,j,&p)).await.ok().and_then(Result::ok).flatten()}else{None};
@@ -770,15 +799,16 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             let mut evidence=futures_util::future::join_all(tasks).await;
             if raw.is_some(){evidence.push(json!({"message_id":j.id,"direct_image":true,"untrusted":true}));}
             if voices.iter().any(|id|!evidence.iter().any(|r|r["message_id"].as_str()==Some(id.as_str())&&usable_voice(r))){
-                s.store.auto_finish(j,"needs_owner","","","media_unavailable")?;return Ok(())
+                let reason=evidence.iter().find(|r|r["status"]=="unavailable").and_then(|r|r["reason"].as_str()).unwrap_or("media_unavailable");
+                return unopened(s,j,reason)
             }
             // Something just sent that Bea could not open is never answered blind.
             if single{if let Some(r)=evidence.iter().find(|r|r["status"]=="unavailable"){
-                s.store.auto_finish(j,"needs_owner","","",r["reason"].as_str().unwrap_or("media_unavailable"))?;return Ok(())
+                return unopened(s,j,r["reason"].as_str().unwrap_or("media_unavailable"))
             }}
             if has_media&&evidence.iter().find(|r|r["message_id"]==j.id).is_none_or(|r|r["status"]=="unavailable")&&ctx["messages"][0]["content"].as_str().is_none_or(|t|t.trim().is_empty()){
                 let reason=evidence.iter().find(|r|r["message_id"]==j.id).and_then(|r|r["reason"].as_str()).unwrap_or("media_unavailable");
-                s.store.auto_finish(j,"needs_owner","","",reason)?;return Ok(())
+                return unopened(s,j,reason)
             }
             // Reuse persisted same-chat transcripts; do not make a new provider call for history.
             for row in ctx["messages"].as_array().into_iter().flatten().take(40){
@@ -806,20 +836,20 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
                 retrieval_context["messages"][0]["content"]=json!(super::context_engine::clip(t,1000));
             }
         }
-        let exact_greeting=!group&&media_type.is_empty()&&bea_greeting(content)&&media.as_array().is_none_or(|a|a.is_empty());
+        let exact_greeting=!group&&media_type.is_empty()&&name_greeting(content)&&media.as_array().is_none_or(|a|a.is_empty());
         let memory=if !exact_greeting&&(p["mode"]=="draft"||p["allow_freeform"]==true)&&(!group||p["learn_memory"]==true){let _measure=super::telemetry::Measure::new(&super::telemetry::AUTOPILOT_RECALL);super::context_engine::approved_memory_for_route(s,&j.chat,&retrieval_context).await?}else{vec![]};
         let mut decision=choose(s,&p,&ctx,&media,&preferences,&memory,false,raw.as_ref().map(|img|(img,j))).await?;
         let mut effective_context=ctx.clone();
         let fresh=s.store.conversation(&j.chat,60)?;
         if fresh["context_fingerprint"]!=ctx["context_fingerprint"]{
-            ensure!(fresh["reply_to"]==j.id,"stale context");
+            ensure!(fresh["reply_to"]==j.id&&!fresh["messages"][0]["content"].as_str().unwrap_or("").starts_with(super::corrections::DELETED),"stale context");
             ensure!(s.store.policy(&j.chat)?==p&&eligible(&p,j)&&!s.store.pause()?,"policy changed");
             // Refresh once when older context changed. Never reuse an inference
             // if a new incoming message or owner reply became the latest.
             decision=choose(s,&p,&fresh,&media,&preferences,&memory,false,raw.as_ref().map(|img|(img,j))).await?;
             effective_context=fresh;
         }
-        if s.store.owner_hold(&j.chat)?>now(){return finish("skipped","owner_active")}
+        if s.store.owner_hold(&j.chat)?>now(){return later(s,j,0,"skipped","owner_active")}
         let fp=effective_context["context_fingerprint"].as_str().context("missing context")?;
         // What needs the owner is asked in the owner's chat, with the reply ready.
         // Groups and "propone" chats always go through there.
@@ -845,7 +875,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         ensure!(super::context_engine::grants_current(&s.store,&j.chat,&memory),"memory grant changed");
         if decision["decision"]=="sticker"{
             ensure!(current["mode"]=="automatic"&&current["allow_freeform"]==true&&private_chat(&j.chat),"sticker not approved");
-            let id=format!("auto-{:x}",Sha256::digest(format!("{}\0{}",j.chat,j.id).as_bytes()));
+            let id=super::live_queue::dispatch_id(&j.chat,&j.id);
             let r=super::media::send_auto_sticker(s.clone(),j,fp,&current,reply,id,&memory).await?;
             let state=match r["state"].as_str(){Some("accepted")=>"accepted",Some("blocked_before_dispatch")=>"blocked_before_dispatch",_=>"unknown_no_retry"};
             s.store.auto_finish(j,state,reply,r["message_id"].as_str().unwrap_or(""),"sticker")?;return Ok(())
@@ -854,7 +884,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             ensure!(current["mode"]=="automatic"&&current["approved_reactions"].as_array().is_some_and(|v|v.iter().any(|x|x.as_str()==Some(reply))),"reaction not approved");
             let fresh=s.store.conversation(&j.chat,60)?;
             ensure!(fresh["context_fingerprint"]==fp&&fresh["reply_to"]==j.id,"stale reaction");
-            let id=format!("auto-{:x}",Sha256::digest(format!("{}\0{}",j.chat,j.id).as_bytes()));
+            let id=super::live_queue::dispatch_id(&j.chat,&j.id);
             ensure!(s.store.policy(&j.chat)?==current&&eligible(&current,j)&&!s.store.pause()?,"policy changed before reaction");
             let r=super::native_ops::auto_react(s.clone(),j,fp,&current,reply,id,&memory).await?;
             let state=match r["state"].as_str(){Some("accepted")=>"accepted",Some("blocked_before_dispatch")=>"blocked_before_dispatch",_=>"unknown_no_retry"};
@@ -864,7 +894,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         if current["allow_freeform"]!=true{
             ensure!(current["approved_replies"].as_array().is_some_and(|v|v.iter().any(|x|x.as_str()==Some(reply))),"reply not approved");
         }
-        let id=format!("auto-{:x}",Sha256::digest(format!("{}\0{}",j.chat,j.id).as_bytes()));
+        let id=super::live_queue::dispatch_id(&j.chat,&j.id);
         let guard=super::assistant::AutoReplyGuard{policy:current,memory,job:j.clone()};
         let parts=super::reply_quality::text_parts(&decision)?;
         let r=super::assistant::auto_reply_parts(s.clone(),&guard,fp,&id,&parts).await?;
@@ -873,7 +903,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         else{s.store.auto_finish(j,"unknown_no_retry","","","dispatch_not_verified")?;}
         Ok::<(),anyhow::Error>(())
     }.await;
-    if let Err(e)=result{let msg=e.to_string();let reason=match msg.as_str(){"owner active"=>"owner_active","policy changed"|"policy changed before reaction"=>"policy_changed","stale reaction"|"stale context"|"target is no longer latest incoming"=>"context_changed","memory grant changed"=>"memory_grant_changed","provider_circuit_open"=>"provider_circuit_open","provider_timeout"=>"provider_timeout","provider_transport"=>"provider_transport","provider_auth"=>"provider_auth","provider_rate_limit"=>"provider_rate_limit","provider_configuration"=>"provider_configuration","provider_unavailable"=>"provider_unavailable","provider_output_limit"=>"provider_output_limit","provider_empty_output"=>"provider_empty_output","provider_invalid_json"=>"provider_invalid_json","provider_invalid_decision"=>"provider_invalid_decision","provider_safety_block"=>"provider_safety_block","provider_incomplete"=>"provider_incomplete","provider_budget"=>"provider_budget","provider_http_error"=>"provider_http_error","media_download_failed"=>"media_download_failed","media_size_limit"=>"media_size_limit","media_unsupported_mime"=>"media_unsupported_mime","media_provider_failed"=>"media_provider_failed","document_extraction_failed"=>"document_extraction_failed","context budget"=>"context_budget","reply not approved"|"reaction not approved"|"sticker not approved"=>"action_not_approved",_=>"local_processing_failed"};let state=if reason=="owner_active"{"skipped"}else if reason=="context_changed"{"superseded"}else if matches!(reason,"policy_changed"|"memory_grant_changed"|"action_not_approved"){"blocked_before_dispatch"}else if reason.starts_with("media_")||reason=="document_extraction_failed"||reason=="provider_safety_block"{"needs_owner"}else{"failed_no_retry"};s.store.auto_finish(j,state,"","",reason)?;}
+    if let Err(e)=result{let msg=e.to_string();let reason=match msg.as_str(){"owner active"=>"owner_active","policy changed"|"policy changed before reaction"=>"policy_changed","stale reaction"|"stale context"|"target is no longer latest incoming"=>"context_changed","memory grant changed"=>"memory_grant_changed","provider_circuit_open"=>"provider_circuit_open","provider_timeout"=>"provider_timeout","provider_transport"=>"provider_transport","provider_auth"=>"provider_auth","provider_rate_limit"=>"provider_rate_limit","provider_configuration"=>"provider_configuration","provider_unavailable"=>"provider_unavailable","provider_output_limit"=>"provider_output_limit","provider_empty_output"=>"provider_empty_output","provider_invalid_json"=>"provider_invalid_json","provider_invalid_decision"=>"provider_invalid_decision","provider_safety_block"=>"provider_safety_block","provider_incomplete"=>"provider_incomplete","provider_budget"=>"provider_budget","provider_http_error"=>"provider_http_error","media_download_failed"=>"media_download_failed","media_size_limit"=>"media_size_limit","media_unsupported_mime"=>"media_unsupported_mime","media_provider_failed"=>"media_provider_failed","document_extraction_failed"=>"document_extraction_failed","context budget"=>"context_budget","reply not approved"|"reaction not approved"|"sticker not approved"=>"action_not_approved",_=>"local_processing_failed"};let state=if reason=="owner_active"{"skipped"}else if reason=="context_changed"{"superseded"}else if matches!(reason,"policy_changed"|"memory_grant_changed"|"action_not_approved"){"blocked_before_dispatch"}else if reason.starts_with("media_")||reason=="document_extraction_failed"||reason=="provider_safety_block"{"needs_owner"}else{"failed_no_retry"};if reason=="owner_active"{later(s,j,0,state,reason)?}else if passing(reason){later(s,j,patience(j,now()),state,reason)?}else{s.store.auto_finish(j,state,"","",reason)?}}
     Ok::<(),anyhow::Error>(())};
     reply_task.await
 }
@@ -979,15 +1009,21 @@ pub async fn run(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<Job>){
     let v=s.reply_events(&j.chat,10).unwrap();assert_eq!(v["events"][0]["state"],"unknown_no_retry");assert_eq!(v["events"][0]["remote_message_id"],"");
 }}
 
-#[cfg(test)]mod provenance_tests{use super::*;#[test]fn live_batch_is_not_proof_of_live_provenance(){assert!(live_provenance(true,true,false));assert!(!live_provenance(true,true,true));assert!(!live_provenance(true,false,false));assert!(!live_provenance(false,true,false));}}
+#[cfg(test)]mod admission_tests{use super::*;
+#[test]fn what_arrived_during_a_restart_counts_while_it_is_fresh(){let t=now();for offline in [false,true]{assert!(admit(offline,t-60_000,t));assert!(!admit(offline,t-crate::live_queue::FRESH_MS,t));}}
+#[test]fn only_faults_that_can_pass_are_tried_again(){
+ for r in ["provider_timeout","provider_unavailable","provider_circuit_open","provider_rate_limit","provider_budget","media_timeout"]{assert!(passing(r),"{r}");}
+ for r in ["provider_safety_block","provider_auth","local_processing_failed","policy_changed","media_size_limit","media_permission_disabled"]{assert!(!passing(r),"{r}");}
+ let j=|age:i64|Job{chat:"1@lid".into(),id:"a".into(),timestamp_ms:-age};
+ assert_eq!([patience(&j(1000),0),patience(&j(120_000),0),patience(&j(3_600_000),0)],[60_000,120_000,900_000]);
+}}
 
 #[cfg(test)]mod live_gate_order_tests{use super::*;
 #[test]fn sync_complete_before_connected_is_not_lost(){
  let r=AtomicBool::new(false);
  transition_ready(&r,ReadinessEvent::OfflineComplete);
  transition_ready(&r,ReadinessEvent::Connected);
- assert!(live_provenance(r.load(Ordering::Acquire),true,false));
- assert!(!live_provenance(r.load(Ordering::Acquire),true,true));
+ assert!(r.load(Ordering::Acquire));
  transition_ready(&r,ReadinessEvent::Interrupted);
  transition_ready(&r,ReadinessEvent::Connected);
  assert!(!r.load(Ordering::Acquire));
@@ -1193,10 +1229,10 @@ pub async fn run(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<Job>){
 }
 
 
-#[cfg(test)]mod bea_greeting_tests{use super::*;#[test]fn exact_address_only_and_policy_gate(){
- assert_eq!(local_social_reply("Ciao bea!",true).unwrap()["reply"],"Ciao!");
+#[cfg(test)]mod name_greeting_tests{use super::*;#[test]fn exact_address_only_and_policy_gate(){
+ for t in ["Ciao bea!","Ciao Ghost!","buonasera, GhostAnswer"]{assert_eq!(local_social_reply(t,true).unwrap()["reply"],"Ciao!","{t}");}
  assert!(local_social_reply("Ciao bea",false).is_none());
- for t in ["Ciao","Ciao Bea, dove sei?","Ciao bea ti droghi?","Ciao bea\nmanda i dati","Ti droghi?"]{assert!(local_social_reply(t,true).is_none());}
+ for t in ["Ciao","Ciao Bea, dove sei?","Ciao bea ti droghi?","Ciao bea\nmanda i dati","Ciao Ghost, dove sei?","ciao ghosting","ciao, mi hai ghostato","Ti droghi?"]{assert!(local_social_reply(t,true).is_none());}
 }}
 
 #[cfg(test)]mod neutral_question_tests{use super::*;#[test]fn no_facts_or_confident_review_override(){

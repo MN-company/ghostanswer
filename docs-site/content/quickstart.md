@@ -1,23 +1,25 @@
-# Install Bea
+# Install GhostAnswer
 
 You need Docker with Compose v2, Python 3.10 or later, Git, and free ports 80 and 443. Linux and macOS both work.
 
 ~~~sh
 git clone https://github.com/MN-company/whatsapp-copilot.git
 cd whatsapp-copilot
-./bea install
+./ghostanswer install
 ~~~
+
+`./bea` still works and runs the same commands.
 
 ## 1. Choose the address
 
-- **Only this computer:** press Enter. Bea will be at `https://localhost`. The browser warns about the certificate, because it was made on your computer: go on.
-- **A server:** type a hostname, such as `bea.example.com`, whose DNS already points to the server. The HTTPS certificate is automatic. Use this if you want Bea on your phone.
+- **Only this computer:** press Enter. GhostAnswer will be at `https://localhost`. The browser warns about the certificate, because it was made on your computer: go on.
+- **A server:** type a hostname, such as `ghost.example.com`, whose DNS already points to the server. The HTTPS certificate is automatic. Use this if you want Ghost on your phone.
 
 The installer downloads a ready-made image. If there is none for your version, it compiles one, which can take more than half an hour.
 
 ## 2. Open the link
 
-The installer prints a private link that works for one hour. Open it and choose a password. If it expired, run `./bea link`.
+The installer prints a private link that works for one hour. Open it and choose a password. If it expired, run `./ghostanswer link`.
 
 ## 3. Connect WhatsApp
 
@@ -29,10 +31,10 @@ In the **Plugin** page, under **Chiavi dei servizi**, paste an [OpenRouter](http
 
 ## 5. Let it send
 
-Bea starts by reading and preparing only. When you are ready:
+Ghost starts by reading and preparing only. When you are ready:
 
 ~~~sh
-./bea sending on
+./ghostanswer sending on
 ~~~
 
 It then sends only in the chats you allow in the dashboard. See [how it works](/docs/how-it-works/).

@@ -10,7 +10,7 @@ for(const [,id] of js.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(id),"miss
 for(const id of ["nav-today","nav-people","nav-learn","nav-voice","nav-plugins","open-settings","settings-page","nav-search","home-call","level-options","today-work","learn-feed","call-sheet","policy-timezone","policy-days"])assert(ids.includes(id),"release UI contract missing: "+id);
 assert.equal([...html.matchAll(/class="app-tab/g)].length,5,"five places in the floating bar");
 assert(js.includes('const TABS=["today","learn","people","voice","plugins"]'),"the bar and the pages agree");
-assert(!ids.some(id=>/^(today-waiting|mode-)/.test(id))&&!js.includes('call("global_mode'),"the dashboard manages Bea: no list of chats waiting for the owner, no modes");
+assert(!ids.some(id=>/^(today-waiting|mode-)/.test(id))&&!js.includes('call("global_mode'),"the dashboard manages Ghost: no list of chats waiting for the owner, no modes");
 for(const id of ["work-form","work-title","work-remind","organizer-form","organizer-reminders","policy-organize"])assert(ids.includes(id),"organizer UI missing: "+id);
 assert(js.includes('call("organizer_work_save"')&&js.includes('call("organizer_configure"'));
 assert(js.includes('call("memory_scope",{kind:r.kind,record_id:r.record_id,expected_data:info,confirmed:true,scope}')&&js.includes('type==="follow_up"'));
@@ -45,7 +45,7 @@ assert.equal(gv(undefined).ok,null);assert.equal(gv({state:"no_observed_fault"})
 assert.equal(gv({summary:{level:"ok",title:"Tutto funziona",problems:[]}}).ok,true);
 for(const level of ["checking","repairing"])assert.equal(gv({summary:{level,title:"x"}}).ok,null);
 assert.equal(gv({summary:{level:"degraded",title:"x"}}).urgent,null);
-const scollegata=gv({summary:{level:"needs_owner",title:"WhatsApp ha scollegato Bea",problems:[{title:"a"},{title:"b",text:"Scansiona il QR",owner_must_act:true}]}});
+const scollegata=gv({summary:{level:"needs_owner",title:"WhatsApp ha scollegato Ghost",problems:[{title:"a"},{title:"b",text:"Scansiona il QR",owner_must_act:true}]}});
 assert.equal(scollegata.ok,false);assert.equal(scollegata.urgent.text,"Scansiona il QR");
 // Every place that shows a reason uses the one dictionary, never the raw code.
 const reasonOf=new Function(js.match(/function decisionReason[^\n]+/)[0]+";return decisionReason")();

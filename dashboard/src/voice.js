@@ -27,7 +27,7 @@ function resetVoice(){
   $("voice-pair-status").textContent="";voiceNotice("");
 }
 // Five places in the floating bar; search, memory and settings open over them and lead back.
-const PAGES={today:"Bea",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Bea",settings:"Impostazioni"};
+const PAGES={today:"GhostAnswer",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Ghost",settings:"Impostazioni"};
 const TABS=["today","learn","people","voice","plugins"];
 let view="today",trail=[];
 function showPage(name,settingsArea=null,back=false){
@@ -40,7 +40,7 @@ function showPage(name,settingsArea=null,back=false){
   for(const n of TABS){const active=next===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
   showPerson();
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));
-  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential();apiSecret=""}
   if(next==="learn")loadFeed().catch(e=>notice(e.message));
 }
 function closePanel(){
@@ -62,7 +62,7 @@ function renderVoiceSettings(s,fill){
   $("voice-pair").disabled=!!s.paired||!s.worker_installed||!!s.pairing_active||s.gemini?.status==="checking";
   $("voice-pair").textContent=s.saved_auth&&!["requires_qr","whatsapp_401","whatsapp_403","whatsapp_440"].includes(s.voip_reason)?"Verifica sessione salvata":"Genera QR";
   $("voice-pair-help").textContent=s.saved_auth?"La sessione WhatsApp è salvata. Non occorre ripetere il QR, salvo revoca del dispositivo.":"Usa WhatsApp → Dispositivi collegati → Collega un dispositivo. Il QR resta nella sessione privata.";
-  $("voice-dial").disabled=voiceBusy||!voiceReady(s);$("voice-dial-note").textContent=voiceReady(s)?"Bea chiama appena premi. Leggi la conversazione mentre avviene.":"Le telefonate sono spente o non collegate: controlla in Plugin.";
+  $("voice-dial").disabled=voiceBusy||!voiceReady(s);$("voice-dial-note").textContent=voiceReady(s)?"Ghost chiama appena premi. Leggi la conversazione mentre avviene.":"Le telefonate sono spente o non collegate: controlla in Plugin.";
   $("voice-duration").max=String(s.max_seconds);
   if(fill){
     $("voice-duration").value=String(Math.min(s.max_seconds,Number($("voice-duration").value)||s.max_seconds));
@@ -99,9 +99,9 @@ async function refreshIncoming(){
     if(signature===incomingSignature)return;incomingSignature=signature;
     $("voice-incoming").hidden=!offers.length;
     $("voice-incoming-list").replaceChildren(...offers.map(o=>{
-      const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Bea risponderà tra "+o.auto_in+" s","muted"));
+      const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Ghost risponderà tra "+o.auto_in+" s","muted"));
       const buttons=node("div",null,"voice-live-actions");
-      for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Bea","delegate"]]){
+      for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Ghost","delegate"]]){
         const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");await refreshVoice(false)}});buttons.append(b);
       }wrap.append(buttons);return wrap;
     }));
@@ -109,7 +109,7 @@ async function refreshIncoming(){
 }
 function renderRouting(v){
   routing=v;$("voice-default-delay").value=v.default_delay;$("voice-unknown-delay").value=v.unknown_delay;
-  $("voice-route-list").replaceChildren(...Object.entries(v.rules||{}).map(([id,rule])=>row(callerName({recipient:id}),rule==="manual"?"Solo io":"Bea dopo "+rule+" s",action("Rimuovi",async()=>{const rules={...routing.rules};delete rules[id];renderRouting(await voiceCall("voice_route_save",{settings:{...routing,rules}}))}))));
+  $("voice-route-list").replaceChildren(...Object.entries(v.rules||{}).map(([id,rule])=>row(callerName({recipient:id}),rule==="manual"?"Solo io":"Ghost dopo "+rule+" s",action("Rimuovi",async()=>{const rules={...routing.rules};delete rules[id];renderRouting(await voiceCall("voice_route_save",{settings:{...routing,rules}}))}))));
 }
 async function loadRouting(){renderRouting(await voiceCall("voice_routing"))}
 submit("voice-routing-form",async()=>{if(!routing)return;renderRouting(await voiceCall("voice_route_save",{settings:{...routing,default_delay:Number($("voice-default-delay").value),unknown_delay:Number($("voice-unknown-delay").value)}}));voiceNotice("Regole salvate.")});
@@ -125,7 +125,7 @@ $("voice-live-close").onclick=()=>{liveDismissed=liveSelected;liveSelected=null;
 $("voice-live-end").onclick=()=>manage($("voice-live-end"),async()=>{if(liveSelected)await voiceCall("voice_end",{call_id:liveSelected});await refreshLive()});
 function renderLiveDetail(d,c){
   const transcript=$("voice-live-transcript"), wasNearBottom=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<60;
-  const phase={listening:"In ascolto",speaking:"Bea sta parlando",thinking:"Bea sta elaborando"}[d.live?.phase];
+  const phase={listening:"In ascolto",speaking:"Ghost sta parlando",thinking:"Ghost sta elaborando"}[d.live?.phase];
   $("voice-live-heading").textContent=callerName(c);
   $("voice-live-kind").textContent=isActive(c)?"In diretta":"Conversazione conclusa";
   const seconds=Math.max(0,Math.floor((c.ended||Date.now()/1000)-c.created));
@@ -138,7 +138,7 @@ function renderLiveDetail(d,c){
     liveSignature=signature;
     const groups=[];
     for(const seg of d.transcript||[]){const last=groups[groups.length-1];if(last&&last.speaker===seg.speaker&&seg.at_ms-last.at<2000){last.text+=" "+seg.text;last.at=seg.at_ms}else groups.push({speaker:seg.speaker,text:seg.text,at:seg.at_ms})}
-    transcript.replaceChildren(...groups.map(g=>{const line=node("div",null,"voice-turn "+(g.speaker==="assistant"?"assistant":"recipient"));line.append(node("small",g.speaker==="assistant"?"Bea":"Interlocutore"),node("p",g.text));return line}));
+    transcript.replaceChildren(...groups.map(g=>{const line=node("div",null,"voice-turn "+(g.speaker==="assistant"?"assistant":"recipient"));line.append(node("small",g.speaker==="assistant"?"Ghost":"Interlocutore"),node("p",g.text));return line}));
     if(!groups.length)transcript.append(node("p",isActive(c)?"In attesa della prima frase…":"Nessuna trascrizione disponibile.","muted"));
     if(wasNearBottom)transcript.scrollTop=transcript.scrollHeight;
     const summary=$("voice-live-summary");summary.replaceChildren();
@@ -205,7 +205,7 @@ function renderCalls(latest){
 }
 function googleSummary(g){
   if(!g?.configured)return "Inserisci qui sotto il client Google.";
-  if(!g.connected&&!g.mail)return "Da collegare. Bea legge soltanto: non invia e non cancella email.";
+  if(!g.connected&&!g.mail)return "Da collegare. Ghost legge soltanto: non invia e non cancella email.";
   if(g.mail&&g.mail_failing)return "La posta non risponde: collega di nuovo Google";
   return g.connected&&g.mail?"Agenda e posta collegate, sola lettura":g.mail?"Collegata solo la posta":"Collegata solo l’agenda";
 }
@@ -298,7 +298,7 @@ submit("voice-call-form",async()=>{
     voicePending=null;
     if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
     $("voice-objective").value=$("voice-recipient").value="";voiceChosen=null;nameDial("");$("voice-candidates").replaceChildren();closeCall();showPage("voice");
-    voiceNotice("Bea sta chiamando. La conversazione compare qui sotto.");
+    voiceNotice("Ghost sta chiamando. La conversazione compare qui sotto.");
     await refreshVoice(false);
   }catch(e){
     // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.

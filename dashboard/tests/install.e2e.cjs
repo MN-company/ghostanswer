@@ -1,12 +1,12 @@
 "use strict";
-// A real installation at https://localhost, made by ./bea install, seen from a browser.
-// No WhatsApp account is linked. Usage: node install.e2e.cjs "<link printed by ./bea install>"
+// A real installation at https://localhost, made by ./ghostanswer install, seen from a browser.
+// No WhatsApp account is linked. Usage: node install.e2e.cjs "<link printed by ./ghostanswer install>"
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {execFileSync}=require("node:child_process");
 const {chromium}=require("playwright");
 const origin="https://localhost",link=process.argv[2];
-const bea=(...args)=>execFileSync(path.resolve(__dirname,"../../bea"),args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
+const bea=(...args)=>execFileSync(path.resolve(__dirname,"../../ghostanswer"),args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
 const resetLink=text=>text.match(/https:\/\/localhost\/#reset=[A-Za-z0-9_-]{43}/)[0];
 const post=async(context,action,args={})=>(await context.request.post(origin+"/api/operator",{headers:{Origin:origin},data:{action,...args}})).status();
 (async()=>{
@@ -45,7 +45,7 @@ const post=async(context,action,args={})=>(await context.request.post(origin+"/a
     assert.equal(await post(again,"session_login",{password:"5678"}),200);
 
     const google=await again.request.get(origin+"/oauth/google/callback");
-    assert.notEqual(google.status(),404,"the Google callback reaches Bea");
+    assert.notEqual(google.status(),404,"the Google callback reaches Ghost");
     assert.equal((await again.request.get(origin+"/v12/health")).status(),404,"internal routes stay private");
     console.log("Installation, first login, second device and password reset work.");
   }finally{await browser.close();}

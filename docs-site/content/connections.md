@@ -4,7 +4,7 @@ Everything is in the dashboard, in the **Plugin** page. Keys are checked before 
 
 - **OpenRouter:** replies, photos, voice notes, search and memory.
 - **Gemini:** calls, and some checks on automatic replies.
-- **iCloud calendar:** your Apple ID and an app-specific password. Bea sees when you are free.
+- **iCloud calendar:** your Apple ID and an app-specific password. GhostAnswer sees when you are free.
 - **Google calendar and Gmail:** see below.
 - **Bark:** notifications on iPhone.
 - **Resend:** an email with a link when you forget the password.
@@ -12,7 +12,7 @@ Everything is in the dashboard, in the **Plugin** page. Keys are checked before 
 
 ## What each plugin may do
 
-For the calendar and Gmail you choose where Bea may use them: with you, in chats, on calls, and with whom. At first the calendar tells people only whether you are free, and mail is for you alone. Bea adds an event only if you allow it, and then only after your approval.
+For the calendar and Gmail you choose where Ghost may use them: with you, in chats, on calls, and with whom. At first the calendar tells people only whether you are free, and mail is for you alone. Ghost adds an event only if you allow it, and then only after your approval.
 
 ## Google calendar and Gmail
 
@@ -21,4 +21,4 @@ For the calendar and Gmail you choose where Bea may use them: with you, in chats
 3. Set the consent screen to "In production". In "Testing" Google ends the access after 7 days.
 4. Put the client ID and secret in the dashboard and choose **Collega Google**.
 
-Gmail is read only: Bea cannot send, delete or mark as read.
+Gmail is read only: Ghost cannot send, delete or mark as read.

@@ -6,6 +6,7 @@
 //! answers. If the host itself is down, the
 //! dashboard's own schedule notices from outside (`dashboard/api/watch.js`).
 pub(crate) mod claude;
+pub(crate) mod outside;
 pub(crate) mod problems;
 use serde_json::{json, Value};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt}};
@@ -119,7 +120,7 @@ impl Guardian {
             ("operational_log", Spec { normal_secs: 30, max_run_secs: 30, local_retry: true }),
             ("calendar_adapter_health", Spec { normal_secs: 30, max_run_secs: 10, local_retry: true }),
             ("external_recovery_point", Spec { normal_secs: 30, max_run_secs: 10, local_retry: true }),
-            ("proactive_shadow", Spec { normal_secs: 60, max_run_secs: 180, local_retry: true }),
+            ("proactive_shadow", Spec { normal_secs: 60, max_run_secs: 360, local_retry: true }),
             ("adaptive_feedback", Spec { normal_secs: 300, max_run_secs: 180, local_retry: true }),
             ("memory_consolidation", Spec { normal_secs: 1800, max_run_secs: 120, local_retry: true }),
             ("memory_backfill", Spec { normal_secs: 900, max_run_secs: 120, local_retry: true }),

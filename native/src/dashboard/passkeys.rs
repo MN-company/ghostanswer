@@ -19,7 +19,7 @@ fn build(origin:&str)->Result<Webauthn>{
     let url=Url::parse(origin)?;
     ensure!(url.scheme()=="https"&&url.origin().ascii_serialization()==origin,"invalid passkey origin");
     let host=url.host_str().context("missing RP host")?;
-    Ok(WebauthnBuilder::new(host,&url)?.rp_name("Bea").timeout(CHALLENGE_TTL).build()?)
+    Ok(WebauthnBuilder::new(host,&url)?.rp_name("GhostAnswer").timeout(CHALLENGE_TTL).build()?)
 }
 enum Ceremony{Register(PasskeyRegistration),Authenticate(PasskeyAuthentication),Recover(PasskeyAuthentication)}
 struct Pending{at:Instant,origin:String,epoch:String,owner_session:Option<String>,ceremony:Ceremony}
@@ -122,7 +122,7 @@ pub(super) async fn handle(s:&App,a:&Value,origin:&str,account:Option<&OwnerAcco
             let (_,keys)=load(&s.store,origin,k)?;
             ensure!(keys.len()<LIMIT,"passkey limit");
             let mut uid=[0u8;16];uid.copy_from_slice(&Sha256::digest(format!("bea-owner:{origin}:{k}").as_bytes())[..16]);
-            let (options,state)=w.start_passkey_registration(Uuid::from_bytes(uid),"owner","Bea owner",Some(keys.iter().map(|key|key.cred_id().clone()).collect()))?;
+            let (options,state)=w.start_passkey_registration(Uuid::from_bytes(uid),"owner","GhostAnswer owner",Some(keys.iter().map(|key|key.cred_id().clone()).collect()))?;
             let id=pending(origin,k,Some(digest(old.context("session cookie")?)),Ceremony::Register(state))?;
             Ok(response(StatusCode::OK,json!({"challenge_id":id,"options":options})))
         }

@@ -22,8 +22,27 @@ for (const file of walk(dist).filter(f => f.endsWith('.html'))) {
   }
 }
 
-// Every ./bea command in the guide exists.
+// Every command in the guide and on the public page exists, with the new name and with the earlier one.
+const landings = ['index.html', 'en/index.html'].map(read);
 const help = execFileSync('python3', [path.join(root, '../bea'), '--help'], {encoding: 'utf8'});
-const text = ['../README.md', ...fs.readdirSync(path.join(root, 'content')).map(f => 'content/' + f)].map(f => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
-for (const [, command] of text.matchAll(/\.\/bea ([a-z-]+)/g)) assert.ok(help.includes('./bea ' + command), 'Unknown command: ' + command);
-console.log('Tools, links and commands verified');
+assert.equal(execFileSync(path.join(root, '../ghostanswer'), ['--help'], {encoding: 'utf8'}), help, './ghostanswer runs ./bea');
+const text = ['../README.md', ...fs.readdirSync(path.join(root, 'content')).map(f => 'content/' + f)].map(f => fs.readFileSync(path.join(root, f), 'utf8')).concat(landings).join('\n');
+const commands = [...text.matchAll(/\.\/(?:bea|ghostanswer) ([a-z-]+)/g)].filter(([, command]) => command);
+assert.ok(commands.some(([full]) => full === './ghostanswer install'));
+for (const [full, command] of commands) assert.ok(help.includes('./ghostanswer ' + command), 'Unknown command: ' + full);
+
+// The public page: both languages, one name, the video only when it exists.
+for (const page of landings) {
+  assert.doesNotMatch(page, /\bbea\b/i, 'The earlier name is not on the public page');
+  for (const lang of ['it', 'en', 'x-default']) assert.ok(page.includes('hreflang="' + lang + '"'), lang);
+  assert.match(page, /id="level-propone"[^>]* checked/, 'Without scripts the page shows a draft');
+  assert.equal(page.includes('<video'), fs.existsSync(path.join(root, 'assets/demo.mp4')));
+}
+assert.ok(landings[0].includes('<html lang="it">') && landings[1].includes('<html lang="en">'));
+
+// The content security policy forbids inline styles and scripts.
+for (const file of walk(dist).filter(f => f.endsWith('.html'))) {
+  const html = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(html, /<[^>]+ style=|<style|<script(?![^>]* src=)|<[^>]+ on[a-z]+=/, 'Inline code in ' + file);
+}
+console.log('Tools, links, commands and public page verified');

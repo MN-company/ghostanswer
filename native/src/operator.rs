@@ -16,4 +16,4 @@ async fn home()->Response {
 }
 async fn script()->Response{ ([(header::CONTENT_TYPE,"application/javascript"),(header::CACHE_CONTROL,"no-store")],include_str!("../operator/operator.js")).into_response() }
 async fn style()->Response{ ([(header::CONTENT_TYPE,"text/css"),(header::CACHE_CONTROL,"no-store")],include_str!("../operator/operator.css")).into_response() }
-pub fn public_routes()->Router{Router::new().route("/",get(home)).route("/operator.js",get(script)).route("/operator.css",get(style)).route("/healthz",get(||async{"ok"})).route("/healthz/bea",get(crate::guardian::public_health))}
+pub fn public_routes()->Router{Router::new().route("/",get(home)).route("/operator.js",get(script)).route("/operator.css",get(style)).route("/healthz",get(||async{"ok"})).route("/healthz/bea",get(crate::guardian::public_health)).route("/healthz/bea/key",axum::routing::post(crate::guardian::outside::bark_key))}

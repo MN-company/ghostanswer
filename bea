@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Install and run your own Bea.
+"""Install and run your own GhostAnswer.
 
-  ./bea install          first installation: keys, containers, first-login link
-  ./bea update           newest version, same data
-  ./bea status           is it running, and where
-  ./bea link             a new first-login link (one hour)
-  ./bea reset-password   a link to choose a new password (one hour, one use)
-  ./bea sending on|off   let Bea send messages, or stop it
-  ./bea logs             follow the log
-  ./bea code reset|setup only print a code, for a server not managed by this command
+  ./ghostanswer install          first installation: keys, containers, first-login link
+  ./ghostanswer update           newest version, same data
+  ./ghostanswer status           is it running, and where
+  ./ghostanswer link             a new first-login link (one hour)
+  ./ghostanswer reset-password   a link to choose a new password (one hour, one use)
+  ./ghostanswer sending on|off   let Ghost send messages, or stop it
+  ./ghostanswer logs             follow the log
+  ./ghostanswer code reset|setup only print a code, for a server not managed by this command
 """
 import argparse
 import hashlib
@@ -48,7 +48,7 @@ def grant(now=None):
 
 def configuration(domain):
     if not domain_valid(domain):
-        raise ValueError("Use a hostname such as bea.example.com, without https:// or a path")
+        raise ValueError("Use a hostname such as ghost.example.com, without https:// or a path")
     return {
         "BEA_DOMAIN": domain,
         "DASHBOARD_ORIGIN": "https://" + domain,
@@ -71,7 +71,7 @@ def configuration(domain):
 def read(path=None):
     path = path or ENV
     if not path.is_file():
-        raise SystemExit("Bea is not installed here yet. Run ./bea install")
+        raise SystemExit("GhostAnswer is not installed here yet. Run ./ghostanswer install")
     lines = path.read_text().splitlines()
     return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
@@ -115,7 +115,7 @@ def prepare(values):
 
 
 def answers(domain, tries=1):
-    """What Bea says of itself through the public address. None when it does not answer."""
+    """What Ghost says of itself through the public address. None when it does not answer."""
     context = ssl.create_default_context()
     if domain == "localhost":
         # Caddy signs localhost with its own authority, unknown to Python.
@@ -138,12 +138,12 @@ def start(values):
         print(f"The containers are up but https://{values['BEA_DOMAIN']} does not answer yet.")
         if values["BEA_DOMAIN"] != "localhost":
             print("Check that the name points to this machine and that ports 80 and 443 are open.")
-        print("See ./bea logs")
+        print("See ./ghostanswer logs")
         raise SystemExit(1)
 
 
 def issue(name, fragment):
-    """Save a fresh code, restart Bea and print the private link."""
+    """Save a fresh code, restart Ghost and print the private link."""
     code, digest = grant()
     write(dict(read(), **{name: digest}))
     values = read()
@@ -155,7 +155,7 @@ def issue(name, fragment):
 
 def install(args):
     if ENV.exists():
-        raise SystemExit("Bea is already installed here. Use ./bea update, ./bea link or ./bea status.")
+        raise SystemExit("GhostAnswer is already installed here. Use ./ghostanswer update, ./ghostanswer link or ./ghostanswer status.")
     domain = args.domain
     if domain is None:
         domain = input("Hostname that points to this machine (Enter = only on this computer): ")
@@ -177,7 +177,7 @@ def resume(args):
     prepare(read())
     issue(SETUP, "setup")
     print("Choose a password, then scan the QR code with WhatsApp, Linked devices.")
-    print("Bea reads and prepares, but sends nothing until you run ./bea sending on")
+    print("Ghost reads and prepares, but sends nothing until you run ./ghostanswer sending on")
 
 
 def update(args):
@@ -199,7 +199,7 @@ def status(args):
     sending = values.get("V12_ENABLE_WRITES") == "1"
     print(f"\nDashboard  https://{domain}  {'answers' if state is not None else 'DOES NOT ANSWER'}")
     if state is not None and state.get("password_configured") is False:
-        print("First login still to do: ./bea link")
+        print("First login still to do: ./ghostanswer link")
     print(f"MCP        https://{domain}/mcp  (token: COPILOT_MCP_TOKEN in {ENV.relative_to(ROOT)})")
     print(f"Sending    {'on' if sending else 'off'}")
     if state is None:
@@ -210,7 +210,7 @@ def sending(args):
     value = "1" if args.state == "on" else "0"
     write(dict(read(), V12_ENABLE_WRITES=value, V12_ENABLE_AUTOPILOT=value))
     start(read())
-    print("Bea can send, only in the chats you allow in the dashboard." if value == "1" else "Bea sends nothing.")
+    print("Ghost can send, only in the chats you allow in the dashboard." if value == "1" else "Ghost sends nothing.")
 
 
 def code(args):
@@ -220,7 +220,7 @@ def code(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="./ghostanswer", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True, metavar="command")
     command = actions.add_parser("install")
     command.add_argument("--domain")
@@ -239,7 +239,7 @@ def main():
     try:
         args.run(args)
     except subprocess.CalledProcessError as error:
-        raise SystemExit(f"This step failed: {' '.join(map(str, error.cmd[:4]))}. Your configuration is kept; run ./bea link to resume.")
+        raise SystemExit(f"This step failed: {' '.join(map(str, error.cmd[:4]))}. Your configuration is kept; run ./ghostanswer link to resume.")
     except KeyboardInterrupt:
         raise SystemExit(130)
 

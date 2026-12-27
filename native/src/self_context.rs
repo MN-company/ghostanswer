@@ -65,6 +65,9 @@ impl Store{
    stage_preview(c,self_chat,"forget",id,preview)
   })
  }
+ pub(crate) fn pending_self_forget(&self,self_chat:&str)->Result<Option<String>>{
+  let mut c=self.read()?;Ok(sql_query("SELECT kind,id,revision FROM v18_self_forget WHERE self_chat=? AND expires_ms>?").bind::<Text,_>(self_chat).bind::<BigInt,_>(now()).load::<Forget>(&mut *c)?.pop().map(|r|r.id))
+ }
  pub(crate) fn take_self_forget(&self,self_chat:&str,id:&str,confirm_at:i64)->Result<Option<(String,String)>>{
   let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
    if !preview_confirmed(c,self_chat,"forget",id,confirm_at)?{return Ok(None)}
@@ -74,17 +77,54 @@ impl Store{
   })
  }
 }
+/// A reply ready for one person while another already waits: each keeps its own
+/// preview and is sent by answering "invia" to it. The item is the conversation it was written for.
+impl Store{
+ pub(crate) fn stage_side_draft(&self,self_chat:&str,id:&str,fp:&str,preview:&str)->Result<()>{
+  ensure!(!id.is_empty()&&!fp.is_empty()&&!preview.is_empty(),"draft context required");stage_preview(&mut *self.0.lock()?,self_chat,&format!("draft:{id}"),fp,preview)
+ }
+ pub(crate) fn side_drafts(&self,self_chat:&str)->Result<Vec<(String,String)>>{
+  let mut c=self.read()?;Ok(sql_query("SELECT substr(purpose,7) AS kind,item AS id,'' AS revision FROM v18_self_preview WHERE self_chat=? AND purpose LIKE 'draft:%' AND accepted_ms>0 AND expires_ms>?").bind::<Text,_>(self_chat).bind::<BigInt,_>(now()).load::<Forget>(&mut *c)?.into_iter().map(|r|(r.kind,r.id)).collect())
+ }
+ pub(crate) fn take_side_draft(&self,self_chat:&str,id:&str,fp:&str,confirm_at:i64)->Result<bool>{
+  let purpose=format!("draft:{id}");let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
+   if !preview_confirmed(c,self_chat,&purpose,fp,confirm_at)?{return Ok(false)}
+   delete_preview(c,self_chat,&purpose)?;Ok(true)
+  })
+ }
+ /// Which preview this text was: "draft" or "draft:<id>".
+ pub(crate) fn preview_of(&self,self_chat:&str,text:&str)->Result<Option<String>>{
+  let mut c=self.read()?;Ok(sql_query("SELECT purpose AS kind,item AS id,'' AS revision FROM v18_self_preview WHERE self_chat=? AND digest=? AND expires_ms>?").bind::<Text,_>(self_chat).bind::<Text,_>(digest(text)).bind::<BigInt,_>(now()).load::<Forget>(&mut *c)?.pop().map(|r|r.kind))
+ }
+}
+/// An appointment shown to the owner, waiting for "aggiungi". `item` is the saved
+/// record with its revision, so what is added is exactly what was shown.
+impl Store{
+ pub(crate) fn stage_self_event(&self,self_chat:&str,item:&str,preview:&str)->Result<()>{
+  ensure!(!item.is_empty()&&!preview.is_empty(),"event preview required");stage_preview(&mut *self.0.lock()?,self_chat,"event",item,preview)
+ }
+ pub(crate) fn pending_self_event(&self,self_chat:&str)->Result<Option<String>>{
+  #[derive(QueryableByName)]struct Item{#[diesel(sql_type=Text)]item:String}
+  let mut c=self.read()?;Ok(sql_query("SELECT item FROM v18_self_preview WHERE self_chat=? AND purpose='event' AND expires_ms>?").bind::<Text,_>(self_chat).bind::<BigInt,_>(now()).load::<Item>(&mut *c)?.pop().map(|r|r.item))
+ }
+ pub(crate) fn take_self_event(&self,self_chat:&str,item:&str,confirm_at:i64)->Result<bool>{
+  let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
+   if !preview_confirmed(c,self_chat,"event",item,confirm_at)?{return Ok(false)}
+   delete_preview(c,self_chat,"event")?;Ok(true)
+  })
+ }
+}
 fn stage_preview(c:&mut SqliteConnection,self_chat:&str,purpose:&str,id:&str,preview:&str)->Result<()>{
  let full=format!("{}{preview}",crate::command_engine::PREFIX);
- sql_query("INSERT INTO v18_self_preview(self_chat,purpose,item,digest,accepted_ms,expires_ms) VALUES(?,?,?,?,0,?) ON CONFLICT(self_chat,purpose) DO UPDATE SET item=excluded.item,digest=excluded.digest,accepted_ms=0,expires_ms=excluded.expires_ms").bind::<Text,_>(self_chat).bind::<Text,_>(purpose).bind::<Text,_>(id).bind::<Text,_>(digest(&full)).bind::<BigInt,_>(now()+if purpose=="draft"{DRAFT_TTL}else{TTL}).execute(c)?;Ok(())
+ sql_query("INSERT INTO v18_self_preview(self_chat,purpose,item,digest,accepted_ms,expires_ms) VALUES(?,?,?,?,0,?) ON CONFLICT(self_chat,purpose) DO UPDATE SET item=excluded.item,digest=excluded.digest,accepted_ms=0,expires_ms=excluded.expires_ms").bind::<Text,_>(self_chat).bind::<Text,_>(purpose).bind::<Text,_>(id).bind::<Text,_>(digest(&full)).bind::<BigInt,_>(now()+if purpose!="forget"{DRAFT_TTL}else{TTL}).execute(c)?;Ok(())
 }
 fn preview_confirmed(c:&mut SqliteConnection,self_chat:&str,purpose:&str,id:&str,confirm_at:i64)->Result<bool>{
  Ok(sql_query("SELECT COUNT(*) AS n FROM v18_self_preview WHERE self_chat=? AND purpose=? AND item=? AND accepted_ms>0 AND accepted_ms<? AND expires_ms>?").bind::<Text,_>(self_chat).bind::<Text,_>(purpose).bind::<Text,_>(id).bind::<BigInt,_>(confirm_at).bind::<BigInt,_>(now()).get_result::<Count>(c)?.n==1)
 }
 fn delete_preview(c:&mut SqliteConnection,self_chat:&str,purpose:&str)->Result<()>{sql_query("DELETE FROM v18_self_preview WHERE self_chat=? AND purpose=?").bind::<Text,_>(self_chat).bind::<Text,_>(purpose).execute(c)?;Ok(())}
 #[cfg(test)]mod tests{use super::*;
- #[test]fn focus_is_exact_and_confirmation_once(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("self.db");{let s=Store::open(&path).unwrap();s.set_self_focus("123@lid","456@lid").unwrap();s.stage_self_draft("123@lid","456@lid","draft-a","fp-a","fixture preview").unwrap();assert!(!s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());s.self_preview_accepted("123@lid","Bea — fixture preview").unwrap();assert!(s.self_focus("789@lid").unwrap().is_none());}let s=Store::open(&path).unwrap();assert!(!s.take_self_draft("123@lid","789@lid","draft-a","fp-a",now()+1000).unwrap());assert!(s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());assert!(!s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());s.clear_self_focus("123@lid",None).unwrap();assert!(s.self_focus("123@lid").unwrap().is_none());}
+ #[test]fn focus_is_exact_and_confirmation_once(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("self.db");{let s=Store::open(&path).unwrap();s.set_self_focus("123@lid","456@lid").unwrap();s.stage_self_draft("123@lid","456@lid","draft-a","fp-a","fixture preview").unwrap();assert!(!s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());s.self_preview_accepted("123@lid","Ghost — fixture preview").unwrap();assert!(s.self_focus("789@lid").unwrap().is_none());}let s=Store::open(&path).unwrap();assert!(!s.take_self_draft("123@lid","789@lid","draft-a","fp-a",now()+1000).unwrap());assert!(s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());assert!(!s.take_self_draft("123@lid","456@lid","draft-a","fp-a",now()+1000).unwrap());s.clear_self_focus("123@lid",None).unwrap();assert!(s.self_focus("123@lid").unwrap().is_none());}
  #[test]fn generated_echo_guard_is_content_bound(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();s.mark_self_generated("fixture outgoing").unwrap();let mut c=s.0.lock().unwrap();assert!(generated(&mut c,"fixture outgoing").unwrap());assert!(!generated(&mut c,"different fixture").unwrap());}
 }
 
-#[cfg(test)]mod forget_tests{use super::*;#[test]fn forget_requires_matching_accepted_preview_and_new_confirmation(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let chat="123@lid";st.stage_self_forget(chat,"memory","fixture-memory-id","revision","delete preview").unwrap();assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());st.self_preview_accepted(chat,"Bea — other preview").unwrap();assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());st.self_preview_accepted(chat,"Bea — delete preview").unwrap();assert!(st.take_self_forget(chat,"other-memory-id",now()+1000).unwrap().is_none());assert!(st.take_self_forget(chat,"fixture-memory-id",now()-1000).unwrap().is_none());assert_eq!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap(),Some(("memory".into(),"revision".into())));assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());}}
+#[cfg(test)]mod forget_tests{use super::*;#[test]fn forget_requires_matching_accepted_preview_and_new_confirmation(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let chat="123@lid";assert!(st.pending_self_forget(chat).unwrap().is_none());st.stage_self_forget(chat,"memory","fixture-memory-id","revision","delete preview").unwrap();assert_eq!(st.pending_self_forget(chat).unwrap().as_deref(),Some("fixture-memory-id"));assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());st.self_preview_accepted(chat,"Ghost — other preview").unwrap();assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());st.self_preview_accepted(chat,"Ghost — delete preview").unwrap();assert!(st.take_self_forget(chat,"other-memory-id",now()+1000).unwrap().is_none());assert!(st.take_self_forget(chat,"fixture-memory-id",now()-1000).unwrap().is_none());assert_eq!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap(),Some(("memory".into(),"revision".into())));assert!(st.take_self_forget(chat,"fixture-memory-id",now()+1000).unwrap().is_none());}}

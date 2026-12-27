@@ -23,26 +23,34 @@ struct Plugin { id: &'static str, name: &'static str, about: &'static str, peopl
 
 const ON: &[(&str, &str)] = &[(NONE, "No"), ("full", "Sì")];
 const PLUGINS: &[Plugin] = &[
-    Plugin { id: "calendar", name: "Calendario", about: "Bea guarda i tuoi impegni.", people: People::Known, permissions: &[
+    Plugin { id: "calendar", name: "Calendario", about: "Ghost guarda i tuoi impegni.", people: People::Known, permissions: &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "chats", label: "Nelle chat", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero o a lezione"), ("full", "Anche gli impegni")] },
         Permission { key: "calls", label: "Nelle telefonate", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero"), ("full", "Anche gli impegni")] },
         Permission { key: "write", label: "Aggiunge impegni", default: NONE, options: &[(NONE, "No"), ("ask", "Dopo il tuo ok")] },
     ] },
-    Plugin { id: "gmail", name: "Gmail", about: "Bea legge la posta. Non può inviare, cancellare o segnare come letto.", people: People::Chosen, permissions: &[
+    Plugin { id: "gmail", name: "Gmail", about: "Ghost legge la posta. Non può inviare, cancellare o segnare come letto.", people: People::Chosen, permissions: &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "chats", label: "Nelle chat", default: NONE, options: &[(NONE, "No"), ("ask", "Dopo il tuo ok"), ("full", "Sì")] },
         Permission { key: "calls", label: "Nelle telefonate", default: NONE, options: ON },
     ] },
-    Plugin { id: "contacts", name: "Rubrica", about: "Bea riconosce le persone dai nomi della tua rubrica iCloud.", people: People::Nobody, permissions: &[
+    Plugin { id: "contacts", name: "Rubrica", about: "Ghost riconosce le persone dai nomi della tua rubrica iCloud.", people: People::Nobody, permissions: &[
         Permission { key: "use", label: "Usa la rubrica", default: NONE, options: ON },
     ] },
-    Plugin { id: "notifications", name: "Notifiche", about: "Bea ti avvisa sul telefono con Bark.", people: People::Nobody, permissions: &[
+    Plugin { id: "notifications", name: "Notifiche", about: "Ghost ti avvisa sul telefono con Bark.", people: People::Nobody, permissions: &[
         Permission { key: "use", label: "Manda notifiche", default: NONE, options: ON },
         Permission { key: "previews", label: "Mostra il testo dei messaggi", default: NONE, options: ON },
     ] },
-    Plugin { id: "search", name: "Ricerca web", about: "Bea cerca informazioni pubbliche, senza nomi né dati privati.", people: People::Nobody, permissions: &[
+    Plugin { id: "search", name: "Ricerca web", about: "Ghost cerca informazioni pubbliche, senza nomi né dati privati.", people: People::Nobody, permissions: &[
+        Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "calls", label: "Nelle telefonate", default: "full", options: ON },
+    ] },
+    // Nothing here holds without the key, and only the owner creates it.
+    Plugin { id: "api", name: "API", about: "Collega Ghost a n8n, Zapier, Make o ai tuoi script. Scrivono solo a te e dove Ghost risponde da solo.", people: People::Nobody, permissions: &[
+        Permission { key: "send", label: "Manda messaggi", default: "full", options: ON },
+        Permission { key: "read", label: "Legge le chat", default: "approved", options: &[(NONE, "No"), ("approved", "Chat di Ghost"), ("full", "Tutte")] },
+        Permission { key: "memories", label: "Legge le memorie", default: "full", options: ON },
+        Permission { key: "events", label: "Avvisa quando succede qualcosa", default: "full", options: ON },
     ] },
 ];
 fn plugin(id: &str) -> Option<&'static Plugin> { PLUGINS.iter().find(|p| p.id == id) }
@@ -75,11 +83,13 @@ pub fn level(st: &Store, id: &str, place: Place, ids: &[String]) -> &'static str
 pub fn allows(st: &Store, id: &str, place: Place, ids: &[String]) -> Access {
     match level(st, id, place, ids) { "full" => Access::Full, "busy" => Access::Busy, _ => Access::None }
 }
-/// Events are written one by one, each after the owner approved it.
-pub fn may_book(st: &Store) -> bool {
-    let write = plugin("calendar").and_then(|p| p.permissions.iter().find(|x| x.key == "write"));
-    st.dash_setting(SETTING).ok().zip(write).is_some_and(|(all, w)| chosen(w, &all["calendar"]["write"]) == "ask")
+/// A permission that has nothing to do with places or people.
+pub fn setting(st: &Store, id: &str, key: &str) -> &'static str {
+    let permission = plugin(id).and_then(|p| p.permissions.iter().find(|x| x.key == key));
+    st.dash_setting(SETTING).ok().zip(permission).map_or(NONE, |(all, x)| chosen(x, &all[id][key]))
 }
+/// Events are written one by one, each after the owner approved it.
+pub fn may_book(st: &Store) -> bool { setting(st, "calendar", "write") == "ask" }
 
 fn state(connected: bool, attention: bool) -> &'static str { if attention { "attention" } else if connected { "on" } else { "missing" } }
 /// Everything the settings page needs, so that a new plugin needs no new page.
@@ -96,6 +106,7 @@ pub async fn status(s: &App) -> Result<Value> {
                 account("google", "Google", "GOOGLE_OAUTH", google_state(&google["connected"], false))],
             "gmail" => vec![account("google", "Google", "GOOGLE_OAUTH", google_state(&google["mail"], google["mail_failing"] == true))],
             "contacts" => vec![account("icloud", "iCloud", "ICLOUD_CONTACTS", state(contacts["configured"] == true, contacts["enabled"] == true && contacts["last_result"]["ok"] == false))],
+            "api" => vec![],
             "notifications" => vec![account("bark", "Bark", "WACOPILOT_BARK_DEVICE_KEY", state(bark["configured"] == true, false))],
             _ => vec![account("openrouter", "OpenRouter", "OPENROUTER_API_KEY", state(crate::config::ai(), false))],
         };
@@ -107,15 +118,16 @@ pub async fn status(s: &App) -> Result<Value> {
         };
         let permissions = p.permissions.iter().map(|x| json!({"key":x.key,"label":x.label,"value":value(x),
             "options":x.options.iter().map(|(v, l)| json!({"value":v,"label":l})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        let is = |w: &str| accounts.iter().any(|a| a["state"] == w);
-        let state = if !is("on") { if is("attention") { "attention" } else { "missing" } } else if permissions.iter().all(|x| x["value"] == NONE) { "off" } else { "on" };
+        let is = |w: &str| if p.id == "api" { w == state(crate::api::configured(&s.store), crate::api::failing(&s.store)) } else { accounts.iter().any(|a| a["state"] == w) };
+        let shown = if !is("on") { if is("attention") { "attention" } else { "missing" } } else if permissions.iter().all(|x| x["value"] == NONE) { "off" } else { "on" };
         let people = if p.people == People::Nobody { Value::Null } else {
             let list = &saved[p.id]["people"];
             let who = if list.is_array() { list.clone() } else if p.people == People::Known { json!("known") } else { json!([]) };
             let names = who.as_array().into_iter().flatten().filter_map(Value::as_str).map(|j| (j.to_owned(), json!(s.store.memory_contact_name(j).unwrap_or_default()))).collect::<serde_json::Map<_, _>>();
             json!({"value":who,"names":names,"can_be_known":p.people == People::Known})
         };
-        json!({"id":p.id,"name":p.name,"about":p.about,"state":state,"accounts":accounts,"permissions":permissions,"people":people})
+        let api = if p.id == "api" { crate::api::status(&s.store).unwrap_or(Value::Null) } else { Value::Null };
+        json!({"api":api,"id":p.id,"name":p.name,"about":p.about,"state":shown,"accounts":accounts,"permissions":permissions,"people":people})
     }).collect::<Vec<_>>();
     Ok(json!({"plugins":rows}))
 }
@@ -176,6 +188,8 @@ mod tests {
         assert_eq!(allows(&st, "calendar", Place::Chat, &ids("1@lid")), Access::Busy);
         assert_eq!(allows(&st, "calendar", Place::CallOut, &ids("1@lid")), Access::Busy);
         assert_eq!(allows(&st, "search", Place::CallIn, &[]), Access::Full);
+        assert_eq!(allows(&st, "search", Place::Owner, &[]), Access::Full);
+        assert_eq!(allows(&st, "search", Place::Chat, &ids("1@lid")), Access::None);
         assert!(!may_book(&st));
     }
     #[test]

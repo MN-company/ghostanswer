@@ -364,8 +364,9 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "pause_all"=>{let p=a["paused"].as_bool().context("invalid pause")?;if !p{ensure!(s.writes&&super::autopilot::enabled(),"automation disabled in runtime");}s.store.set_pause(p)?;Ok(json!({"ok":true}))}
         "reply_feed"|"events"=>{let j=if a["jid"].is_string(){Some(jid(&a)?)}else{None};Ok(json!(s.store.dash_feed(j.as_deref(),j.is_none())?))}
         "open_loops"=>crate::proactive::status(&s.store,
-            // The page never waits for Gmail: the proactive worker keeps the list fresh.
-            tokio::time::timeout(std::time::Duration::from_secs(2),crate::proactive::mail_loops(&s)).await.unwrap_or_else(|_|Ok(vec![]))?,chrono::Utc::now().timestamp_millis()),
+            // The page never waits for Gmail or the calendar: the proactive worker keeps both fresh.
+            {let short=std::time::Duration::from_secs(2);let (mail,agenda)=tokio::join!(tokio::time::timeout(short,crate::proactive::mail_loops(&s)),tokio::time::timeout(short,crate::proactive::agenda_loops(&s)));
+             [mail.unwrap_or_else(|_|Ok(vec![]))?,agenda.unwrap_or_else(|_|Ok(vec![]))?].concat()},chrono::Utc::now().timestamp_millis()),
         "open_loop_done"=>crate::proactive::complete(&s.store,a["key"].as_str().context("key required")?,chrono::Utc::now().timestamp_millis()),
         "open_loop_dismiss"=>crate::proactive::dismiss(&s.store,a["key"].as_str().context("key required")?,chrono::Utc::now().timestamp_millis()),
         "v18_memory_schedule"=>crate::memory_backfill::batch_schedule(&s.store),
@@ -375,6 +376,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "brain"=>Ok(super::brain::status(&s.store)),
         "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
         "decisions"=>super::corrections::decisions(&s.store,&a),
+        "decision_context"=>super::corrections::context(&s.store,&a),
         "answer_teach"=>super::corrections::teach(&s.store,&jid(&a)?,a["mid"].as_str().context("message required")?,a["event_updated_ms"].as_i64().context("event revision required")?,a["answer"].as_str().unwrap_or(""),a["note"].as_str().unwrap_or(""),a["everywhere"]==true),
         "correction_forget"=>super::corrections::forget(&s.store,&jid(&a)?,a["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=300).context("correction required")?),
         "brain_configure"=>super::brain::configure(&s.store,&a),
@@ -482,6 +484,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "voice_google_disconnect"=>rpc(&s,"google_calendar_disconnect",json!({})).await,
         "plugins"=>crate::plugins::status(&s).await,
         "plugins_save"=>crate::plugins::save(s,&a).await,
+        "api_status"=>crate::api::status(&s.store),
+        "api_key_create"|"api_key_remove"|"api_events_save"|"api_events_test"=>crate::api::invoke(&s,action,&a).await,
         "bark_status"|"bark_save"|"bark_test"=>super::bark::invoke(&s,action,&a).await,
         "icloud_contacts_status"|"icloud_contacts_save"|"icloud_contacts_sync"=>super::contacts_icloud::invoke(s,action,&a).await,
         _=>bail!("unknown dashboard action")
@@ -802,7 +806,7 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         let row=|v:&Value,id:&str|v["plugins"].as_array().unwrap().iter().find(|p|p["id"]==id).unwrap().clone();
         let value=|p:&Value,k:&str|p["permissions"].as_array().unwrap().iter().find(|x|x["key"]==k).unwrap()["value"].clone();
         let v=f.post(&mut jar,ORIGIN,"plugins",json!({}),own).await.1;
-        assert_eq!(v["plugins"].as_array().unwrap().len(),5);
+        assert_eq!(v["plugins"].as_array().unwrap().len(),6);
         assert_eq!((value(&row(&v,"calendar"),"calls"),value(&row(&v,"gmail"),"calls"),row(&v,"gmail")["people"]["value"].clone()),(json!("busy"),json!("none"),json!([])));
         assert_eq!(row(&v,"gmail")["state"],"missing");
         let v=f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","permissions":{"calls":"full"},"people":["393330000000"]}),own).await.1;
@@ -810,6 +814,51 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         assert_eq!(value(&row(&v,"calendar"),"calls"),"busy");
         assert_ne!(f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","people":"known"}),own).await.0,200);
         assert_eq!(f.post(&mut jar,ORIGIN,"plugins",json!({}),own).await.1,v);
+    }
+    #[tokio::test]
+    async fn the_api_opens_with_its_own_key_and_closes_when_it_goes(){
+        let f=Fixture::new().await;let mut jar=BTreeMap::new();let own=Some(f.app.token.as_str());
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base=format!("http://{}/api/v1",listener.local_addr().unwrap());
+        let routes=crate::api::routes(f.app.clone());let server=tokio::spawn(async move{axum::serve(listener,routes).await.unwrap()});
+        let get=|path:&'static str,key:String|{let r=f.client.get(format!("{base}{path}")).bearer_auth(key);async move{let r=r.send().await.unwrap();(r.status().as_u16(),r.json::<Value>().await.unwrap())}};
+        let send=|body:Value,key:String|{let r=f.client.post(format!("{base}/messages")).bearer_auth(key).json(&body);async move{let r=r.send().await.unwrap();(r.status().as_u16(),r.json::<Value>().await.unwrap())}};
+        // Without a key nothing opens it, not even the credentials of the other doors.
+        for k in ["wrong".to_owned(),f.app.token.clone(),f.app.mcp_token.clone()]{assert_eq!(get("",k).await.0,401);}
+        assert_eq!(f.post(&mut jar,ORIGIN,"api_key_create",json!({"confirmed":true}),None).await.0,401);
+        assert_ne!(f.post(&mut jar,ORIGIN,"api_key_create",json!({}),own).await.0,200);
+        let v=f.post(&mut jar,ORIGIN,"api_key_create",json!({"confirmed":true}),own).await.1;
+        let key=v["secret"].as_str().unwrap().to_owned();
+        assert!(key.starts_with("bea_")&&!f.app.store.dash_setting("api").unwrap().to_string().contains(&key));
+        assert!(f.post(&mut jar,ORIGIN,"api_status",json!({}),own).await.1["secret"].is_null());
+        assert_eq!(get("",key.clone()).await.1["can"]["send"],true);
+        assert_eq!(f.post(&mut jar,ORIGIN,"plugins",json!({}),Some(&key)).await.0,401);
+        let chat="393330000000@s.whatsapp.net";
+        f.app.store.ingest(crate::store::Message{chat:chat.into(),id:"a".into(),sender:chat.into(),timestamp:chrono::Utc::now().timestamp_millis().to_string(),own:0,text:"ciao".into()}).unwrap();
+        assert_eq!(get("/messages?chat=%2B39%20333%20000%200000",key.clone()).await.1["error"],"chat_not_readable");
+        let r=crate::assistant::hash(&f.app.store.policy(chat).unwrap());f.app.store.set_person_level(chat,"propone",&r).unwrap();
+        assert_eq!(get("/messages?chat=%2B39%20333%20000%200000",key.clone()).await.1["messages"][0]["text"],"ciao");
+        assert_eq!(get("/chats",key.clone()).await.1["chats"][0]["can_write"],false);
+        assert_eq!(get("/messages",key.clone()).await.0,400);
+        assert_eq!(get("/memories?limit=0",key.clone()).await.0,400);
+        assert_eq!(send(json!({"to":"393330000000","text":"ciao"}),key.clone()).await.1["error"],"chat_not_authorised");
+        assert_eq!(send(json!({"to":"Fixture","text":"ciao"}),key.clone()).await.1["error"],"invalid_chat");
+        assert_eq!(send(json!({"to":"393330000000"}),key.clone()).await.1["error"],"invalid_request");
+        // Allowed at last, but WhatsApp is not connected here and nothing leaves.
+        let r=crate::assistant::hash(&f.app.store.policy(chat).unwrap());f.app.store.set_person_level(chat,"risponde",&r).unwrap();
+        let (status,v)=send(json!({"to":"393330000000","text":"ciao"}),key.clone()).await;
+        assert!(matches!((status,v["error"].as_str()),(503,Some("whatsapp_offline"))|(403,Some("paused"))),"{status} {v}");
+        f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"api","permissions":{"send":"none","memories":"none"}}),own).await;
+        assert_eq!(send(json!({"to":"393330000000","text":"ciao"}),key.clone()).await.1["error"],"permission_off");
+        assert_eq!(get("/memories",key.clone()).await.1["error"],"permission_off");
+        assert_ne!(f.post(&mut jar,ORIGIN,"api_events_save",json!({"url":"http://localhost/x"}),own).await.0,200);
+        assert_eq!(f.post(&mut jar,ORIGIN,"api_events_save",json!({"url":"https://n8n.example.test/x"}),own).await.1["events_url"],"https://n8n.example.test/x");
+        // A new key closes the old one; removing it closes everything.
+        let fresh=f.post(&mut jar,ORIGIN,"api_key_create",json!({"confirmed":true}),own).await.1["secret"].as_str().unwrap().to_owned();
+        assert_eq!((get("",key).await.0,get("",fresh.clone()).await.0),(401,200));
+        f.post(&mut jar,ORIGIN,"api_key_remove",json!({"confirmed":true}),own).await;
+        assert_eq!(get("",fresh).await.0,401);
+        server.abort();
     }
     #[tokio::test]
     async fn full_password_master_key_and_passkey_http_flow(){

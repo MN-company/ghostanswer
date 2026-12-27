@@ -144,6 +144,11 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .said .entry-head{margin:0;align-items:center;min-height:28px}
 .said-body{display:grid;gap:6px}
 .said-body .bubble{margin-top:0}
+.talk,.spot{display:grid;gap:6px}
+.talk>.quiet{justify-self:start;font-size:13px;padding:3px 8px;min-height:28px}
+/* The message Bea decided on, with what she did, stands out from the talk around it. */
+.spot{border-left:2px solid var(--accent);background:var(--side);border-radius:0 10px 10px 0;padding:10px 12px;margin:4px 0}
+.spot .bubble.theirs{background:var(--bg);box-shadow:inset 0 0 0 1px var(--line)}
 .said-body .who{margin:4px 0 -2px}
 .said-body .who.muted{text-align:left;margin:0}
 .bubble.yours{background:none;border:1px solid var(--accent)}
@@ -249,6 +254,9 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .plugin-people{border-top:1px solid var(--line);padding-bottom:12px}
 .plugin-people:empty{display:none}
 .plugin-people input{max-width:320px}
+.api-example{padding:10px 0;font-size:14px}
+.api-example+.api-example{border-top:1px solid var(--line)}
+.api-example code{display:block;margin-top:4px;font-size:13px;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
 .fold .connection-card{border:0;padding:0}
 .fold .connection-card-head{display:none}
 .fold .connection-card-form{max-width:420px;margin-top:4px}
@@ -363,7 +371,7 @@ progress::-moz-progress-bar{background:var(--ink)}
 
 /* Visual cover only: signing out is what closes the session. */
 html.privacy-shield-active body>*{visibility:hidden!important}
-html.privacy-shield-active body::before{content:"Bea";position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);font-weight:600;font-size:22px;z-index:99;pointer-events:none}
+html.privacy-shield-active body::before{content:"GhostAnswer";position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);font-weight:600;font-size:22px;z-index:99;pointer-events:none}
 
 @media(max-width:1099px){
 .today,.learn{grid-template-columns:minmax(0,1fr)}

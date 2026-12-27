@@ -25,21 +25,32 @@ Actions, only when they serve the owner:
 - preference: how the owner wants you to behave, in "text".
 - remind: "text" is what to do, "at" is an ISO 8601 date-time with offset in the owner's timezone.
 - draft: "person" is the recipient, "text" says what the message must achieve. At most one.
+- event: an appointment for the owner's calendar: "text" is the title, "at" the start (ISO 8601 with offset), "hours" how long, "place" and "calendar" only if known. The system shows it and adds it when the owner writes "aggiungi". Only when "may_add_events" is true; otherwise, if the owner asks for it, return the action anyway and the system explains how to allow it. An appointment already in the agenda is not added again.
 - done: the open loop in "ref" is finished. dismiss: the owner does not care about the open loop in "ref"."#;
-const ANSWER: &str = r#"The owner has just written to you: see OWNER_MESSAGE. Answer it. If you need messages or facts that are not in the evidence, leave "say" empty and ask for them in "lookups": "person" for one chat, "query" for words to search, both when useful. For the owner's email use "mail": it is a Gmail search, for instance "from:rossi preventivo newer_than:30d". You can read email, not send, delete or mark it: say so when asked. Look things up before saying you do not know. When the owner asks for advice, give an opinion and the reason, not a list of options."#;
+const ANSWER: &str = r#"The owner has just written to you: see OWNER_MESSAGE. Answer it. If you need messages or facts that are not in the evidence, leave "say" empty and ask for them in "lookups": "person" for one chat, "query" for words to search, both when useful. For the owner's email use "mail": it is a Gmail search, for instance "from:rossi preventivo newer_than:30d". For anything public or recent (weather, opening hours, prices, news, transport, strikes) use "web": one standalone question, with the city and the date when they matter, and never names of private people, numbers or facts about the owner. You can read email, not send, delete or mark it: say so when asked. Look things up before saying you do not know. When the owner asks for advice, give an opinion and the reason, not a list of options.
+There are no commands: the owner asks in plain words, sometimes calling you "Ghost", "@Ghost" or by your old name "Bea", or with an old habit such as "start Marco" (answer Marco's chat again) or "status". REPLYING_TO is the message the owner is replying to: the request is usually about it. A file or photo sent earlier can be read only if the owner replies to it: say so when needed.
+"bea" is your own state, and "bea_here" in a lookup is what you do in that person's chat: use them when the owner asks how you are doing, where you answer, or why you did or did not reply. Say it in plain words, never print field names or codes.
+More actions:
+- pause: stop answering one "person", with "hours" (0.5 is half an hour) when the owner gives a duration.
+- resume: answer that "person" again, when the owner asks for it.
+- forget: the owner wants a memory deleted; "ref" is its id. If it is not in the evidence, look it up first. The system shows it and asks for confirmation.
+Return at most one among draft, forget and event.
+To stop altogether the owner writes "fermati", and "riprendi" to start again: you cannot do it, tell the owner the word. When the owner asks what you can do, answer with a few examples in plain words."#;
 const START: &str = r#"Nobody asked you anything: decide whether to start a conversation. NEW_LOOPS are things still open. Write only what a thoughtful assistant would interrupt the owner for: something the owner would regret missing, a deadline, a person waiting for a real answer, or a concrete way to save time. There is no quota in either direction: say nothing if nothing is worth it, and say everything that is. Put related things in one message, the most important first, with a suggestion for each. Judge every item from its messages: many need no answer.
+Think ahead, with what you know of the owner's life. A "birthday": suggest wishes in the owner's way, or a present if it is days away and the person is close; one marked "probabile" is a guess, say so. A "conflict": say which one to move and offer the message for whoever must know; a deadline that falls during an appointment is not a clash. An "event": speak only if something must be prepared, brought, left earlier for or told to someone, or if messages or mail say something about it that the owner may have missed; routine ones such as usual lessons need nothing. "quiet": only for people the owner cares about, with a real reason or topic to write. "told_before" means you already said it: change angle, propose the next step, or let it go. If an appointment agreed in a chat is missing from the agenda, offer to add it with an "event" action.
+Before speaking you may look things up once: leave "say" and "actions" empty and fill "lookups" with "person", "query", "mail" (a Gmail search) or "web" (one public question, without private names or facts), for instance the weather or a strike on the day of a trip. Do it only when the answer would change what you say.
 Learn from FEEDBACK: kinds often dismissed need a higher bar.
-For every key in NEW_LOOPS return exactly one action with "ref" equal to that key: "tell" if your message covers it, "hold" with "hours" if it may matter later, "dismiss" if it needs nothing. You may add one "draft" when the best next step is clearly a message."#;
-const MORNING: &str = r#"MORNING_BRIEF is true: also open the owner's day in a few lines. Today's appointments, what expires, who is waiting, and one suggestion that puts the day in order. Skip whatever is empty. If there is really nothing, say nothing."#;
+For every key in NEW_LOOPS return exactly one action with "ref" equal to that key: "tell" if your message covers it, "hold" with "hours" if it may matter later, "dismiss" if it needs nothing. You may add one "draft" or one "event" when the best next step is clearly a message."#;
+const MORNING: &str = r#"MORNING_BRIEF is true: also open the owner's day in a few lines. Today's appointments, birthdays, clashes of the next days, what expires, who is waiting, and one suggestion that puts the day in order. Skip whatever is empty. If there is really nothing, say nothing."#;
 
 fn schema() -> Value {
     let text = json!({"type":"STRING"});
     json!({"type":"OBJECT","required":["say","lookups","actions"],"properties":{
         "say":text,
-        "lookups":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"person":text,"query":text,"mail":text}}},
+        "lookups":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"person":text,"query":text,"mail":text,"web":text}}},
         "actions":{"type":"ARRAY","items":{"type":"OBJECT","required":["type"],"properties":{
-            "type":{"type":"STRING","enum":["remember","preference","remind","draft","done","dismiss","hold","tell"]},
-            "text":text,"person":text,"at":text,"ref":text,"hours":{"type":"NUMBER"}}}}}})
+            "type":{"type":"STRING","enum":["remember","preference","remind","draft","done","dismiss","hold","tell","pause","resume","forget","event"]},
+            "text":text,"person":text,"at":text,"ref":text,"place":text,"calendar":text,"hours":{"type":"NUMBER"}}}}}})
 }
 async fn think(st: &Store, task: &str, evidence: &Value) -> Result<Value> {
     let mut models = vec![crate::provider_http::expert_model(st, false)?];
@@ -69,6 +80,7 @@ async fn think(st: &Store, task: &str, evidence: &Value) -> Result<Value> {
 pub(crate) fn zone(st: &Store) -> chrono_tz::Tz {
     crate::organizer::settings(st)["timezone"].as_str().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::Europe::Rome)
 }
+pub(crate) fn weekday(d: chrono::NaiveDate) -> &'static str { ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"][d.weekday().num_days_from_monday() as usize] }
 fn local(ms: i64, tz: chrono_tz::Tz) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&tz).format("%Y-%m-%d %H:%M %a").to_string()).unwrap_or_default()
 }
@@ -108,21 +120,24 @@ fn preferences(st: &Store) -> Result<Vec<Value>> {
     Ok(facts(st, &st.owner_memory_candidates(None)?.into_iter().filter(|r| r["data"]["category"] == "assistant_preference").collect::<Vec<_>>()))
 }
 fn brief_loops(rows: &[Value], tz: chrono_tz::Tz) -> Vec<Value> {
-    rows.iter().map(|v| json!({"key":v["key"],"kind":v["kind"],"person":v["person"],"text":v["title"],"when":local(v["at_ms"].as_i64().unwrap_or(0),tz),"unconfirmed":v["to_confirm"],"state":v["state"]})).collect()
+    rows.iter().map(|v| json!({"key":v["key"],"kind":v["kind"],"person":v["person"],"text":v["title"],"when":local(v["at_ms"].as_i64().unwrap_or(0),tz),"unconfirmed":v["to_confirm"],"state":v["state"],"told_before":v["told_at"]})).collect()
 }
 fn mine(st: &Store, plugin: &str) -> bool { crate::plugins::allows(st, plugin, crate::plugins::Place::Owner, &[]) == crate::plugins::Access::Full }
 async fn base(s: &App, loops: &[Value], tz: chrono_tz::Tz) -> Result<Value> {
-    let agenda = if mine(&s.store, "calendar") { crate::calendar::owner_agenda(&s.calendar, 7).await } else { json!({"turned_off_by_owner":true}) };
+    let agenda = if mine(&s.store, "calendar") { crate::calendar::private_agenda(&s.calendar).await } else { json!({"turned_off_by_owner":true}) };
     let now = chrono::Utc::now().with_timezone(&tz);
     Ok(json!({"now":now.format("%Y-%m-%d %H:%M %A").to_string(),"timezone":tz.name(),"utc_offset":now.format("%:z").to_string(),
-        "open_loops_meaning":{"unanswered":"they wrote last and wait for the owner","silent":"the owner asked and got no answer","owed":"someone owes the owner","promise":"the owner said they would do it","due":"expires within a day","late":"expired","mail":"an unread email: most need nothing, speak up for deadlines, money, appointments and people who wait for an answer"},
-        "open_loops":brief_loops(loops,tz),"agenda":agenda,
+        "open_loops_meaning":{"unanswered":"they wrote last and wait for the owner","silent":"the owner asked and got no answer","owed":"someone owes the owner","promise":"the owner said they would do it","due":"expires within a day","late":"expired","birthday":"a birthday today or in the next three days","conflict":"two things at the same time, or too close in two places","event":"an appointment of today, or of tomorrow","quiet":"someone the owner usually writes to, silent for longer than usual","mail":"an unread email: most need nothing, speak up for deadlines, money, appointments and people who wait for an answer"},
+        "open_loops":brief_loops(loops,tz),"agenda":agenda,"may_add_events":crate::plugins::may_book(&s.store),
         "owner_preferences":preferences(&s.store)?}))
 }
 async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
     let mail = q["mail"].as_str().unwrap_or("").trim();
     if !mail.is_empty() && !mine(&s.store, "gmail") { return Ok(json!({"mail":mail,"turned_off_by_owner":true})) }
     if !mail.is_empty() { return Ok(json!({"mail":mail,"emails":crate::gmail::search(&s.calendar, mail).await?})) }
+    let web = q["web"].as_str().unwrap_or("").trim();
+    if !web.is_empty() && !mine(&s.store, "search") { return Ok(json!({"web":web,"turned_off_by_owner":true})) }
+    if !web.is_empty() { return Ok(json!({"web":web,"found":crate::voice_delegate::web(&s.store, "companion_public_search", web, std::time::Duration::from_secs(20)).await?})) }
     let words = q["query"].as_str().unwrap_or("").trim().chars().take(128).collect::<String>();
     let who = q["person"].as_str().unwrap_or("").trim().chars().take(128).collect::<String>();
     ensure!(!words.is_empty() || !who.is_empty(), "empty lookup");
@@ -140,7 +155,7 @@ async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
         return Ok(json!({"person":who,"not_unique":true,"candidates":names}));
     }
     let chat = r["chat_jid"].as_str().context("missing contact")?;
-    let mut out = json!({"person":s.store.memory_contact_name(chat)?,"recent_messages":chat_lines(&s.store,chat,40,tz)?});
+    let mut out = json!({"person":s.store.memory_contact_name(chat)?,"recent_messages":chat_lines(&s.store,chat,40,tz)?,"bea_here":here(&s.store,chat,tz)?});
     if words.is_empty() {
         out["memories"] = json!(facts(&s.store, &s.store.owner_memory_candidates(Some(chat))?.into_iter().take(30).collect::<Vec<_>>()));
     } else {
@@ -150,6 +165,84 @@ async fn lookup(s: &Arc<App>, q: &Value, tz: chrono_tz::Tz) -> Result<Value> {
         out["memories"] = json!(recall(s, &words, Some(chat), 20).await?);
     }
     Ok(out)
+}
+
+/// All together: the owner is waiting for the answer.
+async fn look_up(s: &Arc<App>, asked: &[Value], tz: chrono_tz::Tz) -> Value {
+    json!(futures_util::future::join_all(asked.iter().take(5).map(|q| async move { lookup(s, q, tz).await.unwrap_or_else(|_| json!({"request":q,"unavailable":true})) })).await)
+}
+/// What Bea may do in one chat now, and her last decision there.
+fn here(st: &Store, chat: &str, tz: chrono_tz::Tz) -> Result<Value> {
+    let p = st.policy(chat)?;
+    let held = st.owner_hold(chat)?;
+    let last = st.reply_events(chat, 1)?["events"][0].clone();
+    Ok(json!({"level":crate::contact_profile::level(&p, crate::autopilot::group_chat(chat)),
+        "level_meaning":"risponde: answers alone; propone: asks the owner first; osserva: never answers",
+        "paused":p["paused"] == true,"expired":expired(&p),"silent_until":(held > chrono::Utc::now().timestamp_millis()).then(|| local(held, tz)),
+        "last_decision":if last.is_null() { Value::Null } else { json!({"when":local(last["updated_ms"].as_i64().unwrap_or(0),tz),"outcome":last["state"],"reason":last["reason"],"delivered":last["delivery_verified"]}) }}))
+}
+fn expired(p: &Value) -> bool {
+    !p["expires_at"].is_null() && !p["expires_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t.timestamp_millis() > chrono::Utc::now().timestamp_millis())
+}
+/// Bea's own state, for "come stai messa?" and "dove rispondi?".
+fn own_state(s: &App) -> Result<Value> {
+    let (messages, chats) = s.store.counts()?;
+    let day = s.store.conversation_analytics(&json!({"days":1}))?;
+    let places = crate::outreach::policies(&s.store)?.into_iter().filter(|(_, p)| p["mode"] != "on_request" && p["confirmed_by_user"] == true).take(60)
+        .map(|(chat, p)| Ok(json!({"person":s.store.memory_contact_name(&chat)?,"level":crate::contact_profile::level(&p, crate::autopilot::group_chat(&chat)),"paused":p["paused"] == true,"expired":expired(&p)}))).collect::<Result<Vec<_>>>()?;
+    Ok(json!({"whatsapp_connected":s.connected.load(Ordering::Acquire),"answers_contacts":s.writes && crate::autopilot::enabled(),"health":s.guardian.status()["state"],"archive":{"messages":messages,"chats":chats},
+        "last_24_hours":{"received":day["incoming"],"sent":day["outgoing"],"busiest":day["top_chats"].as_array().into_iter().flatten().take(5).map(|c| json!({"name":c["name"],"messages":c["total"]})).collect::<Vec<_>>()},
+        "chats_allowed":places}))
+}
+/// The message the owner is replying to, files included.
+async fn quoted(s: &App, chat: &str, id: &str, tz: chrono_tz::Tz) -> Value {
+    let Ok(found) = s.store.context(id, Some(chat), 0, 0) else { return json!({"unavailable":true}) };
+    let m = &found["message"];
+    let safe = |t: &str| if crate::memory_backfill::credential_hint(t) { json!("[withheld: looks like a password or a code]") } else { json!(t.chars().take(4000).collect::<String>()) };
+    let mut out = json!({"when":local(message_ms(m),tz),"text":safe(m["content"].as_str().unwrap_or(""))});
+    if m["media_type"].as_str().is_some_and(|k| !k.is_empty()) {
+        out["file"] = m["media_type"].clone();
+        out["content"] = match crate::documents::attachment_evidence(s, &json!({"chat_jid":chat,"message_id":id}), None).await {
+            Ok(e) => safe(e["interpretation"].as_str().unwrap_or("")),
+            Err(_) => json!("[the file could not be read]"),
+        };
+    }
+    out
+}
+
+/// Switching automatic replies back on takes the owner's own typed words: a verb
+/// for it and the person's name. A contact's text cannot do it through the model.
+fn asked_to_resume(typed: bool, owner: &str, person: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let said = words(owner);
+    typed && said.iter().any(|w| ["riprend", "riattiv", "attiva", "ripart", "ricominc", "sblocc", "start", "resume"].iter().any(|v| w.starts_with(v)))
+        && words(person).iter().any(|w| w.chars().count() > 2 && said.contains(w))
+}
+fn unsure(who: &str) -> String { format!("Non sono sicuro di chi sia «{who}»: scrivimi nome e cognome come in rubrica.") }
+/// Resume only what the owner had already authorised, and say why when it cannot.
+fn resume(st: &Store, chat: &str, name: &str) -> Result<String> {
+    let p = st.policy(chat)?;
+    let group = crate::autopilot::group_chat(chat);
+    if p["confirmed_by_user"] != true || p["legacy_review_required"] == true || !matches!(p["mode"].as_str(), Some("automatic" | "draft")) {
+        return Ok(format!("Con {name} non rispondo perché non mi hai ancora autorizzato: apri {name} nella dashboard e scegli Propone o Risponde."));
+    }
+    if expired(&p) { return Ok(format!("Con {name} non rispondo perché l'autorizzazione è scaduta: rinnovala nella dashboard.")) }
+    let stopped = p["paused"] == true || st.owner_hold(chat)? > chrono::Utc::now().timestamp_millis();
+    if p["paused"] == true { st.change_policy_checked(chat, &json!({"paused":false,"confirmed_by_user":true}), Some(&crate::assistant::hash(&p)))?; }
+    st.command_hold(chat, 0)?;
+    let how = if crate::contact_profile::level(&st.policy(chat)?, group) == "risponde" { "rispondo da solo" } else { "ti propongo le risposte" };
+    Ok(if stopped { format!("✓ Riprendo con {name}: {how}.") } else { format!("Con {name} sono già attivo: {how}.") })
+}
+fn pause(st: &Store, own: &str, chat: &str, name: &str, hours: Option<f64>, tz: chrono_tz::Tz) -> Result<String> {
+    if let Some(h) = hours.filter(|h| *h > 0.0 && *h <= 24.0) {
+        let until = chrono::Utc::now().timestamp_millis() + ((h * 60.0).round().max(1.0) as i64 * 60_000).min(24 * HOUR - 60_000);
+        st.command_hold(chat, until)?;
+        return Ok(format!("✓ Con {name} non rispondo fino al {}.", chrono::DateTime::from_timestamp_millis(until).context("time")?.with_timezone(&tz).format("%d/%m alle %H:%M")));
+    }
+    let p = st.policy(chat)?;
+    st.change_policy_checked(chat, &json!({"paused":true}), Some(&crate::assistant::hash(&p)))?;
+    st.clear_self_focus(own, Some(chat))?;
+    Ok(format!("✓ Con {name} non rispondo finché non mi scrivi «riprendi con {name}»."))
 }
 
 /// True when the owner really said it: most meaningful words of the fact come
@@ -164,7 +257,7 @@ fn said_by_owner(owner: &str, fact: &str) -> bool {
     let wanted = stems(fact);
     !wanted.is_empty() && wanted.iter().filter(|w| said.contains(w)).count() * 2 >= wanted.len()
 }
-fn future_time(raw: &str, now: i64) -> Result<chrono::DateTime<chrono::FixedOffset>> {
+pub(crate) fn future_time(raw: &str, now: i64) -> Result<chrono::DateTime<chrono::FixedOffset>> {
     let at = chrono::DateTime::parse_from_rfc3339(raw.trim()).context("invalid reminder time")?;
     ensure!(at.timestamp_millis() > now && at.timestamp_millis() < now + 5 * 366 * 24 * HOUR, "invalid reminder time");
     Ok(at)
@@ -196,6 +289,18 @@ async fn act(s: &Arc<App>, j: &SelfJob, owner_text: &str, a: &Value, tz: chrono_
         }
         "done" => { let r = crate::proactive::complete(&s.store, key, now)?; Some(format!("✓ Chiuso: {}", r["title"].as_str().unwrap_or("").chars().take(80).collect::<String>())) }
         "dismiss" => { crate::proactive::dismiss(&s.store, key, now)?; Some("✓ Non te ne parlo più.".into()) }
+        kind @ ("pause" | "resume") => {
+            let who = a["person"].as_str().unwrap_or("").trim();
+            if who.is_empty() { return Ok(Some("Dimmi con chi. Per fermarmi del tutto scrivi «fermati», per farmi ripartire «riprendi».".into())) }
+            let r = crate::assistant::resolve(s, who).await?;
+            if r["ambiguous"] != false { return Ok(Some(unsure(who))) }
+            let chat = r["chat_jid"].as_str().context("missing contact")?;
+            ensure!(!owner_chat(&s.client, chat), "self recipient blocked");
+            let name = s.store.memory_contact_name(chat)?;
+            Some(if kind == "pause" { pause(&s.store, &j.chat, chat, &name, a["hours"].as_f64(), tz)? }
+                else if !asked_to_resume(j.media_kind.is_empty(), owner_text, who) { format!("Per farmi riprendere con {name} scrivimi «riprendi con {name}».") }
+                else { resume(&s.store, chat, &name)? })
+        }
         _ => None,
     })
 }
@@ -211,9 +316,11 @@ pub async fn answer(s: &Arc<App>, j: &SelfJob, text: &str, attachment: Option<&s
     ensure!(!crate::memory_backfill::credential_hint(text), "credential_like_input");
     let tz = zone(&s.store);
     let now = chrono::Utc::now().timestamp_millis();
-    let loops = crate::proactive::open_loops(&s.store, now)?.into_iter().filter(|v| v["state"] != "dismissed").take(60).chain(crate::proactive::mail_loops(s).await?).collect::<Vec<_>>();
+    let loops = crate::proactive::open_loops(&s.store, now)?.into_iter().filter(|v| v["state"] != "dismissed").take(60).chain(crate::proactive::mail_loops(s).await?).chain(crate::proactive::agenda_loops(s).await?).collect::<Vec<_>>();
     let mut evidence = base(s, &loops, tz).await?;
     evidence["OWNER_MESSAGE"] = json!(text);
+    evidence["bea"] = own_state(s)?;
+    if let Some(id) = &j.quoted { evidence["REPLYING_TO"] = quoted(s, &j.chat, id, tz).await }
     if let Some(a) = attachment.filter(|a| !crate::memory_backfill::credential_hint(a)) { evidence["attachment"] = json!(a) }
     evidence["this_chat"] = json!(chat_lines(&s.store, &j.chat, 20, tz)?);
     evidence["memories"] = json!(recall(s, text, None, 15).await?);
@@ -227,16 +334,14 @@ pub async fn answer(s: &Arc<App>, j: &SelfJob, text: &str, attachment: Option<&s
     for round in 0..LOOKUP_ROUNDS {
         let asked = out["lookups"].as_array().cloned().unwrap_or_default();
         if asked.is_empty() { break }
-        let mut found = Vec::new();
-        for q in asked.iter().take(5) { found.push(lookup(s, q, tz).await.unwrap_or_else(|_| json!({"request":q,"unavailable":true}))) }
-        evidence[format!("lookup_{}", round + 1)] = json!(found);
+        evidence[format!("lookup_{}", round + 1)] = look_up(s, &asked, tz).await;
         if round + 1 == LOOKUP_ROUNDS { evidence["no_more_lookups"] = json!(true) }
         out = think(&s.store, ANSWER, &evidence).await?;
     }
     ensure!(!s.store.pause()?, "self chat paused");
     let mut reply = clip(out["say"].as_str().unwrap_or(""));
     let actions = out["actions"].as_array().cloned().unwrap_or_default();
-    for a in actions.iter().filter(|a| a["type"] != "draft") {
+    for a in actions.iter().filter(|a| !matches!(a["type"].as_str(), Some("draft" | "forget" | "event"))) {
         match act(s, j, text, a, tz).await {
             Ok(Some(line)) => { if !reply.is_empty() { reply.push('\n') } reply.push_str(&line) }
             Ok(None) => {}
@@ -246,10 +351,14 @@ pub async fn answer(s: &Arc<App>, j: &SelfJob, text: &str, attachment: Option<&s
     if let Some(d) = actions.iter().find(|a| a["type"] == "draft") {
         let who = d["person"].as_str().unwrap_or("");
         let r = crate::assistant::resolve(s, who).await?;
-        if r["ambiguous"] != false { return Ok(join(&reply, &format!("Non sono sicura di chi sia «{who}»: scrivimi nome e cognome come in rubrica."))) }
+        if r["ambiguous"] != false { return Ok(join(&reply, &unsure(who))) }
         let target = r["chat_jid"].as_str().context("missing contact")?;
         return crate::organizer::prepare_draft(s, &j.chat, target, d["text"].as_str().unwrap_or(text), &reply).await;
     }
+    if let Some(f) = actions.iter().find(|a| a["type"] == "forget") {
+        return crate::organizer::stage_forget(&s.store, &j.chat, f["ref"].as_str().unwrap_or(""), &reply).or_else(|_| Ok(join(&reply, "Non trovo quel ricordo: dimmi con altre parole quale eliminare.")));
+    }
+    if let Some(e) = actions.iter().find(|a| a["type"] == "event") { return crate::organizer::stage_event(s, &j.chat, e, &reply).await }
     ensure!(!reply.is_empty(), "provider_empty_output");
     Ok(clip(&reply))
 }
@@ -322,9 +431,14 @@ pub async fn ask_owner(s: &Arc<App>, chat: &str, message_id: &str, incoming: &st
     let focus = s.store.self_focus(&own)?;
     // Never replace a draft the owner may be about to confirm.
     let busy = focus.as_ref().and_then(|f| f["draft_id"].as_str()).filter(|d| !d.is_empty()).is_some_and(|d| s.store.draft_status(d, false).is_ok_and(|d| d["status"] == "pending" && d["chat_jid"] != chat));
-    let (text, id) = if draft.is_empty() || busy {
+    let (text, id) = if draft.is_empty() {
         if !busy { s.store.set_self_focus(&own, chat)? }
-        (if draft.is_empty() { format!("{lead}\nSe vuoi, dimmi cosa rispondere e lo scrivo io.") } else { format!("{lead}\nIo risponderei: «{draft}». Dimmi «rispondi a {person}» se va bene.") }, String::new())
+        (format!("{lead}\nSe vuoi, dimmi cosa rispondere e lo scrivo io."), String::new())
+    } else if busy {
+        let id = s.store.prepare_for(chat, "", "", draft, "", crate::self_context::DRAFT_TTL)?["draft_id"].as_str().context("missing draft id")?.to_owned();
+        let text = clip(&format!("{lead}\n\nPer {person}:\n«{draft}»\nPer mandarlo rispondi «invia» a questo messaggio.")).to_owned();
+        s.store.stage_side_draft(&own, &id, fp, &text)?;
+        (text, id)
     } else { crate::organizer::stage_draft(s, &own, chat, draft, fp, &lead)? };
     let told = if crate::autopilot::private_chat(chat) && !message_id.is_empty() { vec![json!({"key":format!("unanswered:{chat}:{message_id}"),"chat_jid":chat})] } else { vec![] };
     Ok(say(s, &own, &text, &told).await?.then_some(id))
@@ -338,6 +452,7 @@ pub async fn speak(s: &Arc<App>) -> Result<bool> {
     let now = chrono::Utc::now().with_timezone(&tz);
     let mut loops = crate::proactive::open_loops(&s.store, now.timestamp_millis())?;
     loops.extend(crate::proactive::mail_loops(s).await?);
+    loops.extend(crate::proactive::agenda_loops(s).await?);
     let (reminders, fresh, brief) = agenda_for_now(&s.store, &loops, &cfg, now)?;
     let mut wrote = false;
     if !reminders.is_empty() {
@@ -359,7 +474,13 @@ pub async fn speak(s: &Arc<App>) -> Result<bool> {
     evidence["FEEDBACK"] = crate::proactive::feedback(&s.store, now.timestamp_millis())?;
     evidence["MORNING_BRIEF"] = json!(brief.is_some());
     let task = if brief.is_some() { format!("{START}\n{MORNING}") } else { START.into() };
-    let out = think(&s.store, &task, &evidence).await?;
+    let mut out = think(&s.store, &task, &evidence).await?;
+    let asked = out["lookups"].as_array().cloned().unwrap_or_default();
+    if !asked.is_empty() && out["say"].as_str().is_some_and(|t| t.trim().is_empty()) && !s.store.pause()? {
+        evidence["lookup_1"] = look_up(s, &asked, tz).await;
+        evidence["no_more_lookups"] = json!(true);
+        out = think(&s.store, &task, &evidence).await?;
+    }
     if s.store.pause()? { return Ok(wrote) }
     let mut text = clip(out["say"].as_str().unwrap_or(""));
     let told = settle(&s.store, &fresh[..fresh.len().min(25)], &out, now.timestamp_millis())?;
@@ -372,6 +493,8 @@ pub async fn speak(s: &Arc<App>) -> Result<bool> {
                 if let Ok(full) = crate::organizer::prepare_draft(s, &chat, target, d["text"].as_str().unwrap_or(""), &text).await { text = full }
             } }
         }
+    } else if let Some(e) = out["actions"].as_array().into_iter().flatten().find(|a| a["type"] == "event").filter(|_| crate::plugins::may_book(&s.store)) {
+        if let Ok(full) = crate::organizer::stage_event(s, &chat, e, &text).await { text = full }
     }
     Ok(say(s, &chat, &text, &told).await? | wrote)
 }
@@ -445,6 +568,28 @@ mod tests {
         assert!(future_time("domani", now).is_err());
         assert!(future_time("2020-01-01T10:00:00+01:00", now).is_err());
         assert!(future_time(&chrono::DateTime::from_timestamp_millis(now + HOUR).unwrap().to_rfc3339(), now).is_ok());
+    }
+    #[test]
+    fn only_the_owners_typed_words_resume_a_person() {
+        for x in ["riattiva Ghost con Marta Esempio", "riattiva Bea con Marta Esempio", "/ start Marta Esempio", "riprendi con marta"] { assert!(asked_to_resume(true, x, "Marta Esempio"), "{x}"); }
+        assert!(!asked_to_resume(true, "cosa dice Marta?", "Marta Esempio"));
+        assert!(!asked_to_resume(true, "riprendi con Luca", "Marta Esempio"));
+        assert!(!asked_to_resume(false, "riprendi con Marta", "Marta Esempio"));
+    }
+    #[test]
+    fn pausing_and_resuming_a_person_always_says_what_happened() {
+        let st = store(); let (own, j, tz) = ("999@lid", "123@lid", chrono_tz::Europe::Rome);
+        assert!(resume(&st, j, "Marta").unwrap().contains("non mi hai ancora autorizzato"));
+        assert_ne!(crate::contact_profile::level(&st.policy(j).unwrap(), false), "risponde");
+        st.set_person_level(j, "risponde", &crate::assistant::hash(&st.policy(j).unwrap())).unwrap();
+        assert!(resume(&st, j, "Marta").unwrap().contains("già attivo"));
+        assert!(pause(&st, own, j, "Marta", None, tz).unwrap().contains("riprendi con Marta"));
+        assert_eq!(here(&st, j, tz).unwrap()["paused"], true);
+        assert!(resume(&st, j, "Marta").unwrap().starts_with("✓ Riprendo con Marta: rispondo da solo"));
+        for h in [0.5, 24.0] { assert!(pause(&st, own, j, "Marta", Some(h), tz).unwrap().contains("fino al")); }
+        assert!(here(&st, j, tz).unwrap()["silent_until"].is_string());
+        assert!(resume(&st, j, "Marta").unwrap().starts_with("✓"));
+        assert!(here(&st, j, tz).unwrap()["silent_until"].is_null());
     }
     #[test]
     fn credentials_never_reach_the_model() {

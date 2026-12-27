@@ -1,55 +1,109 @@
-//! V18 deterministic self-chat command registry. Parsing has no side effects.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Command<'a>{Help,Status(Option<&'a str>),Memory(&'a str),Why(&'a str),Start(Option<&'a str>),StartInstruction(&'a str,&'a str),Stop(Option<&'a str>),Pause(&'a str,u64),Forget(Option<&'a str>,bool),Legacy(&'a str)}
-pub fn parse(text:&str)->Option<Command<'_>>{
- if text.len()>2000||text.contains(['\r','\0']){return None}
- if let Some((head,tail))=text.split_once('\n'){if let Some(Command::Start(Some(who)))=parse(head){if natural(tail){return Some(Command::StartInstruction(who,tail.trim()))}}return None}
- let text=text.trim();
- let (head,arg)=text.split_once(char::is_whitespace).map(|(h,a)|(h,a.trim())).unwrap_or((text,""));
- if !BUILTINS.iter().any(|(name,_,_)|*name==head){return None}
- match head{
- "/help" if arg.is_empty()=>Some(Command::Help),
- "/status" if arg.len()<=128=>Some(Command::Status((!arg.is_empty()).then_some(arg))),
- "/memory" if !arg.is_empty()&&arg.len()<=128=>Some(Command::Memory(arg)),
- "/why" if !arg.is_empty()&&arg.len()<=128=>Some(Command::Why(arg)),
- "/start" if arg.len()<=128=>Some(Command::Start((!arg.is_empty()).then_some(arg))),
- "/stop" if arg.len()<=128=>Some(Command::Stop((!arg.is_empty()).then_some(arg))),
- "/pause"=>parse_pause(arg),
- "/forget"=>parse_forget(arg),
- "/wa" if !arg.is_empty()=>Some(Command::Legacy(arg)),
- _=>None
- }
+//! The chat the owner has with oneself: which messages are for Ghost, and the few
+//! exact words that must work without a model. Everything else is plain language.
+
+/// Marks what Ghost writes in the owner's own chat. The echo guard relies on it.
+pub const PREFIX: &str = "Ghost — ";
+/// Every mark ever used: messages from before a new name are still the assistant's.
+const PREFIXES: [&str; 3] = [PREFIX, "Bea — ", "WaCopilot — "];
+/// What the assistant answers to, in lower case. "bea" is its first name.
+pub(crate) const NAMES: [&str; 3] = ["ghost", "ghostanswer", "bea"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word { Send, Delete, Add, Pause, Resume }
+
+/// The whole message is one of these words, with or without the name. They are
+/// matched exactly: confirming needs certainty, and pausing or resuming must work
+/// when no model answers.
+pub fn word(text: &str) -> Option<Word> {
+    if text.len() > 120 { return None }
+    let said = text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !NAMES.contains(w)).collect::<Vec<_>>().join(" ");
+    Some(match said.as_str() {
+        "invia" => Word::Send,
+        "elimina" => Word::Delete,
+        "aggiungi" | "aggiungilo" => Word::Add,
+        "fermati" | "pausa" | "stop" | "mettiti in pausa" | "vai in pausa" | "sospenditi" => Word::Pause,
+        "riprendi" | "riparti" | "riattivati" | "start" | "ricomincia" | "torna attivo" | "torna attiva" | "togli la pausa" => Word::Resume,
+        _ => return None,
+    })
 }
-fn parse_forget(arg:&str)->Option<Command<'_>>{
- if arg.is_empty(){return Some(Command::Forget(None,false))}
- let (id,confirm)=if let Some(id)=arg.strip_suffix(" conferma"){(id,true)}else{(arg,false)};
- if !(16..=128).contains(&id.len())||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return None}
- Some(Command::Forget(Some(id),confirm))
+/// What Ghost sends must never act as one of the owner's words.
+pub fn accepts(text: &str) -> bool { word(text).is_some() }
+
+fn bare(text: &str) -> &str { text.trim().trim_start_matches('/').trim_start() }
+/// One of the names, or "/name", at the start, or "@name" anywhere. "Beatrice" is
+/// somebody else, and "ghosting" or "un ghost" are ordinary words.
+pub fn called(text: &str) -> bool {
+    let t = bare(text).to_lowercase();
+    NAMES.iter().any(|name| {
+        let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            && !(*name == "ghost" && rest.strip_prefix('-').is_some_and(|r| r.starts_with(char::is_alphanumeric))); // "ghost-writer"
+        t.strip_prefix(name).is_some_and(ends)
+            || t.match_indices(&format!("@{name}")).any(|(i, m)| ends(&t[i + m.len()..]) && !t[..i].ends_with(|c: char| c.is_alphanumeric()))
+    })
 }
-fn parse_pause(arg:&str)->Option<Command<'_>>{
- let (rest,unit)=arg.rsplit_once(' ')?;
- let (who,n)=rest.rsplit_once(' ')?;
- let who=who.trim();if who.is_empty()||who.len()>128{return None}
- let n=n.parse::<u64>().ok()?;
- let mins=match unit{"minuto"|"minuti"|"min"=>n,"ora"|"ore"=>n.checked_mul(60)?,_=>return None};
- if !(1..=1440).contains(&mins){return None}Some(Command::Pause(who,mins))
+/// Only the name: the request is about the attached file or the quoted message.
+pub fn only_called(text: &str) -> bool {
+    called(text) && text.to_lowercase().split(|c: char| !c.is_alphanumeric()).all(|w| w.is_empty() || NAMES.contains(&w))
 }
-/// Marks what Bea writes in the owner's own chat. The echo guard relies on it.
-pub const PREFIX:&str="Bea — ";
-/// Anything the owner may freely write to Bea, several lines included.
-pub fn free_text(text:&str)->bool{let t=text.trim();!t.is_empty()&&t.len()<=4000&&!t.starts_with('/')&&!t.starts_with("WaCopilot — ")&&!t.starts_with(PREFIX)&&!t.contains('\0')}
-pub fn natural(text:&str)->bool{let t=text.trim();!t.is_empty()&&t.len()<=2000&&!t.starts_with('/')&&!t.starts_with("WaCopilot — ")&&!t.starts_with("Bea — ")&&!t.contains(['\n','\r','\0'])}
-pub fn accepts(text:&str)->bool{parse(text).is_some()}
-pub const HELP:&str="Scrivimi come faresti con una persona: domande sulle chat, consigli, cose da ricordare, promemoria, messaggi da preparare. Una bozza parte solo quando scrivi invia. Comandi rapidi: /status [contatto], /memory <contatto>, /why <contatto>, /start [contatto], /stop [contatto], /pause <contatto> 30 minuti, /forget [ID memoria]. /start riattiva soltanto autorizzazioni già concesse.";
-#[cfg(test)]mod tests{use super::*;#[test]fn exact_slash_and_legacy(){assert_eq!(parse("/status Rita Esempio"),Some(Command::Status(Some("Rita Esempio"))));assert_eq!(parse("/memory Rita"),Some(Command::Memory("Rita")));assert_eq!(parse("/wa status"),Some(Command::Legacy("status")));assert_eq!(parse("/help"),Some(Command::Help));}#[test]fn rejects_multiline_unrecognized_and_implicit_commands(){for x in ["Ciao /help","/help\n/stop","/pause X 0 minuti","/memory","/help foo","/status\0"]{assert!(!accepts(x));}}}
+/// The request as the model reads it: an old habit such as "/status Marco" is just words.
+pub fn plain(text: &str) -> &str { bare(text) }
 
-#[cfg(test)]mod controls{use super::*;#[test]fn parses_names_and_duration_without_ai(){assert_eq!(parse("/start"),Some(Command::Start(None)));assert_eq!(parse("/stop Mario Rossi"),Some(Command::Stop(Some("Mario Rossi"))));assert_eq!(parse("/pause Mario Rossi 2 ore"),Some(Command::Pause("Mario Rossi",120)));assert!(!accepts("/pause Mario Rossi 25 ore"));assert!(!accepts("/pause Mario Rossi 10"));}}
+/// Anything the owner may freely write to Ghost, several lines included.
+pub fn free_text(text: &str) -> bool {
+    let t = text.trim();
+    !bare(t).is_empty() && t.len() <= 4000 && !PREFIXES.iter().any(|p| t.starts_with(p)) && !t.contains('\0')
+}
+fn only_links(text: &str) -> bool {
+    text.split_whitespace().all(|w| { let w = w.to_lowercase(); w.starts_with("http://") || w.starts_with("https://") || w.starts_with("www.") })
+}
+/// A message is for Ghost when the owner says something in it. Forwarded messages,
+/// and files, photos or links with no words, are the owner's own notes.
+/// `recorded` is a voice note made here, not an audio file.
+pub fn request(media: &str, text: &str, forwarded: bool, recorded: bool, file_name: &str) -> bool {
+    if forwarded { return false }
+    match media {
+        "audio" => recorded,
+        "" | "image" | "video" | "document" => free_text(text) && !only_links(text) && text.trim() != file_name.trim(),
+        _ => false,
+    }
+}
 
-#[cfg(test)]mod followup_tests{use super::*;#[test]fn combined_start_only_accepts_plain_instruction(){assert_eq!(parse("/start Mario Rossi\nChiedigli se è libero sabato"),Some(Command::StartInstruction("Mario Rossi","Chiedigli se è libero sabato")));assert!(!accepts("/start Mario\n/stop"));assert!(!natural("WaCopilot — invia"));assert!(natural("invia"));}}
-
-#[cfg(test)]mod forget_parser_tests{use super::*;#[test]fn exact_memory_id_and_explicit_confirmation(){assert_eq!(parse("/forget"),Some(Command::Forget(None,false)));assert_eq!(parse("/forget fixture-memory-id conferma"),Some(Command::Forget(Some("fixture-memory-id"),true)));assert!(!accepts("/forget tutto"));assert!(!accepts("/forget fixture-memory-id conferma ora"));}}
-
-pub const BUILTINS:&[(&str,&str,&str)]=&[("/help","/help","read"),("/status","/status [contatto]","read"),("/memory","/memory <contatto>","read"),("/why","/why <contatto>","read"),("/start","/start [contatto]","existing_grant_only"),("/stop","/stop [contatto]","pause"),("/pause","/pause <contatto> <durata>","pause"),("/forget","/forget <ID> [conferma]","two_phase_delete"),("/wa","/wa <legacy>","legacy")];
-#[cfg(test)]mod registry_tests{use super::*;#[test]fn names_unique_and_reserved(){let mut names=std::collections::HashSet::new();for(name,_,_)in BUILTINS{assert!(names.insert(name));assert!(name.starts_with('/'));};}}
-
-#[cfg(test)]mod free_text_tests{use super::*;#[test]fn owner_writes_freely_but_bea_never_answers_herself(){assert!(free_text("Chi mi aspetta?\nE domani?"));assert!(!free_text("Bea — fatto"));assert!(!free_text("WaCopilot — fatto"));assert!(!free_text("/stop"));assert!(!free_text("  "));}}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_words_work_with_or_without_the_name() {
+        for x in ["invia", " Invia. ", "Bea, invia", "@Bea invia!", "Ghost, invia", "@GhostAnswer invia!"] { assert_eq!(word(x), Some(Word::Send), "{x}"); }
+        for x in ["aggiungi", "Bea, aggiungilo!", "Ghost, aggiungilo!"] { assert_eq!(word(x), Some(Word::Add), "{x}"); }
+        for x in ["fermati", "/stop", "Bea fermati", "@bea, mettiti in pausa", "Ghost fermati", "@ghost, mettiti in pausa"] { assert_eq!(word(x), Some(Word::Pause), "{x}"); }
+        for x in ["riprendi", "/start", "/ start", "Bea, riprendi!", "/ghost riprendi", "torna attivo", "torna attiva"] { assert_eq!(word(x), Some(Word::Resume), "{x}"); }
+        for x in ["aggiungi il dentista a giovedì", "invia a Luca il file", "riprendi con Marco", "/ start Pietro", "stop alle 9", "stop ghosting", "bea", "ghost", ""] { assert_eq!(word(x), None, "{x}"); }
+    }
+    #[test]
+    fn the_name_calls_the_assistant_and_nobody_else() {
+        for x in ["Bea chi mi aspetta?", "bea, ci sei?", "/bea riassumi", "/ Bea riassumi", "@Bea", "guarda qui @bea", "Bea",
+            "Ghost chi mi aspetta?", "ghost, ci sei?", "/ghost riassumi", "/ Ghost riassumi", "@Ghost", "guarda qui @ghost", "Ghost", "GhostAnswer riassumi", "/ghostanswer", "ehi @GhostAnswer!"] { assert!(called(x), "{x}"); }
+        for x in ["Beatrice arriva domani", "chiedi a Bea", "scrivi a info@bea.it", "@beatrice", "beato te", "",
+            "mi ha ghostato", "ghostato di nuovo", "Ghosting: articolo da leggere", "è un ghost", "chiedi a Ghost", "ghost-writer da sentire", "@ghosting", "@ghost_rider", "@ghost-rider", "scrivi a info@ghost.it", "GhostAnswering"] { assert!(!called(x), "{x}"); }
+        assert!(only_called("@Bea") && only_called("/bea!") && !only_called("Bea ciao") && !only_called(""));
+        assert!(only_called("@Ghost") && only_called("/ghostanswer!") && !only_called("Ghost ciao") && !only_called("ghosting"));
+    }
+    #[test]
+    fn old_slashes_are_plain_words_and_the_assistant_never_answers_itself() {
+        assert!(free_text("Chi mi aspetta?\nE domani?") && free_text("/ start Pietro Esempio"));
+        assert_eq!(plain("/ start Pietro Esempio"), "start Pietro Esempio");
+        for x in ["Ghost — fatto", "Bea — fatto", "WaCopilot — fatto", "  ", "/"] { assert!(!free_text(x), "{x}"); }
+    }
+    #[test]
+    fn only_what_the_owner_says_is_a_request() {
+        assert!(request("", "comprare il latte", false, false, ""));
+        assert!(request("", "@Bea https://example.com/a", false, false, "") && request("", "@Ghost https://example.com/a", false, false, ""));
+        assert!(request("audio", "", false, true, ""));
+        assert!(request("image", "@Bea", false, false, "") && request("document", "riassumilo", false, false, "contratto.pdf"));
+        assert!(!request("", "comprare il latte", true, false, ""));
+        assert!(!request("", "https://example.com/a\nwww.example.com", false, false, ""));
+        assert!(!request("audio", "", false, false, "") && !request("audio", "", true, true, ""));
+        assert!(!request("image", "", false, false, "") && !request("document", "contratto.pdf", false, false, "contratto.pdf"));
+        assert!(!request("sticker", "ciao", false, false, ""));
+    }
+}

@@ -1,7 +1,7 @@
 let editingProposal=null;
 async function executeProposal(p,root){
   editingProposal=p.action_id;
-  root.replaceChildren(node("p","Controlla i dati proposti da Bea. Solo la conferma finale esegue l’azione.","muted"),action("Annulla modifica",async()=>{editingProposal=null;await refreshToday()}));
+  root.replaceChildren(node("p","Controlla i dati proposti da Ghost. Solo la conferma finale esegue l’azione.","muted"),action("Annulla modifica",async()=>{editingProposal=null;await refreshToday()}));
   const type=p.proposal?.kind;const args={call_id:p.call_id,action_id:p.action_id,confirmed:true};
   const field=(label,kind="text")=>{const el=node("input");el.type=kind;el.setAttribute("aria-label",label);el.placeholder=label;root.append(node("label",label),el);return el};
   if(type==="message"){
@@ -24,7 +24,8 @@ let editingWork=null,organizerDirty=false;
 const workLocal=v=>{if(!v)return "";const t=new Date(v);return Number.isNaN(t.getTime())?"":new Date(t.getTime()-t.getTimezoneOffset()*60000).toISOString().slice(0,16)};
 function resetWorkEditor(){editingWork=null;for(const id of ["work-title","work-due","work-remind"])$(id).value="";$("work-editor").open=false}
 function editWork(w){editingWork=w.record_id;$("work-title").value=w.data?.title||"";$("work-due").value=workLocal(w.data?.due_at);$("work-remind").value=workLocal(w.data?.remind_at);$("work-editor").open=true;$("work-title").focus()}
-function organizerSettings(v){if(organizerDirty)return;const s=v?.settings||{};$("organizer-reminders").checked=s.reminders_enabled===true;$("organizer-hour").value=s.digest_hour??"";$("organizer-zone").value=s.timezone||"Europe/Rome"}
+function organizerSettings(v){const s=v?.settings||{};if(!$("only-when-called").disabled)$("only-when-called").checked=s.only_when_called===true;if(organizerDirty)return;$("organizer-reminders").checked=s.reminders_enabled===true;$("organizer-hour").value=s.digest_hour??"";$("organizer-zone").value=s.timezone||"Europe/Rome"}
+$("only-when-called").onchange=e=>manage(e.target,async()=>{const on=e.target.checked;try{const d=await call("organizer_configure",{settings:{confirmed_by_user:true,only_when_called:on}});e.target.checked=d.settings.only_when_called===true;notice(on?"Ghost risponde solo se lo chiami.":"Ghost risponde a quello che gli scrivi.")}catch(x){e.target.checked=!on;throw x}});
 $("work-cancel").onclick=resetWorkEditor;
 submit("work-form",async()=>{const title=$("work-title").value.trim();if(!title)throw Error("Inserisci un titolo.");const stamp=id=>$(id).value?new Date($(id).value).toISOString():null;const args={changes:{title,due_at:stamp("work-due"),remind_at:stamp("work-remind")}};if(editingWork)args.record_id=editingWork;await call("organizer_work_save",args);resetWorkEditor();notice("Impegno salvato.");await refreshToday()});
 for(const id of ["organizer-reminders","organizer-hour","organizer-zone"])$(id).addEventListener("input",()=>{organizerDirty=true});
@@ -45,13 +46,13 @@ const decisionKey=r=>r.jid+" "+r.mid;
 function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerson({jid,name:name||"Conversazione"}));b.className="link";return b}
 const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
 const bodyOf=t=>t?t[0].toUpperCase()+t.slice(1):"";
-function resetBoard(){feed=[];feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
+function resetBoard(){feed=[];talks.clear();feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
 // What Bea prepared for a chat on "Propone": it is sent from the person's page, never by itself.
 const unsure=new Map();
 function renderDraft(){
   const box=$("person-draft"),x=selected&&(today?.ready||[]).find(r=>r.jid===selected.jid);
   if(box.querySelector("textarea[data-touched],textarea:focus"))return;
-  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Bea propone"),draftRow(x)]:[]));
+  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Ghost propone"),draftRow(x)]:[]));
 }
 function draftRow(x){
   const key=decisionKey(x),maybe=unsure.get(key),el=node("div",null,"draft"),controls=node("div",null,"actions"),box=node("textarea");
@@ -69,7 +70,7 @@ function draftRow(x){
   controls.append(...(maybe?[node("small","Forse non è partito: controlla la chat","warn"),skip]:[send,skip]));
   el.append(bubble(x.incoming||"Allegato","theirs"),box,controls);return el;
 }
-const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
+const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere",birthday:"Compleanno",quiet:"Non vi sentite da un po’",conflict:"Da sistemare in calendario"};
 // A thing to do: the circle closes it, the title opens it.
 function taskRow({title,who,meta,late,done,open,extra=[]}){
   const el=node("div",null,"task"),check=action("",done),text=node("div",null,"task-text"),more=node("div",null,"task-more");
@@ -80,7 +81,7 @@ function taskRow({title,who,meta,late,done,open,extra=[]}){
 }
 function loopRow(x){
   return taskRow({title:x.title||LOOP_KIND[x.kind]||"Aperto",who:x.person,late:x.kind==="late",
-    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Bea te ne ha parlato":""].filter(Boolean).join(" · "),
+    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Ghost te ne ha parlato":""].filter(Boolean).join(" · "),
     done:async()=>{await call("open_loop_done",{key:x.key});await refreshToday()},
     open:x.chat_jid?()=>openPerson({jid:x.chat_jid,name:x.person}):null,
     extra:[action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()})]});
@@ -88,7 +89,7 @@ function loopRow(x){
 function workRow(w){
   const at=v=>fmt(new Date(v)/1000),d=w.data||{},proposed=d.state==="proposed";
   const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
-  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Bea l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
+  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Ghost l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
     late:!!d.due_at&&new Date(d.due_at)<new Date(),done:()=>update("done"),open:()=>editWork(w),
     extra:proposed?[action("Tieni",()=>update("open")),action("Scarta",()=>update("skip"))]:[]});
   return el;
@@ -103,7 +104,7 @@ function proposalRow(p){
 function renderHealth(){
   const h=today?.autopilot_health,people=state?.contacts||[],alone=people.filter(c=>c.level==="risponde").length,asks=people.filter(c=>c.level==="propone").length;
   const chats=n=>n+(n===1?" chat":" chat");
-  $("bea-now").textContent=!state?"Un momento…":state.paused?"Bea è in pausa":alone?"Bea risponde da sola in "+chats(alone):asks?"Bea propone le risposte in "+chats(asks):"Bea osserva e impara";
+  $("bea-now").textContent=!state?"Un momento…":state.paused?"Ghost è in pausa":alone?"Ghost risponde da solo in "+chats(alone):asks?"Ghost propone le risposte in "+chats(asks):"Ghost osserva e impara";
   const week=(lessons?.weeks||[]).find(w=>w.weeks_ago===0&&w.sent>0);
   const stat=(value,name,go)=>{const b=action("",go);b.className="stat";b.append(node("strong",value),node("span",name));return b};
   $("bea-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
@@ -111,18 +112,18 @@ function renderHealth(){
   const g=guardianView(today?.guardian),b=state?.backup,rows=[];
   if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
   const repairs=(today?.guardian?.runtime?.restarts||[]).slice().sort((a,b)=>b-a);
-  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da sola",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
+  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da solo",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
   const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
   if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
   if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
-  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Bea non riceve e non scrive finché non si ricollega."}:null);
+  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Ghost non riceve e non scrive finché non si ricollega."}:null);
   // The QR lives among the plugins: whoever reads that WhatsApp is off gets there in one tap.
   const link=action("Collega WhatsApp",()=>{showPage("plugins");const fold=$("voice-pair").closest("details");fold.open=true;fold.scrollIntoView({block:"center"})});
   $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text),...(state&&!state.whatsapp?[link]:[])]:[]));
   // The Guardian's verdict leads; without it only a real fault may speak, never "all fine".
   const down=!!state&&!state.whatsapp,bad=down||g.ok===false||(g.ok===null&&h?.technical_failures>0);
   const verdict=node("div",null,"verdict "+(bad?"warn":g.ok?"good":""));
-  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Bea adesso"));
+  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Ghost adesso"));
   const more=action("Vedi i dettagli",()=>showPage("settings","advanced"));more.className="quiet";
   $("today-status").replaceChildren(verdict,...rows,more);
   const word=verdict.children[0].textContent;$("today-health").textContent=word;$("today-health").className=bad?"warn":"";
@@ -145,7 +146,7 @@ async function refreshToday(){
     fill("open-loop-list",loops.map(loopRow));
     const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
     fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
-    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Bea",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
+    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Ghost",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
     const proposals=d.pending?.actions||[];
     if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
     const meter=d.provider_usage?.provider_meter?.by_model_kind,sum=k=>meter.reduce((a,v)=>a+v[k],0).toLocaleString("it-IT");
@@ -157,22 +158,22 @@ async function refreshToday(){
 let lessons=null,lessonsShown=3;
 function lessonsTrend(weeks){
   const week=n=>(weeks||[]).find(w=>w.weeks_ago===n&&w.sent>0),share=w=>w.corrected+" su "+w.sent+" ("+Math.round(100*w.corrected/w.sent)+"%)",now=week(0),before=week(1);
-  return [now&&"Messaggi di Bea che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
+  return [now&&"Messaggi di Ghost che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
 }
 function lessonRow(x){
   const el=node("article",null,"entry"),head=node("div",null,"entry-head"),more=node("details"),t=x.lesson||"Hai corretto questo messaggio";
   head.append(personLink(x.jid,x.name),node("time",ago(x.at_ms/1000)));
   more.append(node("summary","Prima e dopo"));
   if(x.incoming)more.append(bubble(x.incoming,"theirs"));
-  more.append(node("small",x.kind==="own_words"?"Bea proponeva":"Bea","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
-  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Bea non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
+  more.append(node("small",x.kind==="own_words"?"Ghost proponeva":"Ghost","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
+  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Ghost non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
   const line=node("div",null,"lesson");line.append(node("p",bodyOf(t)),no);
   el.append(head,line,more);return el;
 }
 function renderLessons(){
   const items=lessons?.items||[];
   $("lessons-panel").hidden=!lessons;$("lessons-trend").textContent=lessonsTrend(lessons?.weeks);
-  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Bea, qui trovi cosa ha capito.","muted")]));
+  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Ghost, qui trovi cosa ha capito.","muted")]));
   $("lessons-more").hidden=items.length<=lessonsShown;
 }
 async function loadLessons(){
@@ -201,7 +202,7 @@ async function loadFeed(more=false){
     const d=await call("decisions",args).catch(e=>{if(e.status===401)throw e;return null});
     if(epoch!==generation||!authenticated)return;
     feedFull=Array.isArray(d?.items);
-    $("learn-intro").textContent=feedFull?"Dille se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Dille se ha scelto bene.";
+    $("learn-intro").textContent=feedFull?"Digli se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Digli se ha scelto bene.";
     if(feedFull){feed=more?[...feed,...d.items]:d.items;feedMore=!!d.more}else{feed=olderFeed();feedMore=false}
     if(!teaching||more)renderFeed();
   }finally{feedBusy=false}
@@ -209,20 +210,42 @@ async function loadFeed(more=false){
 function renderFeed(){
   $("learn-filter").replaceChildren(...Object.entries(FILTERS).map(([key,name])=>{const b=node("button",name,feedFilter===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(feedFilter===key));b.onclick=()=>{feedFilter=key;teaching=null;renderFeed()};return b}));
   const list=feed.filter(feedShows);
-  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Bea scrive o decide di non scrivere.","muted")]));
+  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Ghost scrive o decide di non scrivere.","muted")]));
   $("learn-more").hidden=!feedMore;
 }
 function feedRow(x){
   const el=node("article",null,"said"),head=node("div",null,"entry-head"),body=node("div",null,"said-body"),name=x.name||nameOf(x.jid);
   head.append(personLink(x.jid,name));
-  const how=x.reason==="started_by_bea"?"ha scritto per prima":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
+  const how=x.reason==="started_by_bea"?"ha scritto per primo":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
   head.append(node("time",ago(x.at_ms/1000)));
-  if(x.incoming||x.media)body.append(bubble(x.incoming||MEDIA[x.media]||"Allegato","theirs"));
-  body.append(x.bea?bubble(x.bea,"mine"):node("p",[wrote(x)?"":"Non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who"));
+  const said=node("div",null,"talk");paintTalk(x,said);body.append(said);
   if(x.taught?.answer)body.append(node("small","Tu avresti risposto","who"),bubble(x.taught.answer,"mine yours"));
   if(x.taught?.note)body.append(node("small",(x.taught.everywhere?"Regola per tutti: ":"Regola per questa chat: ")+x.taught.note,"who"));
   if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
   el.append(avatar(name),head,body);return el;
+}
+// The conversation around the decision: what came before, the message Bea decided on with
+// what she did, and how it went on. More of it is drawn in place, so nothing typed is lost.
+const talks=new Map();
+function paintTalk(x,box){
+  const c=talks.get(decisionKey(x))||x.context,spot=node("div",null,"spot"),rows=[];
+  const words=m=>(m.media&&MEDIA[m.media]?MEDIA[m.media]+(m.text?": ":""):"")+(m.text||(m.media&&!MEDIA[m.media]?"Allegato":""));
+  const line=m=>{const mine=m.who!=="contact",el=bubble(words(m),mine?"mine":"theirs");el.append(node("small",[{bea:"Ghost",asked:"Ghost, su tua richiesta",owner:"Tu"}[m.who],fmt(m.at_ms/1000)].filter(Boolean).join(" · ")));return el};
+  const more=(name,side)=>{const b=action(name,async()=>{
+    const d=await call("decision_context",{jid:x.jid,mid:x.mid,before:c.before.length+(side==="before"?10:0),after:c.after.length+(side==="after"?10:0)});
+    talks.set(decisionKey(x),d);paintTalk(x,box);
+  });b.className="quiet";return b};
+  const target=[x.incoming||x.media?bubble(words({text:x.incoming,media:x.media}),"theirs"):node("p","Messaggio non disponibile","muted who")];
+  const did=x.bea?[node("small",wrote(x)?"Ghost ha risposto":"Ghost proponeva","who"),bubble(x.bea,"mine")]:[node("p",[wrote(x)?"":"Ghost non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who")];
+  if(c){
+    // Messages that arrived before Bea's answer stay in front of it.
+    const first=c.after.findIndex(m=>m.answer),waited=first<0?[]:c.after.slice(0,first),then=c.after.slice(first<0?0:first).filter(m=>!m.answer);
+    if(c.earlier)rows.push(more("Mostra messaggi precedenti","before"));
+    rows.push(...c.before.map(line));spot.append(node("small","Ghost ha deciso qui"),...target,...waited.map(line),...did);rows.push(spot,...then.map(line));
+    if(c.later)rows.push(more("Mostra messaggi successivi","after"));
+    if(!c.after.some(m=>!m.answer))rows.push(node("p","Dopo non c’è nessun altro messaggio.","muted who"));
+  }else rows.push(...target,...did);
+  box.replaceChildren(...rows);
 }
 async function saveChoice(x,label){
   await call("decision_feedback_save",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,label});
@@ -248,7 +271,7 @@ function teachForm(x){
   note.value=x.taught?.note||"";note.maxLength=400;note.placeholder="Es. non fissare mai un orario senza chiedermelo";note.setAttribute("aria-label","Regola o motivo");
   all.type="checkbox";all.checked=!!x.taught?.everywhere;everywhere.append(all,node("span","La regola vale con tutti"));
   write.append(node("label","Io avrei risposto così"),answer);
-  const save=node("button","Insegna a Bea","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
+  const save=node("button","Insegna a Ghost","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
   form.append(node("strong","Che cosa doveva fare?"),chips,write);
   if(feedFull)form.append(node("label","Regola o motivo (facoltativo)"),note,everywhere);
   form.append(buttons);paint();
@@ -259,14 +282,14 @@ function teachForm(x){
     const again=async e=>{
       const d=feedFull&&e.status!==401?await call("decisions",{limit:100}).catch(()=>null):null,now=d?.items?.find(i=>decisionKey(i)===decisionKey(x));
       if(!now||now.event_updated_ms===x.event_updated_ms)throw e;
-      Object.assign(x,now);throw Error("Bea ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Bea.");
+      Object.assign(x,now);throw Error("Ghost ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Ghost.");
     };
     if((x.reviewable||x.feedback)&&choice!==x.feedback)await saveChoice(x,choice).catch(again);
     let said="Segnato.";
     if(feedFull&&(words||rule||x.taught)){
       const r=await call("answer_teach",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,answer:words,note:rule,everywhere:!!rule&&all.checked}).catch(again);
       x.taught=words||rule?{answer:words,note:rule,everywhere:!!r.everywhere}:null;
-      said=rule&&all.checked&&!r.everywhere?"Bea la usa solo in questa chat: la regola contiene nomi o numeri.":"Bea lo usa dalla prossima risposta.";
+      said=rule&&all.checked&&!r.everywhere?"Ghost la usa solo in questa chat: la regola contiene nomi o numeri.":"Ghost lo usa dalla prossima risposta.";
     }
     teaching=null;renderFeed();notice(said);await loadLessons();
   })};

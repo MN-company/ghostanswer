@@ -43,25 +43,33 @@ fn normalized_phone(raw:&str)->Option<String>{
     }
     ((7..=15).contains(&digits.len())&&!digits.starts_with('0')).then_some(digits)
 }
+/// Month and day, as "03-12". The year may be missing: Apple writes 1604 for it.
+fn birthday(raw:&str)->Option<String>{
+    let date=raw.trim().split('T').next()?;let digits=date.chars().filter(char::is_ascii_digit).collect::<String>();
+    let md=if date.starts_with("--"){digits.as_str()}else if digits.len()==8{&digits[4..]}else{return None};
+    if md.len()!=4{return None}
+    chrono::NaiveDate::from_ymd_opt(2000,md[..2].parse().ok()?,md[2..].parse().ok()?).map(|d|d.format("%m-%d").to_string())
+}
 fn card(text:&str)->Vec<Value>{
     if text.len()>128*1024{return vec![]}
     let mut lines:Vec<String>=Vec::new();
     for l in text.lines(){let l=l.trim_end_matches('\r');if l.starts_with([' ','\t']){if let Some(last)=lines.last_mut(){last.push_str(&l[1..]);}}else{lines.push(l.to_owned())}}
     if !lines.iter().any(|s|s.eq_ignore_ascii_case("BEGIN:VCARD"))||!lines.iter().any(|s|s.eq_ignore_ascii_case("END:VCARD")){return vec![]}
-    let mut name=String::new();let mut structured=String::new();let mut aliases=BTreeSet::new();let mut phones=BTreeMap::<String,String>::new();
+    let mut name=String::new();let mut structured=String::new();let mut aliases=BTreeSet::new();let mut born=None;let mut phones=BTreeMap::<String,String>::new();
     for line in lines{let Some((p,v))=line.split_once(':')else{continue};let field=p.split(';').next().unwrap_or("").rsplit('.').next().unwrap_or("").to_ascii_uppercase();let upper=p.to_ascii_uppercase();
         if upper.contains("ENCODING=QUOTED-PRINTABLE")||upper.contains("ENCODING=B"){continue}
         match field.as_str(){
             "FN"=>name=unescape(v),
             "N"=>{let parts=v.split(';').map(unescape).collect::<Vec<_>>();structured=[parts.get(1).map(String::as_str).unwrap_or(""),parts.first().map(String::as_str).unwrap_or("")].join(" ").trim().to_owned();}
             "NICKNAME"=>{for a in v.split(',').map(unescape).filter(|a|!a.is_empty()&&a.len()<=120){aliases.insert(a);}}
+            "BDAY"=>born=birthday(v),
             "TEL"=>{if let Some(pn)=normalized_phone(v){let label=if upper.contains("CELL"){"cellulare"}else if upper.contains("WORK"){"lavoro"}else if upper.contains("HOME"){"casa"}else{"telefono"};phones.insert(pn,label.into());}}
             _=>{}
         }
     }
     if name.is_empty(){name=structured}
     if name.is_empty()||name.len()>240{return vec![]}
-    phones.into_iter().map(|(pn,label)|json!({"jid":format!("{pn}@s.whatsapp.net"),"name":name,"aliases":aliases,"phone_label":label,"source":"icloud_contacts","nickname":null})).collect()
+    phones.into_iter().map(|(pn,label)|json!({"jid":format!("{pn}@s.whatsapp.net"),"name":name,"aliases":aliases,"phone_label":label,"source":"icloud_contacts","nickname":null,"birthday":born})).collect()
 }
 async fn fetch()->Result<(Vec<Value>,usize)>{
     let (user,pass)=crate::credentials::pair("ICLOUD_CONTACTS")?;
@@ -105,6 +113,12 @@ pub fn search(st:&Store,q:Option<&str>)->Result<Vec<Value>>{
     let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;table(&mut c)?;
     let rows=sql_query("SELECT payload FROM icloud_contacts WHERE (?='' OR instr(search_key,?)>0) ORDER BY CASE WHEN name_key=? THEN 0 ELSE 1 END,name_key,jid LIMIT 101").bind::<Text,_>(&q).bind::<Text,_>(&q).bind::<Text,_>(&q).load::<ContactRow>(&mut *c)?;
     rows.into_iter().map(|r|Ok(serde_json::from_str(&r.payload)?)).collect()
+}
+/// People of the address book whose birthday is written there.
+pub fn birthdays(st:&Store)->Result<Vec<Value>>{
+    if st.dash_setting("icloud_contacts_enabled")?!=true{return Ok(vec![])}
+    let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;table(&mut c)?;
+    sql_query("SELECT payload FROM icloud_contacts WHERE json_extract(payload,'$.birthday') IS NOT NULL ORDER BY name_key,jid").load::<ContactRow>(&mut *c)?.into_iter().map(|r|Ok(serde_json::from_str(&r.payload)?)).collect()
 }
 pub fn status(st:&Store)->Value{let snapshot=st.dash_setting("icloud_contacts_snapshot").unwrap_or(Value::Null);json!({"configured":configured(),"enabled":st.dash_setting("icloud_contacts_enabled").is_ok_and(|v|v==true),"syncing":RUNNING.load(Ordering::Acquire),"count":snapshot["count"],"last_sync":snapshot["at"],"skipped_cards":snapshot["skipped"],"last_result":st.dash_setting("icloud_contacts_result").unwrap_or(Value::Null),"read_only":true})}
 async fn sync(s:&App)->Result<Value>{
@@ -154,6 +168,13 @@ pub async fn run(s:Arc<App>){
 #[cfg(test)]mod tests{use super::*;
 #[test]fn phone_normalization(){assert_eq!(normalized_phone("+39 333 123 4567").as_deref(),Some("393331234567"));assert_eq!(normalized_phone("333 123 4567").as_deref(),Some("393331234567"));assert_eq!(normalized_phone("02 12345678").as_deref(),Some("390212345678"));assert_eq!(normalized_phone("0044 20 1234 5678").as_deref(),Some("442012345678"));for bad in ["12","123abc","123+456789","tel:123;ext=4","++393331234567"]{assert!(normalized_phone(bad).is_none());}}
 #[test]fn cards_preserve_distinct_numbers_and_names(){let v=card("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test Person\r\nNICKNAME:T\r\nTEL;TYPE=CELL:+393331234567\r\nTEL;TYPE=WORK:+442012345678\r\nEND:VCARD");assert_eq!(v.len(),2);assert!(v.iter().all(|r|r["name"]=="Test Person"&&r["aliases"][0]=="T"));assert!(card("invalid").is_empty());}
+#[test]fn birthdays_are_read_with_or_without_the_year(){
+ for (raw,day) in [("1985-04-12","04-12"),("19850412","04-12"),("--0412","04-12"),("--04-12","04-12"),("1604-02-29","02-29"),("1985-04-12T00:00:00Z","04-12")]{assert_eq!(birthday(raw).as_deref(),Some(day),"{raw}");}
+ for raw in ["","1985","1985-13-40","aprile"]{assert!(birthday(raw).is_none(),"{raw}");}
+ let v=card("BEGIN:VCARD\r\nFN:Test Person\r\nBDAY;X-APPLE-OMIT-YEAR=1604;VALUE=date:1604-04-12\r\nTEL:+393331234567\r\nEND:VCARD");assert_eq!(v[0]["birthday"],"04-12");
+ let st=Store::open(std::path::Path::new(":memory:")).unwrap();replace_snapshot(&st,&v).unwrap();assert!(birthdays(&st).unwrap().is_empty());
+ st.dash_save("icloud_contacts_enabled",&json!(true)).unwrap();assert_eq!(birthdays(&st).unwrap()[0]["name"],"Test Person");
+}
 #[test]fn allowed_hosts_and_xml(){let b=Url::parse("https://contacts.icloud.com/").unwrap();assert!(safe(&b,"https://p48-contacts.icloud.com/a/").is_ok());for bad in ["https://contacts.icloud.com.evil.test/a","http://contacts.icloud.com/a","https://user@contacts.icloud.com/a","https://contacts.icloud.com:8443/a"]{assert!(safe(&b,bad).is_err());}assert!(parse_xml("<!DOCTYPE foo><foo/>").is_err());let x=r#"<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:current-user-principal><d:href>/principal/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;assert_eq!(href_property(x,DAV,"current-user-principal").unwrap(),"/principal/");}}
 
 #[cfg(test)]mod sync_schedule_tests{use super::*;

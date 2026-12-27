@@ -10,7 +10,7 @@ use diesel::sql_types::{Text,BigInt};
 /// The owner's own dashboard: a notification must never open somebody else's.
 fn root()->String{std::env::var("DASHBOARD_ORIGIN").ok().and_then(|v|v.split(',').map(str::trim).find(|x|!x.is_empty()).map(|x|format!("{}/",x.trim_end_matches('/')))).unwrap_or_default()}
 const MEMORY_NOTICE_MS:i64=6*60*60_000;
-fn key()->Option<String>{crate::credentials::var("WACOPILOT_BARK_DEVICE_KEY").ok().filter(|k|valid_key(k))}
+pub(crate) fn key()->Option<String>{crate::credentials::var("WACOPILOT_BARK_DEVICE_KEY").ok().filter(|k|valid_key(k))}
 fn valid_key(k:&str)->bool{(8..=256).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 fn clip(s:&str,n:usize)->String{
     let s=s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -26,13 +26,13 @@ impl Notice{
     }
 }
 fn reason_label(r:&str)->&'static str{match r{
-    "provider_auth"=>"Autenticazione Gemini non valida","provider_rate_limit"=>"Limite richieste Gemini","provider_configuration"=>"Configurazione Gemini non valida","provider_timeout"=>"Gemini non ha risposto in tempo","provider_transport"=>"Connessione Gemini fallita","provider_output_limit"=>"Risposta Gemini troncata","provider_empty_output"=>"Risposta Gemini vuota","provider_invalid_json"|"provider_invalid_decision"=>"Risposta Gemini non valida","provider_budget"=>"Budget Gemini esaurito","provider_unavailable"=>"Gemini indisponibile","provider_safety_block"=>"Blocco di sicurezza Gemini","media_download_failed"=>"Allegato non scaricabile","media_timeout"=>"Allegato: tempo massimo superato","media_provider_failed"=>"Interpretazione allegato fallita","media_permission_disabled"=>"Allegati disattivati","media_provider_disabled"=>"Provider allegati disattivato","media_unsupported_mime"=>"Formato allegato non supportato","media_size_limit"=>"Allegato troppo grande","document_extraction_failed"=>"Documento non leggibile","media_unavailable"=>"Allegato non disponibile","context_changed"=>"Conversazione cambiata","policy_changed"=>"Autorizzazioni cambiate","memory_grant_changed"=>"Autorizzazione memoria cambiata","owner_decision_required"=>"Serve una tua decisione","outside_scope"=>"Fuori ambito autorizzato","routing_safety"=>"Verifica di sicurezza preliminare","route_owner_choice"=>"Classificatore richiede intervento","route_uncertain"=>"Classificazione senza esito","generation_abstained"=>"Generazione senza risposta utilizzabile","visual_selection_unverified"=>"Risposta visiva non verificata","review_support_unverified"=>"Risposta non sufficientemente verificata","review_quality_uncertain"=>"Qualità della risposta incerta","review_quality_low"=>"Risposta non abbastanza pertinente","uncertain"=>"Informazioni insufficienti","ingestion_not_observed"=>"Messaggio non ancora acquisito","persistent_queue_full"=>"Coda temporaneamente piena","action_not_approved"=>"Azione non autorizzata","unsupported_message_type"=>"Tipo di messaggio non supportato",_=>"Controlla il registro di Bea"
+    "provider_auth"=>"Chiave dell'AI non valida","provider_rate_limit"=>"Limite di richieste dell'AI","provider_configuration"=>"Configurazione dell'AI non valida","provider_timeout"=>"L'AI non ha risposto in tempo","provider_transport"=>"Connessione all'AI fallita","provider_output_limit"=>"Risposta dell'AI troncata","provider_empty_output"=>"Risposta dell'AI vuota","provider_invalid_json"|"provider_invalid_decision"=>"Risposta dell'AI non valida","provider_budget"=>"Limite di spesa dell'AI raggiunto","provider_unavailable"=>"AI non disponibile","provider_safety_block"=>"Blocco di sicurezza dell'AI","media_download_failed"=>"Allegato non scaricabile","media_timeout"=>"Allegato: tempo massimo superato","media_provider_failed"=>"Interpretazione allegato fallita","media_permission_disabled"=>"Allegati disattivati","media_provider_disabled"=>"Provider allegati disattivato","media_unsupported_mime"=>"Formato allegato non supportato","media_size_limit"=>"Allegato troppo grande","document_extraction_failed"=>"Documento non leggibile","media_unavailable"=>"Allegato non disponibile","context_changed"=>"Conversazione cambiata","policy_changed"=>"Autorizzazioni cambiate","memory_grant_changed"=>"Autorizzazione memoria cambiata","owner_decision_required"=>"Serve una tua decisione","outside_scope"=>"Fuori ambito autorizzato","routing_safety"=>"Verifica di sicurezza preliminare","route_owner_choice"=>"Classificatore richiede intervento","route_uncertain"=>"Classificazione senza esito","generation_abstained"=>"Generazione senza risposta utilizzabile","visual_selection_unverified"=>"Risposta visiva non verificata","review_support_unverified"=>"Risposta non sufficientemente verificata","review_quality_uncertain"=>"Qualità della risposta incerta","review_quality_low"=>"Risposta non abbastanza pertinente","uncertain"=>"Informazioni insufficienti","ingestion_not_observed"=>"Messaggio non ancora acquisito","persistent_queue_full"=>"Coda temporaneamente piena","action_not_approved"=>"Azione non autorizzata","unsupported_message_type"=>"Tipo di messaggio non supportato",_=>"Controlla il registro di Ghost"
 }}
 fn media_label(t:&str)->&'static str{match t{"image"=>"Foto","audio"|"voice"|"ptt"=>"Vocale","video"=>"Video","document"=>"Documento","sticker"=>"Sticker",_=>"Messaggio"}}
 fn auto_notice(name:&str,state:&str,reason:&str,media:&str,incoming:&str,reply:&str,previews:bool)->Notice{
     let(title,kind,body)=match state{
         "accepted"=>("Risposta accettata","Risposte",format!("{} · WhatsApp ha accettato l’invio. Consegna non ancora verificata.",media_label(media))),
-        "draft_ready"=>("Bozza da confermare","Decisioni",format!("{} · Bea ha preparato una risposta, non ancora inviata.",media_label(media))),
+        "draft_ready"=>("Bozza da confermare","Decisioni",format!("{} · Ghost ha preparato una risposta, non ancora inviata.",media_label(media))),
         "needs_owner"=>("Serve una decisione","Decisioni",format!("{} · {}. Nessun invio confermato.",media_label(media),reason_label(reason))),
         "unknown_no_retry"=>("Esito invio incerto","Errori","L’esito dell’invio non è noto. Nessun reinvio automatico.".into()),
         _=>("Automazione non completata","Errori",format!("{} · {}. Apri il registro per verificare.",media_label(media),reason_label(reason)))
@@ -139,7 +139,7 @@ impl Store{
         ensure!(n==1,"missing notification claim");Ok(())
     }
     fn bark_name(&self,chat:&str)->String{
-        if chat.is_empty(){return "Bea".into()}
+        if chat.is_empty(){return "Ghost".into()}
         let name=(||->Result<String>{let mut c=self.read()?;let a=sql_query("SELECT name AS value FROM saved_contacts WHERE jid=? UNION ALL SELECT name AS value FROM chat_names WHERE jid=? LIMIT 2").bind::<Text,_>(chat).bind::<Text,_>(chat).load::<StrRow>(&mut *c)?;Ok(a.into_iter().find(|r|!r.value.trim().is_empty()&&!r.value.contains('@')&&!r.value.chars().all(|c|c.is_ascii_digit()||c=='+'||c==' ')).map(|r|clip(&r.value,64)).unwrap_or_else(||"Contatto WhatsApp".into()))})();
         name.unwrap_or_else(|_|"Contatto WhatsApp".into())
     }
@@ -147,7 +147,7 @@ impl Store{
         let n=match e.kind.as_str(){
             "bark_guardian"=>{
                 let Some((title,body))=crate::guardian::problems::notice(self,&e.record_id,&e.state)?else{return Ok(None)};
-                Notice{kind:"Guardian",title,subtitle:"Bea".into(),body,route:"today",urgent:e.state=="attention"}
+                Notice{kind:"Guardian",title,subtitle:"Ghost".into(),body,route:"today",urgent:e.state=="attention"}
             }
             "bark_auto"=>{
                 let v:Value=serde_json::from_str(&e.record_id)?;let chat=v["chat"].as_str().context("chat")?;let id=v["id"].as_str().context("message")?;
@@ -169,7 +169,7 @@ impl Store{
             "bark_proposal"=>{
                 let v:Value=serde_json::from_str(&e.record_id)?;let call=v["call"].as_str().context("call")?;let id=v["id"].as_str().context("action")?;
                 let Some(p)=self.call_proposals(call)?.into_iter().find(|p|p["action_id"]==id&&p["state"]=="pending")else{return Ok(None)};
-                let name=self.calls(Some(call),1)?.first().map(|r|self.bark_name(&r.peer)).unwrap_or_else(||"Bea".into());
+                let name=self.calls(Some(call),1)?.first().map(|r|self.bark_name(&r.peer)).unwrap_or_else(||"Ghost".into());
                 let kind=match p["proposal"]["kind"].as_str(){Some("calendar")=>"Appuntamento",Some("message")=>"Messaggio",_=>"Promemoria"};
                 let mut body=format!("{kind} proposto durante la chiamata. Nessuna azione esterna eseguita.");
                 if preview{if let Some(t)=p["proposal"]["summary"].as_str(){body.push_str(&format!(" | {}",clip(t,180)));}}
@@ -186,7 +186,7 @@ impl Store{
                     Notice{kind:"Memoria",title:"Nuova osservazione",subtitle:name,body,route:"memory",urgent:false}
                 }else if e.state=="proposal_pending_review"{
                     if d["state"]!="proposed"{return Ok(None)}
-                    let mut body="Bea ha individuato un possibile impegno nella conversazione. Da confermare.".to_owned();
+                    let mut body="Ghost ha individuato un possibile impegno nella conversazione. Da confermare.".to_owned();
                     if preview{if let Some(t)=d["title"].as_str(){body.push_str(&format!(" | {}",clip(t,180)));}}
                     Notice{kind:"Decisioni",title:"Impegno da confermare",subtitle:name,body,route:"today",urgent:false}
                 }else if e.state=="reminder_ready"{
@@ -195,7 +195,7 @@ impl Store{
                     if let Some(t)=d["due_at"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok()){body.push_str(&format!(" Scadenza: {}.",t.format("%d/%m %H:%M")));}
                     if preview{if let Some(t)=d["title"].as_str(){body.push_str(&format!(" | {}",clip(t,180)));}}
                     Notice{kind:"Promemoria",title:"Promemoria",subtitle:name,body,route:"today",urgent:true}
-                }else{Notice{kind:"Bea",title:"Bea ti ha scritto",subtitle:"La tua chat".into(),body:if preview{clip(d["title"].as_str().unwrap_or(""),300)}else{"Apri la chat con te stesso su WhatsApp.".into()},route:"today",urgent:false}}
+                }else{Notice{kind:"Ghost",title:"Ghost ti ha scritto",subtitle:"La tua chat".into(),body:if preview{clip(d["title"].as_str().unwrap_or(""),300)}else{"Apri la chat con te stesso su WhatsApp.".into()},route:"today",urgent:false}}
             }
             _=>return Ok(None)
         };Ok(Some(n))
@@ -285,11 +285,11 @@ pub async fn run(s:Arc<App>){
     let st=Store::open(std::path::Path::new(":memory:")).unwrap();
     let event=|key:&str|Event{seq:1,kind:"bark_guardian".into(),record_id:key.into(),state:"attention".into()};
     let p=st.bark_notice(&event("whatsapp_logged_out"),false).unwrap().unwrap().payload("fixture_key");
-    assert_eq!(p["title"],"WACOPILOT · WhatsApp ha scollegato Bea");assert_eq!(p["level"],"timeSensitive");assert!(p["body"].as_str().unwrap().contains("QR"));
+    assert_eq!(p["title"],"WACOPILOT · WhatsApp ha scollegato Ghost");assert_eq!(p["level"],"timeSensitive");assert!(p["body"].as_str().unwrap().contains("QR"));
     assert!(st.bark_notice(&event("runtime"),false).unwrap().is_none());
  }
  #[test]fn technical_failure_never_claims_delivery(){
-    let v=auto_notice("Test","failed_no_retry","provider_timeout","video","","",false).payload("fixture_key");assert!(v["body"].as_str().unwrap().contains("Gemini non ha risposto"));assert!(!v["title"].as_str().unwrap().contains("accettata"));
+    let v=auto_notice("Test","failed_no_retry","provider_timeout","video","","",false).payload("fixture_key");assert!(v["body"].as_str().unwrap().contains("AI non ha risposto"));assert!(!v["title"].as_str().unwrap().contains("accettata"));
  }
 }
 

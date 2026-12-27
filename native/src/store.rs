@@ -118,10 +118,11 @@ impl Store {
         sql_query("CREATE INDEX IF NOT EXISTS auto_reply_events_recent ON auto_reply_events(chat,updated_ms DESC)").execute(&mut c)?;
         sql_query("CREATE INDEX IF NOT EXISTS auto_reply_events_state_recent ON auto_reply_events(state,updated_ms DESC)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS v20_latency_samples(seq INTEGER PRIMARY KEY AUTOINCREMENT,queue_ms INTEGER NOT NULL,processing_ms INTEGER NOT NULL,total_ms INTEGER NOT NULL,at_ms INTEGER NOT NULL,state TEXT NOT NULL)").execute(&mut c)?;
-        sql_query("UPDATE auto_reply_events SET state='unknown_no_retry',reason='restart_during_processing' WHERE state='processing'").execute(&mut c)?;
         // A crash mid-dispatch is ambiguous. Never automatically repeat a WhatsApp write.
         sql_query("UPDATE dispatch SET state='unknown_no_retry' WHERE state='dispatching'").execute(&mut c)?;
         crate::live_queue::init(&mut c)?;
+        // The queue has already taken back what certainly did not leave.
+        sql_query("UPDATE auto_reply_events SET state='unknown_no_retry',reason='restart_during_processing' WHERE state='processing'").execute(&mut c)?;
         crate::guardian::init(&mut c)?;
         crate::ops_log::init(&mut c)?;
         crate::adaptive_feedback::init(&mut c)?;
