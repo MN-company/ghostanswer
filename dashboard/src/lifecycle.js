@@ -54,7 +54,7 @@ function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled
   $("login-submit").textContent=configured?"Accedi":"Crea password e accedi";
   $("login-note").textContent=configured?"Resti collegato per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
 }
-async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Bea non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
+async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Ghost non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
 async function enterSession(){
   const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=false;forgetOldAccess();
   showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));

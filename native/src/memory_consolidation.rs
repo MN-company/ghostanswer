@@ -5,7 +5,6 @@ use anyhow::Result;
 use diesel::{RunQueryDsl,sql_query,QueryableByName,sql_types::{Text,BigInt}};
 use serde_json::{Value,json};
 use std::{collections::BTreeMap,sync::{Mutex,Arc},sync::atomic::Ordering};
-const LIMIT:i64=2048;
 #[derive(QueryableByName)]
 struct Row{
  #[diesel(sql_type=Text)]kind:String,
@@ -18,13 +17,12 @@ pub(crate) fn normalized(text:&str)->String{text.split_whitespace().collect::<Ve
 fn evaluate(st:&Store)->Result<Value>{
  let rows={
   let mut c=st.read()?;
-  sql_query("SELECT kind,id,chat,payload,updated_ms FROM records WHERE kind IN ('memory','correction') AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id LIMIT ?")
-   .bind::<BigInt,_>(LIMIT+1).load::<Row>(&mut *c)?
+  sql_query("SELECT kind,id,chat,payload,updated_ms FROM records WHERE kind IN ('memory','correction') AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id")
+   .load::<Row>(&mut *c)?
  };
- let truncated=rows.len()>LIMIT as usize;
  let mut groups=BTreeMap::<(String,String,String,String),Vec<Value>>::new();
  let mut pending=0u64;let mut valid=0u64;let mut inactive=0u64;
- for r in rows.into_iter().take(LIMIT as usize){
+ for r in rows{
   let d:Value=serde_json::from_str(&r.payload)?;
   let record=json!({"kind":r.kind,"record_id":r.id,"chat_jid":r.chat,"data":d,"updated_ms":r.updated_ms});
   let d=&record["data"];
@@ -43,7 +41,7 @@ fn evaluate(st:&Store)->Result<Value>{
   let a=&group[0]["data"];
   if group.iter().any(|r|["confirmed_by_user","shareable","allowed_chat_jids","valid_from","valid_until"].iter().any(|f|r["data"][*f]!=a[*f])){conflicting_grants+=1;}
  }
- Ok(json!({"state":"evaluated","bounded":true,"truncated":truncated,"limit":LIMIT,
+ Ok(json!({"state":"evaluated",
   "pending_review":pending,"current_confirmed":valid,"confirmed_outside_validity":inactive,
   "duplicate_text_groups":review_groups,"duplicate_candidates":duplicates,"groups_with_different_grants_or_validity":conflicting_grants,
   "semantic_contradictions_verified":false,"automatic_merge":false,"automatic_confirmation":false,"automatic_sharing":false,"external_requests":0}))

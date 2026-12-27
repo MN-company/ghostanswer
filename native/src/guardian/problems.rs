@@ -28,31 +28,31 @@ pub(crate) struct Kind {
 }
 pub(crate) const KINDS: [Kind; 15] = [
     Kind { key: "whatsapp_logged_out", grace: 2 * MIN, notify: true, blocks: true, owner: true, restart: None, call: None,
-        title: "WhatsApp ha scollegato Bea", text: "Apri la dashboard e inquadra il nuovo QR dal telefono. Fino ad allora Bea non legge e non risponde." },
+        title: "WhatsApp ha scollegato Ghost", text: "Apri la dashboard e inquadra il nuovo QR dal telefono. Fino ad allora Ghost non legge e non risponde." },
     Kind { key: "whatsapp_disconnected", grace: 5 * MIN, notify: true, blocks: true, owner: false, restart: Some(10 * MIN), call: Some(HOUR),
-        title: "Bea non raggiunge WhatsApp", text: "Sta provando a ricollegarsi da sola. Nel frattempo non riceve e non risponde." },
+        title: "Ghost non raggiunge WhatsApp", text: "Sta provando a ricollegarsi da solo. Nel frattempo non riceve e non risponde." },
     Kind { key: "live_gate_not_ready", grace: 5 * MIN, notify: true, blocks: true, owner: false, restart: Some(10 * MIN), call: Some(HOUR),
-        title: "Bea non riceve i messaggi nuovi", text: "È collegata a WhatsApp ma la sincronizzazione non si chiude. Se dura si riavvia da sola." },
+        title: "Ghost non riceve i messaggi nuovi", text: "È collegato a WhatsApp ma la sincronizzazione non si chiude. Se dura si riavvia da solo." },
     Kind { key: "worker_stopped", grace: 30, notify: true, blocks: true, owner: false, restart: Some(0), call: Some(30 * MIN),
-        title: "Una parte di Bea si è fermata", text: "Si riavvia da sola. I messaggi arrivati nel mezzo potrebbero restare senza risposta." },
+        title: "Una parte di Ghost si è fermata", text: "Si riavvia da solo. I messaggi arrivati nel mezzo potrebbero restare senza risposta." },
     Kind { key: "archive_unreadable", grace: 2 * MIN, notify: true, blocks: true, owner: false, restart: Some(3 * MIN), call: None,
-        title: "Bea non legge il suo archivio", text: "Si riavvia da sola. Se l'avviso torna, controlla il disco del server." },
+        title: "Ghost non legge il suo archivio", text: "Si riavvia da solo. Se l'avviso torna, controlla il disco del server." },
     Kind { key: "messages_dropped", grace: 0, notify: true, blocks: false, owner: false, restart: None, call: Some(0),
-        title: "Bea ha perso un messaggio", text: "Un messaggio in arrivo non è entrato in coda: guarda le chat recenti, potrebbe mancare una risposta." },
+        title: "Ghost ha perso un messaggio", text: "Un messaggio in arrivo non è entrato in coda: guarda le chat recenti, potrebbe mancare una risposta." },
     Kind { key: "ai_unreachable", grace: 15 * MIN, notify: true, blocks: false, owner: false, restart: None, call: Some(6 * HOUR),
-        title: "Un modello AI non risponde", text: "Bea lo riprova da sola. Se dura, controlla credito e chiave del fornitore." },
+        title: "Un modello AI non risponde", text: "Ghost lo riprova da solo. Se dura, controlla credito e chiave del fornitore." },
     Kind { key: "ai_budget", grace: MIN, notify: true, blocks: true, owner: true, restart: None, call: None,
-        title: "Il budget AI è finito", text: "Bea non risponde finché non lo alzi, in Impostazioni." },
+        title: "Il budget AI è finito", text: "Ghost non risponde finché non lo alzi, in Impostazioni." },
     Kind { key: "disk_low", grace: 5 * MIN, notify: true, blocks: false, owner: true, restart: None, call: None,
         title: "Spazio quasi finito", text: "Restano meno di 128 MB per l'archivio. Aumenta il disco del server prima che si riempia." },
     Kind { key: "calendar_unreachable", grace: 6 * HOUR, notify: true, blocks: false, owner: true, restart: None, call: None,
-        title: "Il calendario non risponde da ore", text: "Probabilmente va ricollegato dalla dashboard. Bea non propone orari finché non lo legge." },
+        title: "Il calendario non risponde da ore", text: "Probabilmente va ricollegato dalla dashboard. Ghost non propone orari finché non lo legge." },
     Kind { key: "backup_stale", grace: 3 * HOUR, notify: true, blocks: false, owner: false, restart: None, call: Some(24 * HOUR),
-        title: "Il backup esterno è in ritardo", text: "Bea riprova da sola. L'ultima copia valida resta al suo posto." },
+        title: "Il backup esterno è in ritardo", text: "Ghost riprova da solo. L'ultima copia valida resta al suo posto." },
     Kind { key: "background_work_failing", grace: 24 * HOUR, notify: true, blocks: false, owner: false, restart: None, call: Some(24 * HOUR),
         title: "Un lavoro in secondo piano non riesce da un giorno", text: "Le risposte non sono toccate, ma memoria, stile o indici non si aggiornano." },
     Kind { key: "memory_high", grace: 15 * MIN, notify: false, blocks: false, owner: false, restart: None, call: None,
-        title: "Memoria quasi piena", text: "Bea rimanda i lavori non urgenti finché si libera." },
+        title: "Memoria quasi piena", text: "Ghost rimanda i lavori non urgenti finché si libera." },
     Kind { key: "reply_errors", grace: 0, notify: false, blocks: false, owner: false, restart: None, call: None,
         title: "Una risposta non è riuscita", text: "Si chiude quando la risposta successiva va a buon fine." },
     Kind { key: "reply_expired", grace: 0, notify: false, blocks: false, owner: false, restart: None, call: None,
@@ -149,14 +149,14 @@ pub(crate) fn notice(st: &crate::store::Store, key: &str, state: &str) -> anyhow
     let (opened, closed) = (at(&mut c, "attention")?, at(&mut c, "healthy")?);
     let (Some(opened), Some(closed)) = (opened, closed) else { return Ok(Some(("Problema risolto", format!("{}: ora è a posto.", k.title)))) };
     let restarts = sql_query("SELECT COUNT(*) AS n FROM guardian_repairs WHERE kind='runtime_restart' AND at_ms BETWEEN ? AND ?").bind::<BigInt, _>(opened).bind::<BigInt, _>(closed).get_result::<Count>(&mut *c)?.n;
-    let how = if restarts > 0 { " Si è riavviata da sola." } else { "" };
+    let how = if restarts > 0 { " Si è riavviato da solo." } else { "" };
     Ok(Some(("Problema risolto", format!("{}: ora è a posto, è durato {}.{how}", k.title, lasted((closed - opened) / 1000)))))
 }
 /// One line the dashboard can show as it is, then the details.
 pub(crate) fn summary(open: &[(&'static Kind, i64)], starting: bool, recovery: bool, now: i64) -> Value {
     let rows = open.iter().map(|(k, since)| json!({"key":k.key,"title":k.title,"text":k.text,"since":since,"lasted":lasted(now - since),"owner_must_act":k.owner,"blocks":k.blocks})).collect::<Vec<_>>();
     let (level, title) = match open.iter().find(|(k, _)| k.blocks).or(open.first()) {
-        None if starting => ("checking", "Bea si sta avviando"),
+        None if starting => ("checking", "Ghost si sta avviando"),
         None => ("ok", "Tutto funziona"),
         Some((k, _)) if k.owner => ("needs_owner", k.title),
         Some((k, _)) if k.blocks => ("repairing", k.title),
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["attention", "healthy"]);
         let (title, text) = notice(&st, DOWN[0], "healthy").unwrap().unwrap();
         assert_eq!(title, "Problema risolto");
-        assert!(text.contains("12 minuti") && text.contains("riavviata da sola"), "{text}");
+        assert!(text.contains("12 minuti") && text.contains("riavviato da solo"), "{text}");
         assert!(load(&st).unwrap().is_empty());
     }
     #[test]
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(summary(&[], true, true, 10)["level"], "checking");
         let open = [(kind("backup_stale").unwrap(), 0), (kind("whatsapp_logged_out").unwrap(), 0)];
         let v = summary(&open, false, true, 7200);
-        assert_eq!((v["level"].as_str(), v["title"].as_str()), (Some("needs_owner"), Some("WhatsApp ha scollegato Bea")));
+        assert_eq!((v["level"].as_str(), v["title"].as_str()), (Some("needs_owner"), Some("WhatsApp ha scollegato Ghost")));
         assert_eq!(v["problems"][0]["lasted"], "2 ore");
     }
 }

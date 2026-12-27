@@ -1,6 +1,6 @@
 let favorites=[];
 async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[]}
-$("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Bea usa il nuovo cervello.":"Bea usa il cervello attuale.")});
+$("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Ghost usa il nuovo cervello.":"Ghost usa il cervello attuale.")});
 async function loadBrain(){const v=await call("brain");$("brain-engine").value=v.engine}
 
 const SETTING_AREAS=["bea","voice","security","advanced"];

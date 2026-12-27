@@ -20,9 +20,9 @@ function ago(stamp){
   if(day(d)===day(new Date(Date.now()+864e5)))return "domani";
   return d.toLocaleDateString("it-IT",Math.abs(min)<7*1440?{...ROME,weekday:"short",day:"numeric"}:{...ROME,day:"numeric",month:"numeric",year:"2-digit"});
 }
-const labels = {sent:"Inviato",queued:"In coda",analyzing:"In elaborazione",dispatching:"Invio in corso",unknown_no_retry:"Non so se è partito",exception:"Errore",expired:"Scaduto",superseded:"Superato da un messaggio successivo",covered:"Gestito nella stessa risposta",handled_outgoing:"Già risposto",media_failed:"Media non elaborato",media_ready:"Media analizzato",cancelled_policy_changed:"Interrotto da impostazioni",stale:"Contesto cambiato",no_reply:"Nessuna risposta necessaria",needs_owner:"Bea ha chiesto a te",blocked:"Fuori dalle autorizzazioni",blocked_before_dispatch:"Fermato prima dell’invio",failed:"Non riuscito",failed_no_retry:"Non riuscito"};
+const labels = {sent:"Inviato",queued:"In coda",analyzing:"In elaborazione",dispatching:"Invio in corso",unknown_no_retry:"Non so se è partito",exception:"Errore",expired:"Scaduto",superseded:"Superato da un messaggio successivo",covered:"Gestito nella stessa risposta",handled_outgoing:"Già risposto",media_failed:"Media non elaborato",media_ready:"Media analizzato",cancelled_policy_changed:"Interrotto da impostazioni",stale:"Contesto cambiato",no_reply:"Nessuna risposta necessaria",needs_owner:"Ghost ha chiesto a te",blocked:"Fuori dalle autorizzazioni",blocked_before_dispatch:"Fermato prima dell’invio",failed:"Non riuscito",failed_no_retry:"Non riuscito"};
 const label = value => labels[value] || value || "—";
-function decisionReason(r){return ({started_by_bea:"Ha scritto Bea per prima",owner_active:"Stai rispondendo tu: Bea in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Chiave del modello AI non valida",provider_rate_limit:"Limite richieste del modello AI",provider_configuration:"Configurazione o modello AI non valido",provider_unavailable:"Modello AI temporaneamente indisponibile",provider_timeout:"Il modello AI non ha risposto in tempo",provider_transport:"Errore di connessione al modello AI",provider_output_limit:"Risposta del modello AI troncata",provider_empty_output:"Risposta del modello AI vuota",provider_invalid_json:"Formato del modello AI non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza del modello AI",provider_incomplete:"Risposta del modello AI incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP del modello AI",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda",dispatch_not_verified:"WhatsApp non ha confermato",outgoing_message:"Risposta già inviata dalla chat",newer_incoming:"Arrivato un nuovo messaggio",context_changed:"La conversazione è cambiata",deadline:"Tempo massimo superato",worker_restart:"Servizio riavviato",worker_shutdown:"Servizio in riavvio",bridge_offline:"Recuperato dopo una disconnessione",bridge_ack_reconciled:"Invio confermato dal bridge"})[r]||r||""}
+function decisionReason(r){return ({message_deleted:"Messaggio eliminato da chi lo aveva scritto",started_by_bea:"Ha scritto Ghost per primo",owner_active:"Stai rispondendo tu: Ghost in attesa",manual_mode:"Solo su richiesta",owner_consent_missing:"Autorizzazione mancante",contact_paused:"Chat sospesa",global_pause:"Pausa generale",global_mode_restricts_messages:"Modalità globale restrittiva",outside_active_window:"Fuori fascia oraria",before_policy_activation:"Messaggio precedente all’autorizzazione",coalesced_newer_input:"Accorpato a messaggio successivo",newer_message_or_owner_reply:"Contesto superato",ingestion_not_observed_or_newer_context:"Contesto non ancora sincronizzato",media_permission_or_provider_disabled:"Allegati o provider non abilitati (registro precedente)",media_permission_disabled:"Elaborazione allegati disattivata",media_provider_disabled:"Provider allegati non attivo",media_download_failed:"Allegato non scaricabile",media_size_limit:"Allegato oltre il limite",media_unsupported_mime:"Formato non supportato",media_timeout:"Tempo elaborazione allegato superato",media_provider_failed:"Interpretazione allegato fallita",document_extraction_failed:"Documento non leggibile",unsupported_message_type:"Tipo di messaggio non supportato",media_unavailable:"Allegato non disponibile",provider_auth:"Chiave del modello AI non valida",provider_rate_limit:"Limite richieste del modello AI",provider_configuration:"Configurazione o modello AI non valido",provider_unavailable:"Modello AI temporaneamente indisponibile",provider_timeout:"Il modello AI non ha risposto in tempo",provider_transport:"Errore di connessione al modello AI",provider_output_limit:"Risposta del modello AI troncata",provider_empty_output:"Risposta del modello AI vuota",provider_invalid_json:"Formato del modello AI non valido",provider_invalid_decision:"Decisione Gemini non valida",provider_safety_block:"Blocco di sicurezza del modello AI",provider_incomplete:"Risposta del modello AI incompleta",provider_budget:"Budget richieste esaurito",provider_http_error:"Errore HTTP del modello AI",local_processing_failed:"Errore interno da diagnosticare",ingestion_not_observed:"Messaggio non ancora acquisito",owner_decision_required:"Serve una tua decisione",outside_scope:"Fuori ambito autorizzato",no_response_needed:"Non richiede una risposta",configured_stop_signal:"Segnale di fine conversazione",uncertain:"Informazioni insufficienti",clarification:"Richiesta di chiarimento",action_not_approved:"Azione non autorizzata",memory_grant_changed:"Autorizzazione memoria cambiata",context_budget:"Contesto troppo grande",provider_or_policy_or_context_failure:"Errore precedente non classificato",policy_changed:"Impostazioni cambiate",provider_decision_failed:"Errore Gemini",outside_scope_or_uncertain:"Fuori ambito o risposta incerta",persistent_queue_full:"Coda piena",expired_in_queue:"Scaduto in coda",dispatch_not_verified:"WhatsApp non ha confermato",outgoing_message:"Risposta già inviata dalla chat",newer_incoming:"Arrivato un nuovo messaggio",context_changed:"La conversazione è cambiata",deadline:"Tempo massimo superato",worker_restart:"Servizio riavviato",worker_shutdown:"Servizio in riavvio",bridge_offline:"Recuperato dopo una disconnessione",bridge_ack_reconciled:"Invio confermato dal bridge"})[r]||r||""}
 let authenticated = false;
 function oldAccess(){try{return sessionStorage.getItem("copilot_access")||""}catch{return ""}}
 function forgetOldAccess(){try{sessionStorage.removeItem("copilot_access")}catch{}}
@@ -35,7 +35,7 @@ function clearSession() {
   stopEvents();editingProposal=null;resetVoice();resetWorkEditor();organizerDirty=false;
   for(const id of ["today-work","open-loop-list","today-proposals","today-call-list","today-integrations","learn-feed","bea-stats","person-draft","plugins-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list","today-status","today-alert","lessons-trend","lessons"])$(id).replaceChildren();
   for(const id of ["name","history-query","before"])$(id).value="";
-  document.documentElement.classList.remove("privacy-shield-active");selected=state=null;document.title="Bea";forgetOldAccess();
+  document.documentElement.classList.remove("privacy-shield-active");selected=state=null;document.title="GhostAnswer";forgetOldAccess();
   $("access").value = "";$("login-password").value="";$("current-password").value="";$("new-password").value="";$("confirm-password").value="";$("passkey-current-password").value="";for(const id of ["recovery-code","recovery-password","recovery-confirm"])$(id).value="";clearRecoveryKey();$("recovery-panel").hidden=true;$("recovery-toggle").setAttribute("aria-expanded","false");refreshLoginMode().catch(()=>{});
   $("app").hidden=$("details").hidden=$("issues-panel").hidden=true;$("login").hidden=false;
 }
@@ -82,14 +82,14 @@ function contactMatchLabel(c){const labels={confirmed_alias:"Soprannome conferma
 const LEVELS={
   osserva:["Osserva","Legge e impara. Rispondi tu."],
   propone:["Propone","Prepara la risposta. Parte solo se dici di sì."],
-  risponde:["Risponde","Scrive come te. Se non è sicura chiede a te."]
+  risponde:["Risponde","Scrive come te. Se non è sicuro chiede a te."]
 };
 const TROUBLE=["unknown_no_retry","exception","blocked","blocked_before_dispatch","failed","failed_no_retry","media_failed","expired","needs_owner"];
 const isFavorite=jid=>favorites.some(f=>f.jid===jid);
 function ownerIsWriting(c){return c.level==="risponde"&&Number(c.owner_active_until||0)>Date.now()/1000}
 function chatStatus(c){
-  if(state?.paused&&c.level!=="osserva")return "Bea è in pausa ovunque";
-  if(ownerIsWriting(c))return "Stai rispondendo tu, Bea aspetta";
+  if(state?.paused&&c.level!=="osserva")return "Ghost è in pausa ovunque";
+  if(ownerIsWriting(c))return "Stai rispondendo tu, Ghost aspetta";
   return (LEVELS[c.level]||LEVELS.osserva)[0];
 }
 function contactButton(c) {
@@ -104,7 +104,7 @@ function contactButton(c) {
 }
 // The list is grouped by how much Bea may do, so the answer to "where does she write alone?" is the first thing on it.
 const lastSeen=c=>Math.max(c.last_interaction||0,c.latest?.at||0);
-const GROUPS=[["risponde","Risponde da sola"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
+const GROUPS=[["risponde","Risponde da solo"],["propone","Ti propone la risposta"],["osserva","Osserva"]];
 let showAllContacts=false;
 function renderContacts(){
   const query=$("name").value.trim().toLocaleLowerCase("it"),parts=[];
@@ -121,7 +121,7 @@ function renderContacts(){
 function showStatus(d) {
   state=d;
   if(selected){const latest=(d.contacts||[]).find(c=>c.jid===selected.jid);if(latest){selected.latest=latest.latest;selected.owner_active_until=latest.owner_active_until;if(!person)selected.level=latest.level;showChatState();}}
-  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Bea":"Metti Bea in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attiva";
+  $("pause").setAttribute("aria-checked",String(!d.paused));$("pause").title=d.paused?"Riattiva Ghost":"Metti Ghost in pausa";$("pause-label").textContent=d.paused?"In pausa":"Attivo";
   renderHealth();
   renderNativeNotices(d.notifications||[]);renderIssues(d.issues||[]);
   const gemini=d.gemini,backup=d.backup;
@@ -246,10 +246,10 @@ function renderPerson(v,fill){
     b.onclick=()=>{
       if(key===v.level&&!v.fixed_replies)return;
       if(key!=="risponde")return manage(b,()=>saveLevel(key));
-      $("level-question").textContent="Bea scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
+      $("level-question").textContent="Ghost scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
     };return b;
   }));
-  $("level-note").textContent=v.group?"Nei gruppi Bea non scrive mai da sola: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarla scrivere liberamente.":"";
+  $("level-note").textContent=v.group?"Nei gruppi Ghost non scrive mai da solo: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarlo scrivere liberamente.":"";
   if(fill)$("scope").value=v.instructions;$("person-save").disabled=false;
   $("person-facts").replaceChildren(...v.memories.slice(0,6).map(m=>node("p",m.text+(m.confirmed?"":" (da confermare)"))));
   if(!v.memories.length)$("person-facts").append(node("p","Ancora niente. Impara leggendo la chat.","muted"));
@@ -259,7 +259,7 @@ function renderPerson(v,fill){
 async function saveLevel(level){
   const mine=selected,v=await call("person_level",{jid:mine.jid,level,expected_revision:person.revision,confirmed:true});
   if(selected!==mine)return;renderPerson(v,false);if(policySnapshot)await loadPolicy(mine);
-  notice({osserva:"Bea osserva e basta in questa chat.",propone:"Bea ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Bea risponde qui come te."}[level]);
+  notice({osserva:"Ghost osserva e basta in questa chat.",propone:"Ghost ti proporrà le risposte sulla tua chat WhatsApp e in questa pagina.",risponde:"Da ora Ghost risponde qui come te."}[level]);
 }
 $("level-yes").onclick=()=>manage($("level-yes"),()=>saveLevel("risponde"));
 $("level-no").onclick=()=>{$("level-confirm").hidden=true};
@@ -278,7 +278,7 @@ async function events() {
   const list=await call("reply_feed",{jid:c.jid}),container=$("events");
   if(selected!==c||container.querySelector("details[open]"))return;
   container.replaceChildren(...list.map(item=>replyRow(item)));
-  if(!list.length)container.append(node("p","Bea non ha ancora gestito messaggi qui.","muted"));
+  if(!list.length)container.append(node("p","Ghost non ha ancora gestito messaggi qui.","muted"));
 }
 $("activity-view").addEventListener("toggle",()=>{if($("activity-view").open&&selected)manage(null,events)});
 $("person-advanced").addEventListener("toggle",()=>{const c=selected;if(!$("person-advanced").open||!c)return;
@@ -422,7 +422,7 @@ function resetVoice(){
   $("voice-pair-status").textContent="";voiceNotice("");
 }
 // Five places in the floating bar; search, memory and settings open over them and lead back.
-const PAGES={today:"Bea",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Bea",settings:"Impostazioni"};
+const PAGES={today:"GhostAnswer",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Ghost",settings:"Impostazioni"};
 const TABS=["today","learn","people","voice","plugins"];
 let view="today",trail=[];
 function showPage(name,settingsArea=null,back=false){
@@ -435,7 +435,7 @@ function showPage(name,settingsArea=null,back=false){
   for(const n of TABS){const active=next===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
   showPerson();
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));
-  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential()}
+  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential();apiSecret=""}
   if(next==="learn")loadFeed().catch(e=>notice(e.message));
 }
 function closePanel(){
@@ -457,7 +457,7 @@ function renderVoiceSettings(s,fill){
   $("voice-pair").disabled=!!s.paired||!s.worker_installed||!!s.pairing_active||s.gemini?.status==="checking";
   $("voice-pair").textContent=s.saved_auth&&!["requires_qr","whatsapp_401","whatsapp_403","whatsapp_440"].includes(s.voip_reason)?"Verifica sessione salvata":"Genera QR";
   $("voice-pair-help").textContent=s.saved_auth?"La sessione WhatsApp è salvata. Non occorre ripetere il QR, salvo revoca del dispositivo.":"Usa WhatsApp → Dispositivi collegati → Collega un dispositivo. Il QR resta nella sessione privata.";
-  $("voice-dial").disabled=voiceBusy||!voiceReady(s);$("voice-dial-note").textContent=voiceReady(s)?"Bea chiama appena premi. Leggi la conversazione mentre avviene.":"Le telefonate sono spente o non collegate: controlla in Plugin.";
+  $("voice-dial").disabled=voiceBusy||!voiceReady(s);$("voice-dial-note").textContent=voiceReady(s)?"Ghost chiama appena premi. Leggi la conversazione mentre avviene.":"Le telefonate sono spente o non collegate: controlla in Plugin.";
   $("voice-duration").max=String(s.max_seconds);
   if(fill){
     $("voice-duration").value=String(Math.min(s.max_seconds,Number($("voice-duration").value)||s.max_seconds));
@@ -494,9 +494,9 @@ async function refreshIncoming(){
     if(signature===incomingSignature)return;incomingSignature=signature;
     $("voice-incoming").hidden=!offers.length;
     $("voice-incoming-list").replaceChildren(...offers.map(o=>{
-      const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Bea risponderà tra "+o.auto_in+" s","muted"));
+      const wrap=node("div",null,"voice-record");wrap.append(node("strong",callerName(o)),node("p",o.auto_in===null?"In attesa della tua risposta":"Ghost risponderà tra "+o.auto_in+" s","muted"));
       const buttons=node("div",null,"voice-live-actions");
-      for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Bea","delegate"]]){
+      for(const [label,decision] of [["Rispondo io","manual"],["Fai rispondere Ghost","delegate"]]){
         const b=action(label,async()=>{await voiceCall("voice_incoming_decision",{call_id:o.id,decision});incomingSignature="";await refreshIncoming();if(decision==="delegate"){showPage("voice");await refreshVoice(false)}});buttons.append(b);
       }wrap.append(buttons);return wrap;
     }));
@@ -504,7 +504,7 @@ async function refreshIncoming(){
 }
 function renderRouting(v){
   routing=v;$("voice-default-delay").value=v.default_delay;$("voice-unknown-delay").value=v.unknown_delay;
-  $("voice-route-list").replaceChildren(...Object.entries(v.rules||{}).map(([id,rule])=>row(callerName({recipient:id}),rule==="manual"?"Solo io":"Bea dopo "+rule+" s",action("Rimuovi",async()=>{const rules={...routing.rules};delete rules[id];renderRouting(await voiceCall("voice_route_save",{settings:{...routing,rules}}))}))));
+  $("voice-route-list").replaceChildren(...Object.entries(v.rules||{}).map(([id,rule])=>row(callerName({recipient:id}),rule==="manual"?"Solo io":"Ghost dopo "+rule+" s",action("Rimuovi",async()=>{const rules={...routing.rules};delete rules[id];renderRouting(await voiceCall("voice_route_save",{settings:{...routing,rules}}))}))));
 }
 async function loadRouting(){renderRouting(await voiceCall("voice_routing"))}
 submit("voice-routing-form",async()=>{if(!routing)return;renderRouting(await voiceCall("voice_route_save",{settings:{...routing,default_delay:Number($("voice-default-delay").value),unknown_delay:Number($("voice-unknown-delay").value)}}));voiceNotice("Regole salvate.")});
@@ -520,7 +520,7 @@ $("voice-live-close").onclick=()=>{liveDismissed=liveSelected;liveSelected=null;
 $("voice-live-end").onclick=()=>manage($("voice-live-end"),async()=>{if(liveSelected)await voiceCall("voice_end",{call_id:liveSelected});await refreshLive()});
 function renderLiveDetail(d,c){
   const transcript=$("voice-live-transcript"), wasNearBottom=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<60;
-  const phase={listening:"In ascolto",speaking:"Bea sta parlando",thinking:"Bea sta elaborando"}[d.live?.phase];
+  const phase={listening:"In ascolto",speaking:"Ghost sta parlando",thinking:"Ghost sta elaborando"}[d.live?.phase];
   $("voice-live-heading").textContent=callerName(c);
   $("voice-live-kind").textContent=isActive(c)?"In diretta":"Conversazione conclusa";
   const seconds=Math.max(0,Math.floor((c.ended||Date.now()/1000)-c.created));
@@ -533,7 +533,7 @@ function renderLiveDetail(d,c){
     liveSignature=signature;
     const groups=[];
     for(const seg of d.transcript||[]){const last=groups[groups.length-1];if(last&&last.speaker===seg.speaker&&seg.at_ms-last.at<2000){last.text+=" "+seg.text;last.at=seg.at_ms}else groups.push({speaker:seg.speaker,text:seg.text,at:seg.at_ms})}
-    transcript.replaceChildren(...groups.map(g=>{const line=node("div",null,"voice-turn "+(g.speaker==="assistant"?"assistant":"recipient"));line.append(node("small",g.speaker==="assistant"?"Bea":"Interlocutore"),node("p",g.text));return line}));
+    transcript.replaceChildren(...groups.map(g=>{const line=node("div",null,"voice-turn "+(g.speaker==="assistant"?"assistant":"recipient"));line.append(node("small",g.speaker==="assistant"?"Ghost":"Interlocutore"),node("p",g.text));return line}));
     if(!groups.length)transcript.append(node("p",isActive(c)?"In attesa della prima frase…":"Nessuna trascrizione disponibile.","muted"));
     if(wasNearBottom)transcript.scrollTop=transcript.scrollHeight;
     const summary=$("voice-live-summary");summary.replaceChildren();
@@ -600,7 +600,7 @@ function renderCalls(latest){
 }
 function googleSummary(g){
   if(!g?.configured)return "Inserisci qui sotto il client Google.";
-  if(!g.connected&&!g.mail)return "Da collegare. Bea legge soltanto: non invia e non cancella email.";
+  if(!g.connected&&!g.mail)return "Da collegare. Ghost legge soltanto: non invia e non cancella email.";
   if(g.mail&&g.mail_failing)return "La posta non risponde: collega di nuovo Google";
   return g.connected&&g.mail?"Agenda e posta collegate, sola lettura":g.mail?"Collegata solo la posta":"Collegata solo l’agenda";
 }
@@ -693,7 +693,7 @@ submit("voice-call-form",async()=>{
     voicePending=null;
     if(d.status==="recipient_unresolved"){renderCandidates(d.candidates);voiceNotice("Nessuna chiamata avviata. Seleziona un contatto.");return}
     $("voice-objective").value=$("voice-recipient").value="";voiceChosen=null;nameDial("");$("voice-candidates").replaceChildren();closeCall();showPage("voice");
-    voiceNotice("Bea sta chiamando. La conversazione compare qui sotto.");
+    voiceNotice("Ghost sta chiamando. La conversazione compare qui sotto.");
     await refreshVoice(false);
   }catch(e){
     // Owner-facing API validation is an explicit no-call outcome; a transport failure is uncertain.
@@ -723,7 +723,7 @@ $("bark-test").onclick=()=>manage($("bark-test"),async()=>{const r=await voiceCa
 $("icloud-contacts-enabled").onchange=()=>manage($("icloud-contacts-enabled"),async()=>{await voiceCall("icloud_contacts_save",{enabled:$("icloud-contacts-enabled").checked});await refreshIntegrations()});
 $("icloud-contacts-sync").onclick=()=>manage($("icloud-contacts-sync"),async()=>{await voiceCall("icloud_contacts_sync");voiceNotice("Sincronizzazione richiesta. Lo stato si aggiorna automaticamente.");await refreshIntegrations()});
 
-const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Bea e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
+const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Ghost e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
 let geminiModelSelection=null,geminiModelBusy=false;
 function renderModelSettings(d){
   geminiModelSelection=d.selection||null;
@@ -782,7 +782,7 @@ submit("gemini-model-form",()=>modelOperation(async epoch=>{
 
 let v18CostRevision=null;
 function resetV18Costs(){v18CostRevision=null;$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
-async function loadV18Costs(){const epoch=generation;const [c,b]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;const usd=n=>(n/1e6).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2})+" $";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-cost-save").disabled=false;$("v18-cost-status").textContent="Questo mese Bea ha speso circa "+usd(c.spent)+(c.configured?". Ne restano "+usd(c.remaining)+".":".");$("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Bea studia le chat passate solo nella fascia scelta.":"Bea studia le chat passate quando è libera.";}
+async function loadV18Costs(){const epoch=generation;const [c,b]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;const usd=n=>(n/1e6).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2})+" $";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-cost-save").disabled=false;$("v18-cost-status").textContent="Questo mese Ghost ha speso circa "+usd(c.spent)+(c.configured?". Ne restano "+usd(c.remaining)+".":".");$("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Ghost studia le chat passate solo nella fascia scelta.":"Ghost studia le chat passate quando è libera.";}
 function microUSD(value){if(!/^\d+(?:\.\d{1,6})?$/.test(value))throw Error("Importo non valido.");const [a,b=""]=value.split(".");const n=Number(a)*1e6+Number(b.padEnd(6,"0"));if(!Number.isSafeInteger(n)||n>1e12)throw Error("Importo non valido.");return n;}
 submit("v18-cost-form",async()=>{if(v18CostRevision===null)throw Error("Aggiorna la pagina e riprova.");await call("v18_cost_configure",{confirmed:true,total_micros:microUSD($("v18-total").value||"0"),expected_revision:v18CostRevision});await loadV18Costs();notice("Limite salvato.");});
 submit("v18-batch-form",async()=>{const window=$("v18-batch-enabled").checked?{start:$("v18-batch-start").value,end:$("v18-batch-end").value,timezone:"Europe/Rome",days:[1,2,3,4,5,6,7]}:null;await call("v18_memory_schedule_save",{confirmed:true,window});await loadV18Costs();notice("Fascia salvata.");});
@@ -791,7 +791,7 @@ let v18ConnectionEpoch=0;
 function cancelV18Credential(){
   for(const form of $("plugins-page").querySelectorAll(".connection-card-form"))form.reset();
 }
-function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
+function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();apiSecret="";$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
 const connectionMeta={
   GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
   OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
@@ -842,7 +842,7 @@ function renderV18Connection(item,ready){
   let off=null;
   if(item.configured||item.source==="dashboard"){
     off=node("button","Disconnetti","quiet");off.type="button";off.disabled=!ready;
-    off.onclick=()=>{if(window.confirm("Disconnettere "+item.label+" da Bea?"))void change(true)};actions.append(off);
+    off.onclick=()=>{if(window.confirm("Disconnettere "+item.label+" da Ghost?"))void change(true)};actions.append(off);
   }
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
@@ -854,7 +854,7 @@ function renderV18Connection(item,ready){
 // permissions; this page draws them all the same way. A server without plugins still shows accounts.
 const PLUGIN_CARDS=["calendar","gmail","contacts","notifications"];
 const PLUGIN_STATE={on:"Attivo",off:"Spento",missing:"Da collegare",attention:"Da controllare"};
-const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Bea legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
+const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Ghost legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
 let plugins=null;
 function plainPlugins(items){
   return PLAIN_PLUGINS.map(([id,name,about,names])=>{
@@ -898,13 +898,14 @@ function drawPlugin(top,p,items,ready){
   for(const [n,perm] of (p.permissions||[]).entries()){
     const line=node("div",null,"line"),label=node("label",perm.label),pick=node("select");
     pick.id="permission-"+p.id+"-"+n;label.htmlFor=pick.id;
-    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing";
+    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing"&&!p.api;
     pick.onchange=()=>manage(pick,async()=>{try{await save({permissions:{[perm.key]:pick.value}})}catch(e){pick.value=perm.value;throw e}});
     line.append(label,pick);lines.append(line);
   }
   const parts=[head];
   if(lines.childElementCount)parts.push(lines);
   if(p.people)parts.push(pluginPeople(p,save));
+  if(p.api)parts.push(...apiParts(p.api));
   for(const account of p.accounts||[]){
     const item=items.find(i=>i.name===account.connection);if(!item)continue;
     const box=node("details",null,"fold"),sum=node("summary",account.name);
@@ -920,7 +921,7 @@ function pluginPeople(p,save){
   const box=node("div",null,"plugin-people"),chosen=Array.isArray(p.people.value)?p.people.value:null;
   if(p.people.can_be_known){
     const line=node("div",null,"line"),label=node("label","Con chi"),pick=node("select");pick.id="people-"+p.id;label.htmlFor=pick.id;
-    for(const [value,text] of [["known","Tutti quelli a cui Bea scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
+    for(const [value,text] of [["known","Tutti quelli a cui Ghost scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
     pick.value=chosen?"list":"known";pick.onchange=()=>manage(pick,()=>save({people:pick.value==="known"?"known":[]}));
     line.append(label,pick);box.append(line);
   }
@@ -932,6 +933,33 @@ function pluginPeople(p,save){
   find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
   box.append(names,find,found);return box;
 }
+// Bea for other programs: one key, shown once, and one address that receives what happens.
+let apiSecret="";
+function apiParts(api){
+  const parts=[],create=async()=>{apiSecret=(await call("api_key_create",{confirmed:true})).secret;await loadV18Connections()};
+  const fold=(name,state,cls)=>{const box=node("details",null,"fold"),sum=node("summary",name);if(state)sum.append(node("span",state,"plugin-state "+cls));box.append(sum);parts.push(box);return box};
+  if(!api.key){const b=action("Crea la chiave",create);b.className="primary";const line=node("div",null,"actions");line.append(b);parts.push(node("p","Per collegare un programma serve una chiave. I permessi qui sopra puoi sceglierli anche prima.","muted"),line);return parts}
+  const key=fold("Chiave","Attiva","on"),buttons=node("div",null,"actions");key.open=!!apiSecret;
+  if(apiSecret){
+    const label=node("label","Copiala ora: non sarà mostrata di nuovo"),field=node("input");field.readOnly=true;field.autocomplete="off";field.spellcheck=false;field.value=apiSecret;field.onfocus=()=>field.select();
+    label.append(field);key.append(label);buttons.append(action("Copia",async()=>{await navigator.clipboard.writeText(field.value);notice("Chiave copiata.")}));
+  }else key.append(node("p","Creata il "+fmt(api.created)+".","muted"));
+  buttons.append(action("Crea una chiave nuova",async()=>{if(window.confirm("La chiave di adesso smette subito di funzionare. Continuare?"))await create()}));
+  const off=action("Elimina",async()=>{if(!window.confirm("I programmi collegati non potranno più usare Ghost. Eliminare la chiave?"))return;await call("api_key_remove",{confirmed:true});apiSecret="";await loadV18Connections()});off.className="quiet";buttons.append(off);key.append(buttons);
+  const last=api.last,news=fold("Avvisi",api.events_url?last?.ok===false?"Da controllare":"Attivi":"Da collegare",api.events_url?last?.ok===false?"attention":"on":"missing");
+  const form=node("form",null,"connection-card-form"),label=node("label","Indirizzo che riceve gli avvisi"),url=node("input"),actions=node("div",null,"connection-card-actions"),save=node("button","Salva","primary");
+  url.type="url";url.maxLength=2048;url.autocomplete="off";url.placeholder="https://";url.defaultValue=api.events_url||"";label.append(url);save.type="submit";actions.append(save);
+  if(api.events_url)actions.append(action("Manda una prova",async()=>{const r=await call("api_events_test");await loadV18Connections();notice(r.last?.ok?"Avviso di prova ricevuto.":"L’indirizzo non ha accettato la prova.")}));
+  form.append(label,node("p","Lo trovi nel nodo Webhook di n8n, Zapier o Make. Ghost avvisa quando arriva un messaggio, quando risponde, quando serve una tua decisione e quando finisce una sua telefonata.","muted"),actions);
+  if(last)form.append(node("p",last.ok?"Ultimo esito: ricevuto, "+fmt(last.at)+".":"Ultimo esito, "+fmt(last.at)+": "+(last.status?"l’indirizzo ha risposto con l’errore "+last.status+".":"l’indirizzo non risponde.")+" Ghost riprova per un giorno.",last.ok?"muted":"muted warn"));
+  form.addEventListener("submit",e=>{e.preventDefault();void manage(save,async()=>{const to=url.value.trim();await call("api_events_save",{url:to});await loadV18Connections();notice(to?"Indirizzo salvato.":"Avvisi spenti.")})});
+  news.append(form);
+  const how=fold("Come si usa"),base=window.location.origin+"/api/v1",lines=node("div",null,"lines");
+  how.append(node("p","In ogni richiesta metti l’intestazione Authorization con valore Bearer, uno spazio e la chiave.","muted"));
+  for(const [name,text] of [["Prova il collegamento","GET "+base],["Manda un messaggio","POST "+base+"/messages\n{\"to\":\"393331234567\",\"text\":\"Ciao\"}"],["Scrivi a te stesso","POST "+base+"/messages\n{\"to\":\"me\",\"text\":\"Fatto\"}"],["Leggi le chat","GET "+base+"/chats"],["Leggi una chat","GET "+base+"/messages?chat=393331234567"],["Leggi le memorie","GET "+base+"/memories"]])lines.append(apiExample(name,text));
+  how.append(lines);return parts;
+}
+function apiExample(name,text){const box=node("div",null,"api-example");box.append(node("span",name),node("code",text));return box}
 // Google asks for its own consent after the client is saved.
 function renderGoogle(){
   const g=voiceSettings?.google_calendar;
@@ -946,7 +974,7 @@ function renderGoogle(){
       window.location.assign(url.href);
     }));
     if(linked)buttons.append(action("Scollega Google",async()=>{
-      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      if(!window.confirm("Ghost non leggerà più disponibilità e posta. Scollegare?"))return;
       await voiceCall("voice_google_disconnect");await refreshVoice(false);
     }));
     box.append(buttons);
@@ -974,7 +1002,7 @@ submit("v18-calendar-selection",async()=>{
 
 let favorites=[];
 async function loadFavorites(){const v=await call("favorites");favorites=Array.isArray(v)?v:[]}
-$("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Bea usa il nuovo cervello.":"Bea usa il cervello attuale.")});
+$("brain-engine").onchange=e=>manage(e.target,async()=>{const v=await call("brain_configure",{confirmed_by_user:true,engine:e.target.value});e.target.value=v.engine;notice(v.engine==="single"?"Ghost usa il nuovo cervello.":"Ghost usa il cervello attuale.")});
 async function loadBrain(){const v=await call("brain");$("brain-engine").value=v.engine}
 
 const SETTING_AREAS=["bea","voice","security","advanced"];
@@ -1083,7 +1111,7 @@ async function loadMemory(){
      buttons.append(action("Conferma privata",()=>review("confirm")));
      if(canUse)buttons.append(action("Conferma e usa in chat",async()=>{
        if(title.value!==info.text)throw Error("Salva prima la correzione.");
-       if(window.confirm("Confermi la memoria e autorizzi Bea a usarla soltanto in questa chat?"))await review("confirm_use",true);
+       if(window.confirm("Confermi la memoria e autorizzi Ghost a usarla soltanto in questa chat?"))await review("confirm_use",true);
      }));
    }
    if(info.status==="active"){
@@ -1097,7 +1125,7 @@ async function loadMemory(){
      };
      if(info.shareable)buttons.append(action("Mantieni privata",()=>setScope("private","Revocare l’uso automatico di questa memoria in tutte le chat?")));
      if(canUse&&(!info.shareable||info.owner_global))buttons.append(action("Solo questa chat",()=>setScope("chat","Consentire l’uso soltanto nella chat di origine?")));
-     if(!groupChat&&r.kind==="memory"&&info.subject==="owner"&&!info.owner_global)buttons.append(action("Tutte le chat",()=>setScope("global","Autorizzi Bea a usare questo fatto personale anche con altri contatti e nei gruppi abilitati? Non scegliere questa opzione per informazioni riservate o relative a terzi.")));
+     if(!groupChat&&r.kind==="memory"&&info.subject==="owner"&&!info.owner_global)buttons.append(action("Tutte le chat",()=>setScope("global","Autorizzi Ghost a usare questo fatto personale anche con altri contatti e nei gruppi abilitati? Non scegliere questa opzione per informazioni riservate o relative a terzi.")));
    }
    el.append(buttons);root.append(el);
  }
@@ -1107,7 +1135,7 @@ submit("memory-new",async()=>{await call("memory_review_save",{kind:"memory",dec
 let editingProposal=null;
 async function executeProposal(p,root){
   editingProposal=p.action_id;
-  root.replaceChildren(node("p","Controlla i dati proposti da Bea. Solo la conferma finale esegue l’azione.","muted"),action("Annulla modifica",async()=>{editingProposal=null;await refreshToday()}));
+  root.replaceChildren(node("p","Controlla i dati proposti da Ghost. Solo la conferma finale esegue l’azione.","muted"),action("Annulla modifica",async()=>{editingProposal=null;await refreshToday()}));
   const type=p.proposal?.kind;const args={call_id:p.call_id,action_id:p.action_id,confirmed:true};
   const field=(label,kind="text")=>{const el=node("input");el.type=kind;el.setAttribute("aria-label",label);el.placeholder=label;root.append(node("label",label),el);return el};
   if(type==="message"){
@@ -1130,7 +1158,8 @@ let editingWork=null,organizerDirty=false;
 const workLocal=v=>{if(!v)return "";const t=new Date(v);return Number.isNaN(t.getTime())?"":new Date(t.getTime()-t.getTimezoneOffset()*60000).toISOString().slice(0,16)};
 function resetWorkEditor(){editingWork=null;for(const id of ["work-title","work-due","work-remind"])$(id).value="";$("work-editor").open=false}
 function editWork(w){editingWork=w.record_id;$("work-title").value=w.data?.title||"";$("work-due").value=workLocal(w.data?.due_at);$("work-remind").value=workLocal(w.data?.remind_at);$("work-editor").open=true;$("work-title").focus()}
-function organizerSettings(v){if(organizerDirty)return;const s=v?.settings||{};$("organizer-reminders").checked=s.reminders_enabled===true;$("organizer-hour").value=s.digest_hour??"";$("organizer-zone").value=s.timezone||"Europe/Rome"}
+function organizerSettings(v){const s=v?.settings||{};if(!$("only-when-called").disabled)$("only-when-called").checked=s.only_when_called===true;if(organizerDirty)return;$("organizer-reminders").checked=s.reminders_enabled===true;$("organizer-hour").value=s.digest_hour??"";$("organizer-zone").value=s.timezone||"Europe/Rome"}
+$("only-when-called").onchange=e=>manage(e.target,async()=>{const on=e.target.checked;try{const d=await call("organizer_configure",{settings:{confirmed_by_user:true,only_when_called:on}});e.target.checked=d.settings.only_when_called===true;notice(on?"Ghost risponde solo se lo chiami.":"Ghost risponde a quello che gli scrivi.")}catch(x){e.target.checked=!on;throw x}});
 $("work-cancel").onclick=resetWorkEditor;
 submit("work-form",async()=>{const title=$("work-title").value.trim();if(!title)throw Error("Inserisci un titolo.");const stamp=id=>$(id).value?new Date($(id).value).toISOString():null;const args={changes:{title,due_at:stamp("work-due"),remind_at:stamp("work-remind")}};if(editingWork)args.record_id=editingWork;await call("organizer_work_save",args);resetWorkEditor();notice("Impegno salvato.");await refreshToday()});
 for(const id of ["organizer-reminders","organizer-hour","organizer-zone"])$(id).addEventListener("input",()=>{organizerDirty=true});
@@ -1151,13 +1180,13 @@ const decisionKey=r=>r.jid+" "+r.mid;
 function personLink(jid,name){const b=action(name||"Conversazione",()=>openPerson({jid,name:name||"Conversazione"}));b.className="link";return b}
 const nameOf=jid=>state?.contacts?.find(c=>c.jid===jid)?.name||"Conversazione";
 const bodyOf=t=>t?t[0].toUpperCase()+t.slice(1):"";
-function resetBoard(){feed=[];feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
+function resetBoard(){feed=[];talks.clear();feedMore=false;feedFull=null;teaching=null;feedFilter="all";$("learn-more").hidden=true;lessons=null;lessonsShown=3;unsure.clear();$("lessons-panel").hidden=true}
 // What Bea prepared for a chat on "Propone": it is sent from the person's page, never by itself.
 const unsure=new Map();
 function renderDraft(){
   const box=$("person-draft"),x=selected&&(today?.ready||[]).find(r=>r.jid===selected.jid);
   if(box.querySelector("textarea[data-touched],textarea:focus"))return;
-  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Bea propone"),draftRow(x)]:[]));
+  box.hidden=!x;box.replaceChildren(...(x?[node("h3","Ghost propone"),draftRow(x)]:[]));
 }
 function draftRow(x){
   const key=decisionKey(x),maybe=unsure.get(key),el=node("div",null,"draft"),controls=node("div",null,"actions"),box=node("textarea");
@@ -1175,7 +1204,7 @@ function draftRow(x){
   controls.append(...(maybe?[node("small","Forse non è partito: controlla la chat","warn"),skip]:[send,skip]));
   el.append(bubble(x.incoming||"Allegato","theirs"),box,controls);return el;
 }
-const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere"};
+const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere",birthday:"Compleanno",quiet:"Non vi sentite da un po’",conflict:"Da sistemare in calendario"};
 // A thing to do: the circle closes it, the title opens it.
 function taskRow({title,who,meta,late,done,open,extra=[]}){
   const el=node("div",null,"task"),check=action("",done),text=node("div",null,"task-text"),more=node("div",null,"task-more");
@@ -1186,7 +1215,7 @@ function taskRow({title,who,meta,late,done,open,extra=[]}){
 }
 function loopRow(x){
   return taskRow({title:x.title||LOOP_KIND[x.kind]||"Aperto",who:x.person,late:x.kind==="late",
-    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Bea te ne ha parlato":""].filter(Boolean).join(" · "),
+    meta:[LOOP_KIND[x.kind],x.at?ago(new Date(x.at)/1000):"",x.state==="told"?"Ghost te ne ha parlato":""].filter(Boolean).join(" · "),
     done:async()=>{await call("open_loop_done",{key:x.key});await refreshToday()},
     open:x.chat_jid?()=>openPerson({jid:x.chat_jid,name:x.person}):null,
     extra:[action("Lascia perdere",async()=>{await call("open_loop_dismiss",{key:x.key});await refreshToday()})]});
@@ -1194,7 +1223,7 @@ function loopRow(x){
 function workRow(w){
   const at=v=>fmt(new Date(v)/1000),d=w.data||{},proposed=d.state==="proposed";
   const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
-  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Bea l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
+  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Ghost l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
     late:!!d.due_at&&new Date(d.due_at)<new Date(),done:()=>update("done"),open:()=>editWork(w),
     extra:proposed?[action("Tieni",()=>update("open")),action("Scarta",()=>update("skip"))]:[]});
   return el;
@@ -1209,7 +1238,7 @@ function proposalRow(p){
 function renderHealth(){
   const h=today?.autopilot_health,people=state?.contacts||[],alone=people.filter(c=>c.level==="risponde").length,asks=people.filter(c=>c.level==="propone").length;
   const chats=n=>n+(n===1?" chat":" chat");
-  $("bea-now").textContent=!state?"Un momento…":state.paused?"Bea è in pausa":alone?"Bea risponde da sola in "+chats(alone):asks?"Bea propone le risposte in "+chats(asks):"Bea osserva e impara";
+  $("bea-now").textContent=!state?"Un momento…":state.paused?"Ghost è in pausa":alone?"Ghost risponde da solo in "+chats(alone):asks?"Ghost propone le risposte in "+chats(asks):"Ghost osserva e impara";
   const week=(lessons?.weeks||[]).find(w=>w.weeks_ago===0&&w.sent>0);
   const stat=(value,name,go)=>{const b=action("",go);b.className="stat";b.append(node("strong",value),node("span",name));return b};
   $("bea-stats").replaceChildren(stat(h?String(h.accepted):"—","messaggi in 24 ore",()=>showPage("learn")),stat(week?Math.round(100*week.corrected/week.sent)+"%":"—","corretti da te in 7 giorni",()=>showPage("learn")),stat(state?String(asks):"—","chat in cui propone",()=>showPage("people")));
@@ -1217,18 +1246,18 @@ function renderHealth(){
   const g=guardianView(today?.guardian),b=state?.backup,rows=[];
   if(state)rows.push(line("WhatsApp",!!state.whatsapp,state.whatsapp?"Connesso":"Non connesso"));
   const repairs=(today?.guardian?.runtime?.restarts||[]).slice().sort((a,b)=>b-a);
-  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da sola",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
+  if(today)rows.push(...g.problems.map(p=>node("small",[p.title,p.text].filter(Boolean).join(": "))),line("Si ripara da solo",g.repairs?true:g.repairs===false?false:null,g.repairs?"Attivo":g.repairs===false?"Spento":"Non disponibile"),line("Ultima riparazione",null,repairs.length?"Riavvio "+ago(repairs[0]):"Nessuna"));
   const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
   if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
   if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
-  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Bea non riceve e non scrive finché non si ricollega."}:null);
+  const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Ghost non riceve e non scrive finché non si ricollega."}:null);
   // The QR lives among the plugins: whoever reads that WhatsApp is off gets there in one tap.
   const link=action("Collega WhatsApp",()=>{showPage("plugins");const fold=$("voice-pair").closest("details");fold.open=true;fold.scrollIntoView({block:"center"})});
   $("today-alert").hidden=!urgent;$("today-alert").replaceChildren(...(urgent?[node("strong",urgent.title),node("p",urgent.text),...(state&&!state.whatsapp?[link]:[])]:[]));
   // The Guardian's verdict leads; without it only a real fault may speak, never "all fine".
   const down=!!state&&!state.whatsapp,bad=down||g.ok===false||(g.ok===null&&h?.technical_failures>0);
   const verdict=node("div",null,"verdict "+(bad?"warn":g.ok?"good":""));
-  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Bea adesso"));
+  verdict.append(node("strong",down?"WhatsApp non è connesso":g.ok!==null?g.title:h?.technical_failures?"Qualche errore":"Controllo non disponibile"),node("small","Ghost adesso"));
   const more=action("Vedi i dettagli",()=>showPage("settings","advanced"));more.className="quiet";
   $("today-status").replaceChildren(verdict,...rows,more);
   const word=verdict.children[0].textContent;$("today-health").textContent=word;$("today-health").className=bad?"warn":"";
@@ -1251,7 +1280,7 @@ async function refreshToday(){
     fill("open-loop-list",loops.map(loopRow));
     const work=(d.work||[]).filter(w=>!inLoops.has(w.record_id));
     fill("today-work",work.map(workRow),loops.length?"":open?"Niente in sospeso.":"Elenco non disponibile. Riprova tra poco.");
-    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Bea",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
+    fill("today-call-list",(d.calls||[]).map(c=>row(callerName(c),[c.direction==="inbound"?"Ti ha chiamato":"Chiamata da Ghost",voiceLabels[c.state]||c.state,ago(c.created)].join(" · "),action("Apri",()=>openTranscript(c.id)))),"Nessuna telefonata oggi.");
     const proposals=d.pending?.actions||[];
     if(!editingProposal){$("proposals-panel").hidden=!proposals.length;fill("today-proposals",proposals.map(proposalRow))}
     const meter=d.provider_usage?.provider_meter?.by_model_kind,sum=k=>meter.reduce((a,v)=>a+v[k],0).toLocaleString("it-IT");
@@ -1263,22 +1292,22 @@ async function refreshToday(){
 let lessons=null,lessonsShown=3;
 function lessonsTrend(weeks){
   const week=n=>(weeks||[]).find(w=>w.weeks_ago===n&&w.sent>0),share=w=>w.corrected+" su "+w.sent+" ("+Math.round(100*w.corrected/w.sent)+"%)",now=week(0),before=week(1);
-  return [now&&"Messaggi di Bea che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
+  return [now&&"Messaggi di Ghost che hai corretto negli ultimi 7 giorni: "+share(now)+".",before&&"Nei 7 giorni prima: "+share(before)+"."].filter(Boolean).join(" ");
 }
 function lessonRow(x){
   const el=node("article",null,"entry"),head=node("div",null,"entry-head"),more=node("details"),t=x.lesson||"Hai corretto questo messaggio";
   head.append(personLink(x.jid,x.name),node("time",ago(x.at_ms/1000)));
   more.append(node("summary","Prima e dopo"));
   if(x.incoming)more.append(bubble(x.incoming,"theirs"));
-  more.append(node("small",x.kind==="own_words"?"Bea proponeva":"Bea","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
-  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Bea non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
+  more.append(node("small",x.kind==="own_words"?"Ghost proponeva":"Ghost","who"),x.bea?bubble(x.bea,"mine"):node("p","Non aveva risposto","muted who"),node("small","Tu","who"),x.owner?bubble(x.owner,"mine"):node("p","Hai eliminato il messaggio","muted who"));
+  const no=action("Non è così",async()=>{const r=await call("correction_forget",{jid:x.jid,id:x.id});await loadLessons();notice(r.forgotten?"Ghost non ne terrà più conto.":"Questa lezione non c’era già più.")});no.className="quiet";
   const line=node("div",null,"lesson");line.append(node("p",bodyOf(t)),no);
   el.append(head,line,more);return el;
 }
 function renderLessons(){
   const items=lessons?.items||[];
   $("lessons-panel").hidden=!lessons;$("lessons-trend").textContent=lessonsTrend(lessons?.weeks);
-  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Bea, qui trovi cosa ha capito.","muted")]));
+  $("lessons").replaceChildren(...(items.length?items.slice(0,lessonsShown).map(lessonRow):[node("p","Quando correggi un messaggio di Ghost, qui trovi cosa ha capito.","muted")]));
   $("lessons-more").hidden=items.length<=lessonsShown;
 }
 async function loadLessons(){
@@ -1307,7 +1336,7 @@ async function loadFeed(more=false){
     const d=await call("decisions",args).catch(e=>{if(e.status===401)throw e;return null});
     if(epoch!==generation||!authenticated)return;
     feedFull=Array.isArray(d?.items);
-    $("learn-intro").textContent=feedFull?"Dille se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Dille se ha scelto bene.";
+    $("learn-intro").textContent=feedFull?"Digli se ha scelto bene e come avresti risposto tu. Lo usa dalla risposta successiva.":"Digli se ha scelto bene.";
     if(feedFull){feed=more?[...feed,...d.items]:d.items;feedMore=!!d.more}else{feed=olderFeed();feedMore=false}
     if(!teaching||more)renderFeed();
   }finally{feedBusy=false}
@@ -1315,20 +1344,42 @@ async function loadFeed(more=false){
 function renderFeed(){
   $("learn-filter").replaceChildren(...Object.entries(FILTERS).map(([key,name])=>{const b=node("button",name,feedFilter===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(feedFilter===key));b.onclick=()=>{feedFilter=key;teaching=null;renderFeed()};return b}));
   const list=feed.filter(feedShows);
-  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Bea scrive o decide di non scrivere.","muted")]));
+  $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Ghost scrive o decide di non scrivere.","muted")]));
   $("learn-more").hidden=!feedMore;
 }
 function feedRow(x){
   const el=node("article",null,"said"),head=node("div",null,"entry-head"),body=node("div",null,"said-body"),name=x.name||nameOf(x.jid);
   head.append(personLink(x.jid,name));
-  const how=x.reason==="started_by_bea"?"ha scritto per prima":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
+  const how=x.reason==="started_by_bea"?"ha scritto per primo":x.state==="draft_ready"?"proposta, non inviata":"";if(how)head.append(node("small",how));
   head.append(node("time",ago(x.at_ms/1000)));
-  if(x.incoming||x.media)body.append(bubble(x.incoming||MEDIA[x.media]||"Allegato","theirs"));
-  body.append(x.bea?bubble(x.bea,"mine"):node("p",[wrote(x)?"":"Non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who"));
+  const said=node("div",null,"talk");paintTalk(x,said);body.append(said);
   if(x.taught?.answer)body.append(node("small","Tu avresti risposto","who"),bubble(x.taught.answer,"mine yours"));
   if(x.taught?.note)body.append(node("small",(x.taught.everywhere?"Regola per tutti: ":"Regola per questa chat: ")+x.taught.note,"who"));
   if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
   el.append(avatar(name),head,body);return el;
+}
+// The conversation around the decision: what came before, the message Bea decided on with
+// what she did, and how it went on. More of it is drawn in place, so nothing typed is lost.
+const talks=new Map();
+function paintTalk(x,box){
+  const c=talks.get(decisionKey(x))||x.context,spot=node("div",null,"spot"),rows=[];
+  const words=m=>(m.media&&MEDIA[m.media]?MEDIA[m.media]+(m.text?": ":""):"")+(m.text||(m.media&&!MEDIA[m.media]?"Allegato":""));
+  const line=m=>{const mine=m.who!=="contact",el=bubble(words(m),mine?"mine":"theirs");el.append(node("small",[{bea:"Ghost",asked:"Ghost, su tua richiesta",owner:"Tu"}[m.who],fmt(m.at_ms/1000)].filter(Boolean).join(" · ")));return el};
+  const more=(name,side)=>{const b=action(name,async()=>{
+    const d=await call("decision_context",{jid:x.jid,mid:x.mid,before:c.before.length+(side==="before"?10:0),after:c.after.length+(side==="after"?10:0)});
+    talks.set(decisionKey(x),d);paintTalk(x,box);
+  });b.className="quiet";return b};
+  const target=[x.incoming||x.media?bubble(words({text:x.incoming,media:x.media}),"theirs"):node("p","Messaggio non disponibile","muted who")];
+  const did=x.bea?[node("small",wrote(x)?"Ghost ha risposto":"Ghost proponeva","who"),bubble(x.bea,"mine")]:[node("p",[wrote(x)?"":"Ghost non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who")];
+  if(c){
+    // Messages that arrived before Bea's answer stay in front of it.
+    const first=c.after.findIndex(m=>m.answer),waited=first<0?[]:c.after.slice(0,first),then=c.after.slice(first<0?0:first).filter(m=>!m.answer);
+    if(c.earlier)rows.push(more("Mostra messaggi precedenti","before"));
+    rows.push(...c.before.map(line));spot.append(node("small","Ghost ha deciso qui"),...target,...waited.map(line),...did);rows.push(spot,...then.map(line));
+    if(c.later)rows.push(more("Mostra messaggi successivi","after"));
+    if(!c.after.some(m=>!m.answer))rows.push(node("p","Dopo non c’è nessun altro messaggio.","muted who"));
+  }else rows.push(...target,...did);
+  box.replaceChildren(...rows);
 }
 async function saveChoice(x,label){
   await call("decision_feedback_save",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,label});
@@ -1354,7 +1405,7 @@ function teachForm(x){
   note.value=x.taught?.note||"";note.maxLength=400;note.placeholder="Es. non fissare mai un orario senza chiedermelo";note.setAttribute("aria-label","Regola o motivo");
   all.type="checkbox";all.checked=!!x.taught?.everywhere;everywhere.append(all,node("span","La regola vale con tutti"));
   write.append(node("label","Io avrei risposto così"),answer);
-  const save=node("button","Insegna a Bea","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
+  const save=node("button","Insegna a Ghost","primary"),cancel=action("Annulla",()=>{teaching=null;renderFeed()}),buttons=node("div",null,"actions");cancel.className="quiet";buttons.append(save,cancel);
   form.append(node("strong","Che cosa doveva fare?"),chips,write);
   if(feedFull)form.append(node("label","Regola o motivo (facoltativo)"),note,everywhere);
   form.append(buttons);paint();
@@ -1365,14 +1416,14 @@ function teachForm(x){
     const again=async e=>{
       const d=feedFull&&e.status!==401?await call("decisions",{limit:100}).catch(()=>null):null,now=d?.items?.find(i=>decisionKey(i)===decisionKey(x));
       if(!now||now.event_updated_ms===x.event_updated_ms)throw e;
-      Object.assign(x,now);throw Error("Bea ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Bea.");
+      Object.assign(x,now);throw Error("Ghost ha aggiornato questa decisione. Il tuo testo è rimasto: premi di nuovo Insegna a Ghost.");
     };
     if((x.reviewable||x.feedback)&&choice!==x.feedback)await saveChoice(x,choice).catch(again);
     let said="Segnato.";
     if(feedFull&&(words||rule||x.taught)){
       const r=await call("answer_teach",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,answer:words,note:rule,everywhere:!!rule&&all.checked}).catch(again);
       x.taught=words||rule?{answer:words,note:rule,everywhere:!!r.everywhere}:null;
-      said=rule&&all.checked&&!r.everywhere?"Bea la usa solo in questa chat: la regola contiene nomi o numeri.":"Bea lo usa dalla prossima risposta.";
+      said=rule&&all.checked&&!r.everywhere?"Ghost la usa solo in questa chat: la regola contiene nomi o numeri.":"Ghost lo usa dalla prossima risposta.";
     }
     teaching=null;renderFeed();notice(said);await loadLessons();
   })};
@@ -1441,7 +1492,7 @@ function renderLoginMode(configured,session=false,passkeyCount=0,passkeysEnabled
   $("login-submit").textContent=configured?"Accedi":"Crea password e accedi";
   $("login-note").textContent=configured?"Resti collegato per 30 giorni su questo dispositivo.":requireCode?"Apri il link di attivazione personale oppure inserisci il codice di attivazione.":"Scegli almeno 4 caratteri: vale su tutti i tuoi dispositivi.";
 }
-async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Bea non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
+async function refreshLoginMode(){const epoch=generation;try{const d=await call("account_status");if(epoch===generation)renderLoginMode(d.password_configured===true,d.authenticated===true,d.passkey_count||0,d.passkeys_enabled===true,d.mail_recovery===true)}catch(e){if(epoch===generation){$("login-intro").textContent="Ghost non è raggiungibile: il suo server è spento o senza rete. Riprova quando è di nuovo attivo.";}}}
 async function enterSession(){
   const s=await call("session_status");authenticated=true;updatePrivacyShield();startEvents();$("login").hidden=true;$("app").hidden=false;forgetOldAccess();
   showPage("today"); const results=await Promise.allSettled([refresh(),openNotificationRoute()]); const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason?.message||"Dati non disponibili"); if(errors.length)notice("Accesso riuscito. Alcuni dati non sono disponibili: "+errors.join(" · "));

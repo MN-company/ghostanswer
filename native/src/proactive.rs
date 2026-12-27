@@ -1,12 +1,12 @@
 //! Open loops: who is waiting for the owner, who owes the owner something, what
-//! is about to expire. Loops are derived from messages and commitments every time,
+//! is about to expire, what is coming (anticipate.rs). Loops are derived from messages and commitments every time,
 //! so an answered chat or a finished commitment disappears by itself. The only
 //! stored state is what the owner was already told or asked to drop.
 use crate::{App, guardian::Outcome, store::Store};
 use anyhow::{Context, Result, ensure};
 use diesel::{Connection, QueryableByName, RunQueryDsl, SqliteConnection, sql_query, sql_types::{BigInt, Integer, Text}};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::{Arc, atomic::Ordering}, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::Ordering}, time::Duration};
 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
@@ -92,7 +92,7 @@ fn work_loop(r: Work, now: i64) -> Result<Option<Value>> {
 }
 
 fn chat_loop(r: Last, now: i64) -> Option<Value> {
-    if r.ms > now || r.ms < now - CHAT_HORIZON || matches!(r.task.as_str(), "done" | "skip") { return None }
+    if r.ms > now || r.ms < now - CHAT_HORIZON || matches!(r.task.as_str(), "done" | "skip") || r.text.starts_with(crate::corrections::DELETED) { return None }
     let text = r.text.chars().take(400).collect::<String>();
     let secret = crate::memory_backfill::credential_hint(&r.text);
     let kind = if r.own == 0 {
@@ -118,9 +118,13 @@ pub fn open_loops(st: &Store, now: i64) -> Result<Vec<Value>> {
         let last = sql_query("SELECT m.chat,m.id,m.text,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms,m.own,COALESCE(x.media_type,'') AS media,COALESCE(t.state,'') AS task FROM (SELECT DISTINCT chat FROM messages) j JOIN messages m ON m.rowid=(SELECT z.rowid FROM messages z WHERE z.chat=j.chat ORDER BY (CASE WHEN CAST(z.timestamp AS INTEGER)<100000000000 THEN CAST(z.timestamp AS INTEGER)*1000 ELSE CAST(z.timestamp AS INTEGER) END) DESC,z.own DESC,z.rowid DESC LIMIT 1) LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id LEFT JOIN conversation_tasks t ON t.chat=m.chat AND t.message_id=m.id").load::<Last>(&mut *c)?;
         out.extend(last.into_iter().filter(|r| crate::autopilot::private_chat(&r.chat)).filter_map(|r| chat_loop(r, now)));
     }
-    for v in &mut out { v["person"] = json!(st.memory_contact_name(v["chat_jid"].as_str().unwrap_or(""))?) }
+    let zone = crate::companion::zone(st);
+    if let Some(t) = chrono::DateTime::from_timestamp_millis(now) { out.extend(crate::anticipate::birthdays(st, t.with_timezone(&zone))?) }
+    let open = out.iter().filter(|v| matches!(v["kind"].as_str(), Some("unanswered" | "silent"))).filter_map(|v| v["chat_jid"].as_str().map(str::to_owned)).collect::<HashSet<_>>();
+    out.extend(crate::anticipate::quiet(st, now, &open)?);
+    for v in out.iter_mut().filter(|v| v["person"].is_null() && (v["kind"] != "birthday" || v["chat_jid"] != "")) { v["person"] = json!(st.memory_contact_name(v["chat_jid"].as_str().unwrap_or(""))?) }
     mark(st, &mut out)?;
-    out.sort_by_key(|v| (v["urgent"] != true, if v["kind"] == "unanswered" || v["kind"] == "silent" { 1 } else { 0 }, -v["at_ms"].as_i64().unwrap_or(0)));
+    out.sort_by_key(|v| (v["urgent"] != true, if matches!(v["kind"].as_str(), Some("unanswered" | "silent" | "quiet")) { 1 } else { 0 }, -v["at_ms"].as_i64().unwrap_or(0)));
     Ok(out)
 }
 /// Unread mail as open loops. No consent, or Gmail unreachable: simply none.
@@ -131,12 +135,30 @@ pub async fn mail_loops(s: &App) -> Result<Vec<Value>> {
     out.retain(|v| !matches!(v["state"].as_str(), Some("dismissed" | "useful")));
     Ok(out)
 }
+/// Clashes and appointments to prepare, from the owner's calendar. No permission,
+/// or no calendar: simply none.
+pub async fn agenda_loops(s: &App) -> Result<Vec<Value>> {
+    if crate::plugins::allows(&s.store, "calendar", crate::plugins::Place::Owner, &[]) != crate::plugins::Access::Full { return Ok(vec![]) }
+    let agenda = crate::calendar::private_agenda(&s.calendar).await;
+    let work = s.store.records("work", None, None, 1000)?;
+    let mut out = crate::anticipate::from_agenda(&agenda, &work, chrono::Utc::now().with_timezone(&crate::companion::zone(&s.store)));
+    for v in out.iter_mut().filter(|v| v["chat_jid"] != "") { v["person"] = json!(s.store.memory_contact_name(v["chat_jid"].as_str().unwrap_or(""))?) }
+    mark(&s.store, &mut out)?;
+    out.retain(|v| !matches!(v["state"].as_str(), Some("dismissed" | "useful")));
+    Ok(out)
+}
+/// Said once is easily forgotten: a promise or a debt still open comes back, each
+/// time after a silence as long as the time it has been open, never under three days.
+fn again(v: &Value, told: i64) -> i64 {
+    if !matches!(v["kind"].as_str(), Some("promise" | "owed" | "late")) { return 0 }
+    told + (told - v["at_ms"].as_i64().unwrap_or(told)).max(3 * DAY)
+}
 /// Add what the owner was already told or asked to drop.
 fn mark(st: &Store, loops: &mut [Value]) -> Result<()> {
     let notes = notes(st)?;
     for v in loops {
         if let Some(n) = notes.get(v["key"].as_str().unwrap_or("")) {
-            v["state"] = json!(n.state); v["told_at"] = iso(n.at_ms); v["next_ms"] = json!(n.next_ms);
+            v["state"] = json!(n.state); v["told_at"] = iso(n.at_ms); v["next_ms"] = json!(if matches!(n.state.as_str(), "told" | "useful") { again(v, n.at_ms) } else { n.next_ms });
         } else { v["state"] = json!("new") }
     }
     Ok(())
@@ -145,9 +167,10 @@ fn notes(st: &Store) -> Result<HashMap<String, Note>> {
     let mut c = st.read()?;
     Ok(sql_query("SELECT key,state,at_ms,next_ms FROM open_loop_notes").load::<Note>(&mut *c)?.into_iter().map(|n| (n.key.clone(), n)).collect())
 }
-/// Loops worth thinking about now: new ones, or held ones whose time has come.
+/// Loops worth thinking about now: new ones, or those whose time has come again.
 pub fn pending(loops: &[Value], now: i64) -> Vec<Value> {
-    loops.iter().filter(|v| v["state"] == "new" || v["state"] == "held" && v["next_ms"].as_i64().unwrap_or(0) <= now).cloned().collect()
+    loops.iter().filter(|v| { let next = v["next_ms"].as_i64().unwrap_or(0);
+        v["state"] == "new" || v["state"] == "held" && next <= now || matches!(v["state"].as_str(), Some("told" | "useful")) && next > 0 && next <= now }).cloned().collect()
 }
 pub fn note(st: &Store, key: &str, chat: &str, state: &str, message_id: &str, now: i64, next: i64) -> Result<()> {
     ensure!(!key.is_empty() && key.len() <= 512, "invalid open loop");
@@ -161,7 +184,8 @@ pub fn forget_note(st: &Store, key: &str) -> Result<()> {
     sql_query("DELETE FROM open_loop_notes WHERE key=?").bind::<Text, _>(key).execute(&mut *c)?;
     Ok(())
 }
-fn mail_key(key: &str) -> bool { key.strip_prefix("mail:").is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())) }
+/// Things that live outside the archive: here Bea only remembers what was decided.
+fn outside(key: &str) -> bool { ["mail:", "conflict:", "event:"].iter().find_map(|p| key.strip_prefix(p)).is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())) }
 /// The owner acted on something Bea had raised about this chat.
 pub fn mark_useful(st: &Store, chat: &str) -> Result<()> {
     let mut c = st.0.lock()?;
@@ -189,12 +213,12 @@ pub fn feedback(st: &Store, now: i64) -> Result<Value> {
     for r in rows { out[r.kind.as_str()][r.state.as_str()] = json!(r.n) }
     Ok(out)
 }
-pub fn status(st: &Store, mail: Vec<Value>, now: i64) -> Result<Value> {
-    let loops = open_loops(st, now)?.into_iter().chain(mail).filter(|v| v["state"] != "dismissed").collect::<Vec<_>>();
+pub fn status(st: &Store, outside: Vec<Value>, now: i64) -> Result<Value> {
+    let loops = open_loops(st, now)?.into_iter().chain(outside).filter(|v| v["state"] != "dismissed" && v["kind"] != "event").collect::<Vec<_>>();
     Ok(json!({"loops":loops,"feedback":feedback(st,now)?,"paused":st.pause()?}))
 }
 pub fn dismiss(st: &Store, key: &str, now: i64) -> Result<Value> {
-    if mail_key(key) { note(st, key, "", "dismissed", "", now, 0)?; return Ok(json!({"dismissed":true})) }
+    if outside(key) { note(st, key, "", "dismissed", "", now, 0)?; return Ok(json!({"dismissed":true})) }
     let v = open_loops(st, now)?.into_iter().find(|v| v["key"] == key).context("open loop already closed")?;
     note(st, key, v["chat_jid"].as_str().unwrap_or(""), "dismissed", "", now, 0)?;
     Ok(json!({"dismissed":true}))
@@ -202,11 +226,11 @@ pub fn dismiss(st: &Store, key: &str, now: i64) -> Result<Value> {
 /// The owner says it is done: close the commitment, or the conversation.
 pub fn complete(st: &Store, key: &str, now: i64) -> Result<Value> {
     // Bea reads mail and never changes it: a handled one is only remembered here.
-    if mail_key(key) { note(st, key, "", "useful", "", now, 0)?; return Ok(json!({"completed":true,"title":"email"})) }
+    if outside(key) { note(st, key, "", "useful", "", now, 0)?; return Ok(json!({"completed":true,"title":if key.starts_with("mail:") { "email" } else { "calendario" }})) }
     let v = open_loops(st, now)?.into_iter().find(|v| v["key"] == key).context("open loop already closed")?;
     let chat = v["chat_jid"].as_str().unwrap_or("");
     if let Some(id) = v["work_id"].as_str() { st.save_record("work", Some(id), json!({"state":"done"}))?; }
-    else { st.set_task(chat, v["message_id"].as_str().context("message")?, "done", "")?; }
+    else if let Some(id) = v["message_id"].as_str() { st.set_task(chat, id, "done", "")?; }
     note(st, key, chat, "useful", "", now, 0)?;
     Ok(json!({"completed":true,"title":v["title"],"person":v["person"]}))
 }
@@ -272,6 +296,32 @@ mod tests {
         complete(&st, late[0]["key"].as_str().unwrap(), now + 4 * HOUR).unwrap();
         assert!(open_loops(&st, now + 4 * HOUR).unwrap().is_empty());
         assert_eq!(st.record("work", r["record_id"].as_str().unwrap()).unwrap()["data"]["state"], "done");
+    }
+    #[test]
+    fn an_open_promise_comes_back_later_and_later_until_dropped() {
+        let st = store(); let now = chrono::Utc::now().timestamp_millis();
+        st.save_record("work", None, json!({"chat_jid":"1@lid","title":"Mandarle le foto","owner":"me","state":"open"})).unwrap();
+        let ready = |at: i64| pending(&open_loops(&st, at).unwrap(), at).len();
+        let key = open_loops(&st, now + HOUR).unwrap()[0]["key"].as_str().unwrap().to_owned();
+        let tell = |at: i64| note(&st, &key, "1@lid", "told", "", at, 0).unwrap();
+        tell(now + HOUR);
+        assert_eq!((ready(now + 2 * DAY), ready(now + 4 * DAY)), (0, 1));
+        tell(now + 10 * DAY);
+        assert_eq!((ready(now + 19 * DAY), ready(now + 21 * DAY)), (0, 1));
+        dismiss(&st, &key, now + 21 * DAY).unwrap();
+        assert_eq!(ready(now + 90 * DAY), 0);
+    }
+    #[test]
+    fn what_is_coming_joins_the_open_loops_and_can_be_dropped() {
+        let st = store(); let now = chrono::Utc::now().timestamp_millis();
+        for i in 0..10 { msg(&st, "1@lid", &format!("m{i}"), now - (8 + i) * DAY, 1, "ok") }
+        st.save_record("memory", None, json!({"chat_jid":"2@lid","text":format!("Il compleanno è il {}", chrono::Utc::now().with_timezone(&chrono_tz::Europe::Rome).format("%d/%m"))})).unwrap();
+        let mut k = kinds(&st, now); k.sort();
+        assert_eq!(k, ["birthday", "quiet"]);
+        for v in open_loops(&st, now).unwrap() { complete(&st, v["key"].as_str().unwrap(), now).unwrap(); }
+        assert!(pending(&open_loops(&st, now).unwrap(), now).is_empty());
+        dismiss(&st, "conflict:abc1", now).unwrap();
+        assert_eq!(feedback(&st, now).unwrap()["conflict"]["dismissed"], 1);
     }
     #[test]
     fn reminder_is_urgent_and_waits_for_nobody() {

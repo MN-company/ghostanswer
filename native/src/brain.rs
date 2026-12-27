@@ -29,7 +29,7 @@ Copy the way, not the content. The examples show how the owner really answers th
 Never reuse a fact, name or promise from an example.
 
 TRUTH
-State only what is in the conversation, in FACTS or in CALENDAR, plus general knowledge. An empty calendar is not free time. If they sincerely ask whether they are talking to a bot, an AI or an assistant, choose ask_owner with touches bot_question and no messages: never deny it and never dodge it. If they speak to Bea by name they already know the assistant: answer as Bea.
+State only what is in the conversation, in FACTS or in CALENDAR, plus general knowledge. An empty calendar is not free time. If they sincerely ask whether they are talking to a bot, an AI or an assistant, choose ask_owner with touches bot_question and no messages: never deny it and never dodge it. If they speak to Ghost, GhostAnswer or Bea (the old name) they already know the assistant: answer as Ghost.
 
 FIELDS
 situation: one or two sentences, what is going on and what this person expects. It is private.
@@ -88,7 +88,7 @@ pub fn asks_if_bot(ctx: &Value) -> bool {
     ctx["messages"].as_array().into_iter().flatten().take_while(|m| m["is_from_me"] != true).filter_map(|m| m["content"].as_str()).any(bot_question)
 }
 pub fn bot_question(t: &str) -> bool {
-    has(t, &["sei un bot", "sei un robot", "sei una ai", "sei un ai", "sei un ia", "sei una ia", "sei un intelligenza artificiale", "sei una macchina", "sei chatgpt", "sei chat gpt", "sei tu o un bot", "sei tu o il bot", "sei tu o bea", "sei tu o l ai", "è un bot", "è un ai che", "risponde un bot", "risponde il bot", "risponde bea", "risponde un ai", "risponde l ai", "risponde chatgpt", "parlando con un bot", "parlando con una macchina", "parlando con un ai", "parlando con chatgpt", "parlo con un bot", "scrivendo a un bot", "scritto un bot", "scritto chatgpt", "scritto da un bot", "are you a bot", "are you an ai", "are you a robot", "is this a bot", "talking to a bot", "talking to an ai"])
+    has(t, &["sei un bot", "sei un robot", "sei una ai", "sei un ai", "sei un ia", "sei una ia", "sei un intelligenza artificiale", "sei una macchina", "sei chatgpt", "sei chat gpt", "sei tu o un bot", "sei tu o il bot", "sei tu o bea", "sei tu o ghost", "sei tu o ghostanswer", "sei tu o l ai", "è un bot", "è un ai che", "risponde un bot", "risponde il bot", "risponde bea", "risponde ghost", "risponde ghostanswer", "risponde un ai", "risponde l ai", "risponde chatgpt", "parlando con un bot", "parlando con una macchina", "parlando con un ai", "parlando con chatgpt", "parlo con un bot", "scrivendo a un bot", "scritto un bot", "scritto chatgpt", "scritto da un bot", "are you a bot", "are you an ai", "are you a robot", "is this a bot", "talking to a bot", "talking to an ai"])
 }
 /// Words that involve money whatever the model says about its own reply.
 fn money(t: &str) -> bool {
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn comparison_uses_only_what_the_owner_wrote_by_hand() {
         let l = |id: &str, min: i64, own: i32, auto: i32, text: &str| Line { id: id.into(), text: text.into(), media: String::new(), ms: min * 60_000, own, auto };
-        let rows = [l("a", 0, 0, 0, "ci sei?"), l("b", 1, 0, 0, "oh"), l("c", 5, 1, 0, "sì"), l("d", 6, 1, 0, "dimmi"), l("e", 20, 0, 0, "ok grazie"), l("f", 900, 0, 0, "ciao"), l("g", 901, 1, 1, "ciao da Bea")];
+        let rows = [l("a", 0, 0, 0, "ci sei?"), l("b", 1, 0, 0, "oh"), l("c", 5, 1, 0, "sì"), l("d", 6, 1, 0, "dimmi"), l("e", 20, 0, 0, "ok grazie"), l("f", 900, 0, 0, "ciao"), l("g", 901, 1, 1, "ciao da Ghost")];
         let c = turning_points(&rows);
         assert_eq!(c.iter().map(|c| (rows[c.at].id.as_str(), c.owner.len())).collect::<Vec<_>>(), [("b", 2), ("e", 0)]);
         assert_eq!((outcome("skip", false), outcome("reply", false), outcome("needs_owner", true)), ("same", "different", "asked"));

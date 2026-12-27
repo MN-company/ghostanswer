@@ -13,7 +13,7 @@ $("bark-test").onclick=()=>manage($("bark-test"),async()=>{const r=await voiceCa
 $("icloud-contacts-enabled").onchange=()=>manage($("icloud-contacts-enabled"),async()=>{await voiceCall("icloud_contacts_save",{enabled:$("icloud-contacts-enabled").checked});await refreshIntegrations()});
 $("icloud-contacts-sync").onclick=()=>manage($("icloud-contacts-sync"),async()=>{await voiceCall("icloud_contacts_sync");voiceNotice("Sincronizzazione richiesta. Lo stato si aggiorna automaticamente.");await refreshIntegrations()});
 
-const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Bea e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
+const GEMINI_ROLES=[["text","Risposte automatiche e bozze"],["fallback","Riserva automatica"],["media","Foto, video e sticker"],["learning","Memoria e stile"],["reasoning","Consigli di Ghost e ragionamento nelle chiamate"],["search","Ricerca online"],["live","Voce Gemini Live"]];
 let geminiModelSelection=null,geminiModelBusy=false;
 function renderModelSettings(d){
   geminiModelSelection=d.selection||null;
@@ -72,7 +72,7 @@ submit("gemini-model-form",()=>modelOperation(async epoch=>{
 
 let v18CostRevision=null;
 function resetV18Costs(){v18CostRevision=null;$("v18-cost-save").disabled=true;$("v18-batch-save").disabled=true;$("v18-total").value="";$("v18-cost-status").textContent="";$("v18-batch-status").textContent="";$("v18-batch-enabled").checked=false;}
-async function loadV18Costs(){const epoch=generation;const [c,b]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;const usd=n=>(n/1e6).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2})+" $";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-cost-save").disabled=false;$("v18-cost-status").textContent="Questo mese Bea ha speso circa "+usd(c.spent)+(c.configured?". Ne restano "+usd(c.remaining)+".":".");$("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Bea studia le chat passate solo nella fascia scelta.":"Bea studia le chat passate quando è libera.";}
+async function loadV18Costs(){const epoch=generation;const [c,b]=await Promise.all([call("v18_cost_status"),call("v18_memory_schedule")]);if(!authenticated||epoch!==generation)return;v18CostRevision=c.revision;const usd=n=>(n/1e6).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2})+" $";$("v18-total").value=c.configured?String(c.total/1e6):"";$("v18-cost-save").disabled=false;$("v18-cost-status").textContent="Questo mese Ghost ha speso circa "+usd(c.spent)+(c.configured?". Ne restano "+usd(c.remaining)+".":".");$("v18-batch-enabled").checked=b.scheduled===true;$("v18-batch-start").value=b.window?.start||"01:00";$("v18-batch-end").value=b.window?.end||"06:00";$("v18-batch-save").disabled=false;$("v18-batch-status").textContent=b.scheduled?"Ghost studia le chat passate solo nella fascia scelta.":"Ghost studia le chat passate quando è libera.";}
 function microUSD(value){if(!/^\d+(?:\.\d{1,6})?$/.test(value))throw Error("Importo non valido.");const [a,b=""]=value.split(".");const n=Number(a)*1e6+Number(b.padEnd(6,"0"));if(!Number.isSafeInteger(n)||n>1e12)throw Error("Importo non valido.");return n;}
 submit("v18-cost-form",async()=>{if(v18CostRevision===null)throw Error("Aggiorna la pagina e riprova.");await call("v18_cost_configure",{confirmed:true,total_micros:microUSD($("v18-total").value||"0"),expected_revision:v18CostRevision});await loadV18Costs();notice("Limite salvato.");});
 submit("v18-batch-form",async()=>{const window=$("v18-batch-enabled").checked?{start:$("v18-batch-start").value,end:$("v18-batch-end").value,timezone:"Europe/Rome",days:[1,2,3,4,5,6,7]}:null;await call("v18_memory_schedule_save",{confirmed:true,window});await loadV18Costs();notice("Fascia salvata.");});
@@ -81,7 +81,7 @@ let v18ConnectionEpoch=0;
 function cancelV18Credential(){
   for(const form of $("plugins-page").querySelectorAll(".connection-card-form"))form.reset();
 }
-function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
+function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();apiSecret="";$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
 const connectionMeta={
   GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
   OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
@@ -132,7 +132,7 @@ function renderV18Connection(item,ready){
   let off=null;
   if(item.configured||item.source==="dashboard"){
     off=node("button","Disconnetti","quiet");off.type="button";off.disabled=!ready;
-    off.onclick=()=>{if(window.confirm("Disconnettere "+item.label+" da Bea?"))void change(true)};actions.append(off);
+    off.onclick=()=>{if(window.confirm("Disconnettere "+item.label+" da Ghost?"))void change(true)};actions.append(off);
   }
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
@@ -144,7 +144,7 @@ function renderV18Connection(item,ready){
 // permissions; this page draws them all the same way. A server without plugins still shows accounts.
 const PLUGIN_CARDS=["calendar","gmail","contacts","notifications"];
 const PLUGIN_STATE={on:"Attivo",off:"Spento",missing:"Da collegare",attention:"Da controllare"};
-const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Bea legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
+const PLAIN_PLUGINS=[["calendar","Calendario","La tua disponibilità, nelle chat e al telefono.",["ICLOUD_CALENDAR","GOOGLE_OAUTH"]],["gmail","Gmail","Ghost legge la posta. Non invia e non cancella.",["GOOGLE_OAUTH"]],["contacts","Rubrica","I nomi dei tuoi contatti, in sola lettura.",["ICLOUD_CONTACTS"]],["notifications","Notifiche","Avvisi sul tuo iPhone.",["WACOPILOT_BARK_DEVICE_KEY"]]];
 let plugins=null;
 function plainPlugins(items){
   return PLAIN_PLUGINS.map(([id,name,about,names])=>{
@@ -188,13 +188,14 @@ function drawPlugin(top,p,items,ready){
   for(const [n,perm] of (p.permissions||[]).entries()){
     const line=node("div",null,"line"),label=node("label",perm.label),pick=node("select");
     pick.id="permission-"+p.id+"-"+n;label.htmlFor=pick.id;
-    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing";
+    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing"&&!p.api;
     pick.onchange=()=>manage(pick,async()=>{try{await save({permissions:{[perm.key]:pick.value}})}catch(e){pick.value=perm.value;throw e}});
     line.append(label,pick);lines.append(line);
   }
   const parts=[head];
   if(lines.childElementCount)parts.push(lines);
   if(p.people)parts.push(pluginPeople(p,save));
+  if(p.api)parts.push(...apiParts(p.api));
   for(const account of p.accounts||[]){
     const item=items.find(i=>i.name===account.connection);if(!item)continue;
     const box=node("details",null,"fold"),sum=node("summary",account.name);
@@ -210,7 +211,7 @@ function pluginPeople(p,save){
   const box=node("div",null,"plugin-people"),chosen=Array.isArray(p.people.value)?p.people.value:null;
   if(p.people.can_be_known){
     const line=node("div",null,"line"),label=node("label","Con chi"),pick=node("select");pick.id="people-"+p.id;label.htmlFor=pick.id;
-    for(const [value,text] of [["known","Tutti quelli a cui Bea scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
+    for(const [value,text] of [["known","Tutti quelli a cui Ghost scrive"],["list","Solo chi scelgo"]]){const e=node("option",text);e.value=value;pick.append(e)}
     pick.value=chosen?"list":"known";pick.onchange=()=>manage(pick,()=>save({people:pick.value==="known"?"known":[]}));
     line.append(label,pick);box.append(line);
   }
@@ -222,6 +223,33 @@ function pluginPeople(p,save){
   find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
   box.append(names,find,found);return box;
 }
+// Bea for other programs: one key, shown once, and one address that receives what happens.
+let apiSecret="";
+function apiParts(api){
+  const parts=[],create=async()=>{apiSecret=(await call("api_key_create",{confirmed:true})).secret;await loadV18Connections()};
+  const fold=(name,state,cls)=>{const box=node("details",null,"fold"),sum=node("summary",name);if(state)sum.append(node("span",state,"plugin-state "+cls));box.append(sum);parts.push(box);return box};
+  if(!api.key){const b=action("Crea la chiave",create);b.className="primary";const line=node("div",null,"actions");line.append(b);parts.push(node("p","Per collegare un programma serve una chiave. I permessi qui sopra puoi sceglierli anche prima.","muted"),line);return parts}
+  const key=fold("Chiave","Attiva","on"),buttons=node("div",null,"actions");key.open=!!apiSecret;
+  if(apiSecret){
+    const label=node("label","Copiala ora: non sarà mostrata di nuovo"),field=node("input");field.readOnly=true;field.autocomplete="off";field.spellcheck=false;field.value=apiSecret;field.onfocus=()=>field.select();
+    label.append(field);key.append(label);buttons.append(action("Copia",async()=>{await navigator.clipboard.writeText(field.value);notice("Chiave copiata.")}));
+  }else key.append(node("p","Creata il "+fmt(api.created)+".","muted"));
+  buttons.append(action("Crea una chiave nuova",async()=>{if(window.confirm("La chiave di adesso smette subito di funzionare. Continuare?"))await create()}));
+  const off=action("Elimina",async()=>{if(!window.confirm("I programmi collegati non potranno più usare Ghost. Eliminare la chiave?"))return;await call("api_key_remove",{confirmed:true});apiSecret="";await loadV18Connections()});off.className="quiet";buttons.append(off);key.append(buttons);
+  const last=api.last,news=fold("Avvisi",api.events_url?last?.ok===false?"Da controllare":"Attivi":"Da collegare",api.events_url?last?.ok===false?"attention":"on":"missing");
+  const form=node("form",null,"connection-card-form"),label=node("label","Indirizzo che riceve gli avvisi"),url=node("input"),actions=node("div",null,"connection-card-actions"),save=node("button","Salva","primary");
+  url.type="url";url.maxLength=2048;url.autocomplete="off";url.placeholder="https://";url.defaultValue=api.events_url||"";label.append(url);save.type="submit";actions.append(save);
+  if(api.events_url)actions.append(action("Manda una prova",async()=>{const r=await call("api_events_test");await loadV18Connections();notice(r.last?.ok?"Avviso di prova ricevuto.":"L’indirizzo non ha accettato la prova.")}));
+  form.append(label,node("p","Lo trovi nel nodo Webhook di n8n, Zapier o Make. Ghost avvisa quando arriva un messaggio, quando risponde, quando serve una tua decisione e quando finisce una sua telefonata.","muted"),actions);
+  if(last)form.append(node("p",last.ok?"Ultimo esito: ricevuto, "+fmt(last.at)+".":"Ultimo esito, "+fmt(last.at)+": "+(last.status?"l’indirizzo ha risposto con l’errore "+last.status+".":"l’indirizzo non risponde.")+" Ghost riprova per un giorno.",last.ok?"muted":"muted warn"));
+  form.addEventListener("submit",e=>{e.preventDefault();void manage(save,async()=>{const to=url.value.trim();await call("api_events_save",{url:to});await loadV18Connections();notice(to?"Indirizzo salvato.":"Avvisi spenti.")})});
+  news.append(form);
+  const how=fold("Come si usa"),base=window.location.origin+"/api/v1",lines=node("div",null,"lines");
+  how.append(node("p","In ogni richiesta metti l’intestazione Authorization con valore Bearer, uno spazio e la chiave.","muted"));
+  for(const [name,text] of [["Prova il collegamento","GET "+base],["Manda un messaggio","POST "+base+"/messages\n{\"to\":\"393331234567\",\"text\":\"Ciao\"}"],["Scrivi a te stesso","POST "+base+"/messages\n{\"to\":\"me\",\"text\":\"Fatto\"}"],["Leggi le chat","GET "+base+"/chats"],["Leggi una chat","GET "+base+"/messages?chat=393331234567"],["Leggi le memorie","GET "+base+"/memories"]])lines.append(apiExample(name,text));
+  how.append(lines);return parts;
+}
+function apiExample(name,text){const box=node("div",null,"api-example");box.append(node("span",name),node("code",text));return box}
 // Google asks for its own consent after the client is saved.
 function renderGoogle(){
   const g=voiceSettings?.google_calendar;
@@ -236,7 +264,7 @@ function renderGoogle(){
       window.location.assign(url.href);
     }));
     if(linked)buttons.append(action("Scollega Google",async()=>{
-      if(!window.confirm("Bea non leggerà più disponibilità e posta. Scollegare?"))return;
+      if(!window.confirm("Ghost non leggerà più disponibilità e posta. Scollegare?"))return;
       await voiceCall("voice_google_disconnect");await refreshVoice(false);
     }));
     box.append(buttons);

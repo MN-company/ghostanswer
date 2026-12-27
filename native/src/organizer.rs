@@ -1,9 +1,10 @@
-//! Owner-only self-chat commands and local reminders/digest. No third-party sends.
+//! Owner-only self-chat and local reminders/digest. No third-party sends.
 use crate::{App,store::Store};
 use anyhow::{Result,Context,ensure};
 use serde_json::{Value,json};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection,SqliteConnection};
 use diesel::sql_types::{Text,BigInt};
+use crate::command_engine::Word;
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 static RUNNING:AtomicBool=AtomicBool::new(false);
 struct Worker;impl Drop for Worker{fn drop(&mut self){RUNNING.store(false,Ordering::Release);}}
@@ -11,13 +12,13 @@ fn now()->i64{chrono::Utc::now().timestamp_millis()}
 pub fn status(st:&Store)->Value{json!({"worker_running":RUNNING.load(Ordering::Acquire),"self_chat_enabled":true,"settings":settings(st),"third_party_sends":false})}
 /// Saved choices over the defaults: Bea speaks first, quiet at night, brief at eight.
 pub fn settings(st:&Store)->Value{
- let mut v=json!({"reminders_enabled":true,"proactive":true,"digest_hour":8,"quiet_from":23,"quiet_to":7,"timezone":"Europe/Rome"});
+ let mut v=json!({"reminders_enabled":true,"proactive":true,"only_when_called":false,"digest_hour":8,"quiet_from":23,"quiet_to":7,"timezone":"Europe/Rome"});
  if let Some(o)=st.dash_setting("organizer_settings").unwrap_or(Value::Null).as_object(){for(k,x)in o{v[k.as_str()]=x.clone();}}v
 }
 pub fn configure(st:&Store,v:&Value)->Result<Value>{
- let o=v.as_object().context("settings required")?;ensure!(o.keys().all(|k|matches!(k.as_str(),"confirmed_by_user"|"reminders_enabled"|"proactive"|"digest_hour"|"quiet_from"|"quiet_to"|"timezone"))&&v["confirmed_by_user"]==true,"explicit owner configuration required");
+ let o=v.as_object().context("settings required")?;ensure!(o.keys().all(|k|matches!(k.as_str(),"confirmed_by_user"|"reminders_enabled"|"proactive"|"only_when_called"|"digest_hour"|"quiet_from"|"quiet_to"|"timezone"))&&v["confirmed_by_user"]==true,"explicit owner configuration required");
  let mut result=settings(st);
- for k in ["reminders_enabled","proactive"]{if let Some(x)=v.get(k){ensure!(x.is_boolean(),"invalid switch");result[k]=x.clone();}}
+ for k in ["reminders_enabled","proactive","only_when_called"]{if let Some(x)=v.get(k){ensure!(x.is_boolean(),"invalid switch");result[k]=x.clone();}}
  for k in ["quiet_from","quiet_to"]{if let Some(x)=v.get(k){ensure!(x.as_u64().is_some_and(|h|h<24),"invalid quiet hour");result[k]=x.clone();}}
  if let Some(x)=v.get("digest_hour"){ensure!(x.is_null()||x.as_u64().is_some_and(|h|h<24),"invalid digest hour");result["digest_hour"]=x.clone();}
  if let Some(x)=v.get("timezone"){let tz=x.as_str().context("timezone")?;let _:chrono_tz::Tz=tz.parse().map_err(|_|anyhow::anyhow!("invalid timezone"))?;result["timezone"]=x.clone();}
@@ -95,56 +96,60 @@ pub async fn run(s:Arc<App>){
   }).await;
  }
 }
-pub struct SelfJob{pub chat:String,pub id:String,pub text:String,pub media_kind:String,pub media_marker:Option<String>,pub timestamp_ms:i64}
+pub struct SelfJob{pub chat:String,pub id:String,pub text:String,pub media_kind:String,pub media_marker:Option<String>,pub quoted:Option<String>,pub timestamp_ms:i64}
 pub fn owner_chat(client:&whatsapp_rust::Client,chat:&str)->bool{
  let Some((id,domain))=chat.split_once('@')else{return false};
  if id.is_empty()||!id.bytes().all(|b|b.is_ascii_digit()){return false}
  match domain{"s.whatsapp.net"=>client.pn().is_some_and(|j|j.user.as_str()==id),"lid"=>client.lid().is_some_and(|j|j.user.as_str()==id),_=>false}
 }
-fn digest_text(a:&Value)->String{
- let mut out=format!("Ultime 24 ore (archivio sincronizzato): {} messaggi, {} ricevuti, {} inviati.",a["total"],a["incoming"],a["outgoing"]);
- for r in a["top_chats"].as_array().into_iter().flatten().take(5){out.push_str(&format!("\n• {}: {}",r["name"].as_str().unwrap_or("Chat"),r["total"]));}out
-}
-fn command(st:&Store,j:&SelfJob)->Result<String>{
- let cmd=j.text.strip_prefix("/wa ").context("command")?.trim();
- match cmd{
- "help"=>Ok("Comandi: /wa status, /wa digest, /wa memory <ricerca>, /wa remind <data-ora ISO con fuso> <testo>. Nessuna azione verso terzi.".into()),
- "status"=>{let(m,c)=st.counts()?;Ok(format!("Archivio: {m} messaggi, {c} chat. Cronologia completa non garantita."))},
- "digest"=>Ok(digest_text(&st.conversation_analytics(&json!({"days":1}))?)),
- _ if cmd.starts_with("memory ")=>{let q=cmd[7..].trim();ensure!(!q.is_empty()&&q.len()<=256,"query");let rows=st.owner_memory_candidates(None)?;let rows=crate::semantic::lexical_rank(q,rows,5);if rows.is_empty(){return Ok("Nessuna memoria corrispondente.".into())}Ok(rows.iter().filter_map(|r|r["data"]["text"].as_str()).map(|x|x.chars().take(500).collect::<String>()).collect::<Vec<_>>().join("\n"))},
- _ if cmd.starts_with("remind ")=>{let rest=cmd[7..].trim();let(at,title)=rest.split_once(' ').context("format: ISO timestamp and text")?;let at=chrono::DateTime::parse_from_rfc3339(at)?;ensure!(at.timestamp_millis()>now()&&title.len()<=512&&!title.trim().is_empty(),"invalid reminder");
- let r=st.save_record("work",None,json!({"title":title.trim(),"owner":"me","state":"open","chat_jid":j.chat,"source_message_id":j.id,"remind_at":at.to_rfc3339()}))?;
- let cfg=st.dash_setting("organizer_settings")?;
- Ok(format!("Promemoria locale salvato per {} ({}). {}",at.to_rfc3339(),r["record_id"].as_str().unwrap_or(""),if cfg["reminders_enabled"]==true{"Notifiche locali abilitate."}else{"Attiva i promemoria nelle impostazioni di WaCopilot per ricevere notifiche."}))},
- _=>Ok("Comando non riconosciuto. Usa /wa help.".into())
- }
-}
-async fn start_contact(s:&Arc<App>,j:&SelfJob,q:&str)->Result<String>{
- let r=crate::assistant::resolve(s,q).await?;
- ensure!(r["ambiguous"]==false,"ambiguous or unverified contact");
- let chat=r["chat_jid"].as_str().context("missing contact")?;
- ensure!(!owner_chat(&s.client,chat),"cannot focus self");
- let p=s.store.policy(chat)?;
- let can_resume=s.writes&&crate::autopilot::enabled()&&p["confirmed_by_user"]==true&&p["legacy_review_required"]!=true&&matches!(p["mode"].as_str(),Some("automatic"|"draft"))&&(p["expires_at"].is_null()||p["expires_at"].as_str().is_some_and(|x|chrono::DateTime::parse_from_rfc3339(x).is_ok_and(|t|t.timestamp_millis()>now())));
- if can_resume{s.store.change_policy_checked(chat,&json!({"paused":false,"confirmed_by_user":true}),Some(&crate::assistant::hash(&p)))?;s.store.command_hold(chat,0)?;}
- s.store.set_self_focus(&j.chat,chat)?;
- Ok(format!("{} selezionato. {} Puoi descrivere il messaggio da preparare.",s.store.memory_contact_name(chat)?,if can_resume{"Autorizzazioni esistenti riattivate."}else{"Automazione non attivata: serve una delega esistente."}))
-}
 /// The only way a message prepared in this chat reaches a contact: a typed "invia"
 /// after the preview was delivered, with the conversation still unchanged.
 async fn confirm_draft(s:&Arc<App>,j:&SelfJob)->Result<String>{
  ensure!(!s.store.pause()?,"self chat paused");
+ match chosen_draft(&s.store,j)?{
+  Chosen::Main=>{},
+  Chosen::Side(id,fp)=>{
+   let draft=s.store.draft_status(&id,false)?;let target=draft["chat_jid"].as_str().context("missing contact")?.to_owned();
+   ensure!(!owner_chat(&s.client,&target),"self recipient blocked");
+   if draft["status"]!="pending"||!s.store.context_matches(&target,&json!(fp))?{return Ok(CHANGED.into())}
+   ensure!(s.store.take_side_draft(&j.chat,&id,&fp,j.timestamp_ms)?,"draft already confirmed or expired");
+   return send_confirmed(s,&id,&target).await
+  },
+  Chosen::Unclear=>return Ok("Ho più di una risposta pronta. Rispondi «invia» direttamente al messaggio di quella giusta.".into()),
+  Chosen::Gone=>return Ok("Quella bozza non è più in attesa. Dimmi se la riscrivo.".into()),
+ }
  let Some(focus)=s.store.self_focus(&j.chat)?else{return Ok("Non c'è nessuna bozza in attesa.".into())};
  let target=focus["target"].as_str().context("missing contact")?;
  ensure!(!owner_chat(&s.client,target),"self recipient blocked");
  let pending=focus["draft_id"].as_str().unwrap_or("");
  if pending.is_empty(){return Ok("Non c'è nessuna bozza in attesa.".into())}
  let fp=focus["context_fp"].as_str().context("missing context")?;
- if !s.store.context_matches(target,&json!(fp))?{return Ok("Nel frattempo la conversazione è cambiata, quindi non l'ho inviata. Dimmi se la riscrivo.".into())}
+ if !s.store.context_matches(target,&json!(fp))?{return Ok(CHANGED.into())}
  let draft=s.store.draft_status(pending,false)?;
  ensure!(draft["chat_jid"]==target&&draft["status"]=="pending","draft not pending for this contact");
  ensure!(s.store.take_self_draft(&j.chat,target,pending,fp,j.timestamp_ms)?,"draft already confirmed or expired");
- let result=crate::assistant::invoke(s.clone(),"send_draft",json!({"draft_id":pending})).await?;
+ send_confirmed(s,pending,target).await
+}
+const CHANGED:&str="Nel frattempo la conversazione è cambiata, quindi non l'ho inviata. Dimmi se la riscrivo.";
+enum Chosen{Main,Side(String,String),Unclear,Gone}
+/// Which draft "invia" means: the one the owner is answering, or the only one there is.
+fn chosen_draft(st:&Store,j:&SelfJob)->Result<Chosen>{
+ let side=st.side_drafts(&j.chat)?;
+ if let Some(q)=j.quoted.as_deref(){
+  let text=st.context(q,Some(&j.chat),0,0).ok().and_then(|v|v["message"]["content"].as_str().map(str::to_owned)).unwrap_or_default();
+  return Ok(match st.preview_of(&j.chat,&text)?.as_deref(){
+   Some("draft")=>Chosen::Main,
+   Some(p)=>side.into_iter().find(|(id,_)|p.strip_prefix("draft:")==Some(id)).map_or(Chosen::Gone,|(id,fp)|Chosen::Side(id,fp)),
+   None=>Chosen::Gone
+  })
+ }
+ let ready=|id:&str,fp:&str|st.draft_status(id,false).is_ok_and(|d|d["status"]=="pending"&&st.context_matches(d["chat_jid"].as_str().unwrap_or(""),&json!(fp)).unwrap_or(false));
+ let mut side=side.into_iter().filter(|(id,fp)|ready(id,fp)).collect::<Vec<_>>();
+ let main=st.self_focus(&j.chat)?.is_some_and(|f|ready(f["draft_id"].as_str().unwrap_or(""),f["context_fp"].as_str().unwrap_or("")));
+ Ok(match (main,side.len()){(_,0)=>Chosen::Main,(false,1)=>{let (id,fp)=side.remove(0);Chosen::Side(id,fp)},_=>Chosen::Unclear})
+}
+async fn send_confirmed(s:&Arc<App>,id:&str,target:&str)->Result<String>{
+ let result=crate::assistant::invoke(s.clone(),"send_draft",json!({"draft_id":id})).await?;
  Ok(match result["status"].as_str(){Some("accepted")=>{let _=crate::proactive::mark_useful(&s.store,target);format!("Inviato a {}.",s.store.memory_contact_name(target)?)},_=>"Non so se è partito, quindi non lo rimando: controlla la chat.".into()})
 }
 /// Write a draft in the owner's style and stage it. `lead` is what Bea says before it.
@@ -174,70 +179,138 @@ pub(crate) fn stage_draft(s:&Arc<App>,self_chat:&str,target:&str,text:&str,fp:&s
  if !preview.is_empty(){preview.push_str("\n\n");}preview.push_str(&ask);
  s.store.set_self_focus(self_chat,target)?;s.store.stage_self_draft(self_chat,target,id,fp,&preview)?;Ok((preview,id.to_owned()))
 }
-/// A voice note is the owner speaking, but it can never confirm a sending or run a command.
+/// A voice note is the owner speaking, but it can never confirm a sending or a deletion.
 fn spoken_text(content:&str)->Result<String>{
  let spoken=content.split_whitespace().collect::<Vec<_>>().join(" ");
- ensure!(spoken!="[UNINTELLIGIBLE]"&&crate::command_engine::free_text(&spoken)&&!is_send(&spoken),"typed confirmation required");Ok(spoken)
+ ensure!(spoken!="[UNINTELLIGIBLE]"&&crate::command_engine::free_text(&spoken),"unintelligible voice note");
+ ensure!(!matches!(crate::command_engine::word(&spoken),Some(Word::Send|Word::Delete|Word::Add)),"typed confirmation required");Ok(spoken)
 }
-fn is_send(text:&str)->bool{text.trim().trim_matches(|c:char|c.is_ascii_punctuation()||c.is_whitespace()).eq_ignore_ascii_case("invia")}
-async fn media_message(s:&Arc<App>,j:&SelfJob)->Result<String>{
- ensure!(!s.store.pause()?&&owner_chat(&s.client,&j.chat),"self chat unavailable");
- let evidence=crate::documents::attachment_evidence(s,&json!({"chat_jid":j.chat,"message_id":j.id}),None).await?;
- let text=evidence["interpretation"].as_str().context("self attachment unavailable")?;
- if j.media_kind=="audio"{return crate::companion::answer(s,j,&spoken_text(text)?,None).await}
- let ask=if j.text.trim().is_empty(){"Guarda questo allegato: dimmi in breve cosa contiene e cosa mi conviene farne."}else{j.text.trim()};
- crate::companion::answer(s,j,ask,Some(text)).await
+/// The whole answer, so that the preview the owner confirms is exactly what was shown.
+pub(crate) fn stage_forget(st:&Store,self_chat:&str,id:&str,lead:&str)->Result<String>{
+ let (kind,r)=if let Ok(r)=st.record("memory",id){("memory",r)}else{("correction",st.record("correction",id)?)};
+ let text=r["data"]["text"].as_str().context("memory unavailable")?;
+ let shown=if crate::memory_backfill::credential_hint(text){"[contenuto riservato]".to_owned()}else{text.chars().take(500).collect()};
+ let ask=format!("Elimino questo ricordo?\n«{shown}»\nScrivi elimina per confermare. I messaggi originali e i backup restano.");
+ let lead=lead.chars().take(800).collect::<String>();
+ let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim())};
+ st.stage_self_forget(self_chat,kind,id,&crate::store::fingerprint("memory_forget",&r),&preview)?;Ok(preview)
 }
-async fn conversational_command(s:&Arc<App>,j:&SelfJob)->Result<String>{
- if !j.media_kind.is_empty(){return media_message(s,j).await}
- if is_send(&j.text){return confirm_draft(s,j).await}
- use crate::command_engine::{Command,parse,HELP};
- let Some(cmd)=parse(&j.text)else{return crate::companion::answer(s,j,&j.text,None).await};
- match cmd{
-  Command::Help=>Ok(HELP.into()),
-  Command::Forget(None,_)=>Ok("Usa /memory <contatto>, poi /forget ID. Ti mostrerò la memoria e chiederò conferma.".into()),
-  Command::Forget(Some(id),false)=>{ensure!(!s.store.pause()?,"self chat paused");let (kind,r)=if let Ok(r)=s.store.record("memory",id){("memory",r)}else{("correction",s.store.record("correction",id)?)};let text=r["data"]["text"].as_str().context("memory unavailable")?;let preview=format!("Eliminare questa memoria? «{}»\nScrivi /forget {} conferma. I messaggi originali e i backup non vengono cancellati.",if crate::memory_backfill::credential_hint(text){"[contenuto riservato]".into()}else{text.chars().take(500).collect::<String>()},id);let revision=crate::store::fingerprint("memory_forget",&r);s.store.stage_self_forget(&j.chat,kind,id,&revision,&preview)?;Ok(preview)},
-  Command::Forget(Some(id),true)=>{ensure!(!s.store.pause()?,"self chat paused");let (kind,revision)=s.store.take_self_forget(&j.chat,id,j.timestamp_ms)?.context("confirm a shown memory first")?;let result=s.store.forget_record_checked(&kind,id,Some(&revision))?;ensure!(result["deleted"]==true,"memory not deleted");Ok("Memoria eliminata dal registro attivo. I messaggi originali e i backup esistenti non sono stati cancellati.".into())},
-  Command::Legacy(_)=>command(&s.store,j),
-  Command::Status(None)=>{let(m,c)=s.store.counts()?;Ok(format!("Bea: {}. Automazione: {}. Archivio: {m} messaggi, {c} chat. Guardian: {}. Cronologia remota non certificata.",if s.connected.load(Ordering::Acquire){"connessa"}else{"disconnessa"},if s.store.pause()?{"sospesa"}else{"non sospesa"},s.guardian.status()["state"].as_str().unwrap_or("non verificato")))},
-  Command::StartInstruction(q,instruction)=>{start_contact(s,j,q).await?;let focus=s.store.self_focus(&j.chat)?.context("no active contact")?;prepare_draft(s,&j.chat,focus["target"].as_str().context("missing contact")?,instruction,"").await},
-  Command::Start(Some(q))=>start_contact(s,j,q).await,
-  Command::Start(None)=>{ensure!(s.writes&&crate::autopilot::enabled(),"automation disabled in runtime");s.store.set_pause(false)?;Ok("Bea riattivata. Restano valide solo le autorizzazioni già concesse.".into())},
-  Command::Stop(None)=>{s.store.clear_self_focus(&j.chat,None)?;s.store.set_pause(true)?;Ok("Bea sospesa globalmente.".into())},
-  Command::Status(Some(q))|Command::Memory(q)|Command::Why(q)|Command::Stop(Some(q))|Command::Pause(q,_)=>{
-   let r=crate::assistant::resolve(s,q).await?;
-   if r["ambiguous"]!=false{return Ok("Contatto ambiguo o non verificato. Usa il nome completo o l'identificativo esatto.".into())}
-   let chat=r["chat_jid"].as_str().context("missing contact")?;
-   match cmd{
-    Command::Status(_)=>{let p=s.store.policy(chat)?;Ok(format!("Modalità: {}. Sospensione chat: {}. Pausa temporanea o intervento owner: {}. Confermata: {}.",p["mode"].as_str().unwrap_or("non disponibile"),p["paused"]==true,s.store.owner_hold(chat)?>now(),p["confirmed_by_user"]==true))},
-    Command::Stop(_)=>{let p=s.store.policy(chat)?;s.store.change_policy_checked(chat,&json!({"paused":true}),Some(&crate::assistant::hash(&p)))?;s.store.clear_self_focus(&j.chat,Some(chat))?;Ok("Chat sospesa.".into())},
-    Command::Pause(_,minutes)=>{s.store.command_hold(chat,now()+minutes as i64*60_000)?;Ok(format!("Chat sospesa per {minutes} minuti."))},
-    Command::Memory(_)=>{let rows=s.store.owner_memory_candidates(Some(chat))?;let texts=rows.iter().filter_map(|v|{let t=v["data"]["text"].as_str()?;if crate::memory_backfill::credential_hint(t){return None}Some(format!("{} — {}",v["record_id"].as_str().unwrap_or(""),t.chars().take(300).collect::<String>()))}).take(8).collect::<Vec<_>>();Ok(if texts.is_empty(){"Non ho memorie su questo contatto.".into()}else{texts.join("\n")})},
-    Command::Why(_)=>{let v=s.store.reply_events(chat,1)?;let e=v["events"].get(0);Ok(match e{Some(e)=>format!("Ultima decisione registrata: {}. Motivo: {}. Consegna verificata: {}.",e["state"].as_str().unwrap_or("ignoto"),e["reason"].as_str().unwrap_or("ignoto"),e["delivery_verified"]==true),None=>"Nessuna decisione registrata per la chat.".into()})},
-    _=>unreachable!()
-   }
-  }
+/// "Dentista", Thursday at three: shown with what it collides with, saved in the
+/// calendar only after the owner writes "aggiungi".
+pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->Result<String>{
+ let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim())};
+ if !crate::plugins::may_book(&s.store){return Ok(join("Per aggiungere impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge impegni: Dopo il tuo ok»."))}
+ let Ok((title,from,to))=event_times(a,now())else{return Ok(join("Per segnarlo mi servono il titolo, il giorno e l'ora."))};
+ let Some((alias,name))=crate::calendar::writable(&s.calendar).await.ok().and_then(|l|pick_calendar(&l,a["calendar"].as_str().unwrap_or(""),s.store.dash_setting("event_calendar").ok().as_ref().and_then(Value::as_str)))else{return Ok(join("Non riesco ad aprire il calendario iCloud: controllalo nella pagina Plugin."))};
+ let Ok(busy)=crate::calendar::availability(&s.calendar,from.to_utc(),to.to_utc()).await else{return Ok(join("Non riesco a controllare se in quell'ora sei libero, quindi non lo segno. Riprova tra poco."))};
+ let taken=busy["busy"].as_array().is_some_and(|b|!b.is_empty());
+ let tz=crate::companion::zone(&s.store);let (x,y)=(from.with_timezone(&tz),to.with_timezone(&tz));
+ let place=a["place"].as_str().unwrap_or("").trim().chars().take(200).collect::<String>();
+ let saved=s.store.save_record("meeting",None,json!({"title":title,"start":from.to_rfc3339(),"end":to.to_rfc3339(),"place":place,"state":"proposed","calendar_alias":alias,"overlap_shown":taken}))?;
+ let clash=if taken{let with=crate::calendar::titles_between(&crate::calendar::private_agenda(&s.calendar).await,&x.format("%Y-%m-%d %H:%M").to_string(),&y.format("%Y-%m-%d %H:%M").to_string());if with.is_empty(){"\nAttenzione: in quell'ora risulti già occupato.".into()}else{format!("\nAttenzione: in quell'ora hai già {with}.")}}else{String::new()};
+ let ask=format!("Aggiungo al calendario{}:\n«{title}», {} {}{}{}{clash}\nScrivi aggiungi per confermare, oppure dimmi cosa cambiare.",if name.is_empty(){String::new()}else{format!(" «{name}»")},crate::companion::weekday(x.date_naive()),x.format("%d/%m/%Y dalle %H:%M"),if x.date_naive()==y.date_naive(){format!(" alle {}",y.format("%H:%M"))}else{format!(" al {}",y.format("%d/%m alle %H:%M"))},if place.is_empty(){String::new()}else{format!(", {place}")});
+ let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim().chars().take(800).collect::<String>())};
+ s.store.stage_self_event(self_chat,&event_item(&saved),&preview)?;Ok(preview)
+}
+fn event_item(r:&Value)->String{format!("{}:{}",r["record_id"].as_str().unwrap_or(""),r["updated_ms"])}
+/// Title, start and end. An hour long when the owner does not say.
+fn event_times(a:&Value,now:i64)->Result<(String,chrono::DateTime<chrono::FixedOffset>,chrono::DateTime<chrono::FixedOffset>)>{
+ let title=a["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+ ensure!(!title.is_empty()&&title.len()<=200&&!crate::memory_backfill::credential_hint(&title),"invalid event title");
+ let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now)?;
+ let hours=a["hours"].as_f64().filter(|h|*h>0.0).unwrap_or(1.0);ensure!(hours<=24.0*14.0,"invalid event length");
+ Ok((title,from,from+chrono::Duration::minutes((hours*60.0).round().max(5.0) as i64)))
+}
+/// The one the owner named, else the last one used, else the first.
+fn pick_calendar(all:&[(String,String)],asked:&str,last:Option<&str>)->Option<(String,String)>{
+ let asked=asked.trim().to_lowercase();
+ all.iter().find(|(_,n)|!asked.is_empty()&&n.to_lowercase()==asked).or_else(||all.iter().find(|(a,_)|Some(a.as_str())==last)).or_else(||all.first()).cloned()
+}
+async fn confirm_event(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
+ let Some(item)=s.store.pending_self_event(&j.chat)?else{return Ok(None)};
+ ensure!(!s.store.pause()?,"self chat paused");
+ let (id,_)=item.split_once(':').context("event item")?;
+ let r=s.store.record("meeting",id)?;
+ if event_item(&r)!=item||!s.store.take_self_event(&j.chat,&item,j.timestamp_ms)?{return Ok(Some("Non ho aggiunto nulla: chiedimelo di nuovo.".into()))}
+ let d=&r["data"];
+ s.store.save_record("meeting",Some(id),json!({"state":"confirmed"}))?;
+ let done=crate::workspace::invoke(s.clone(),"copilot_save",json!({"kind":"meeting","record_id":id,"data":{"calendar_booking":{"confirmed_by_user":true,"calendar_alias":d["calendar_alias"],"request_id":format!("event-{id}"),"overlap_shown":d["overlap_shown"]}}})).await;
+ // Not in the calendar: it goes back to being only an idea.
+ if !matches!(done.as_ref().map(|v|v["state"].as_str().unwrap_or("")),Ok(x) if x!="failed"){let _=s.store.save_record("meeting",Some(id),json!({"state":"proposed"}));}
+ Ok(Some(match done.as_ref().map(|v|v["state"].as_str().unwrap_or("")){
+  Ok("accepted")=>{let _=s.store.dash_save("event_calendar",&d["calendar_alias"]);format!("Aggiunto al calendario: {}.",d["title"].as_str().unwrap_or("").trim_end_matches('.'))},
+  Ok("failed")=>"Questo calendario non accetta nuovi impegni: dimmi in quale altro metterlo.".into(),
+  Ok(_)=>"Non so se il calendario l'ha salvato, quindi non riprovo: controlla prima lì.".into(),
+  Err(e) if e.to_string()=="calendar busy"=>"Nel frattempo quell'ora si è riempita, quindi non l'ho aggiunto. Se lo vuoi lo stesso, chiedimelo di nuovo.".into(),
+  Err(_)=>"Non sono riuscito ad aggiungerlo: controlla il calendario nella pagina Plugin.".into()
+ }))
+}
+/// The words that need no model. None: the message is ordinary language.
+async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
+ Ok(Some(match crate::command_engine::word(text){
+  Some(Word::Send)=>confirm_draft(s,j).await?,
+  Some(Word::Delete)=>{
+   let Some(id)=s.store.pending_self_forget(&j.chat)?else{return Ok(None)};
+   ensure!(!s.store.pause()?,"self chat paused");
+   let Some((kind,revision))=s.store.take_self_forget(&j.chat,&id,j.timestamp_ms)?else{return Ok(Some("Non ho eliminato nulla: chiedimelo di nuovo.".into()))};
+   ensure!(s.store.forget_record_checked(&kind,&id,Some(&revision))?["deleted"]==true,"memory not deleted");"Ricordo eliminato.".into()
+  },
+  Some(Word::Add)=>return confirm_event(s,j).await,
+  // Pause stops every message, this chat included: the notice goes to the phone.
+  Some(Word::Pause)=>{s.store.set_pause(true)?;s.store.clear_self_focus(&j.chat,None)?;let _=s.store.companion_notice("Sono in pausa. Scrivimi «riprendi» per farmi ripartire.");"Sono in pausa.".into()},
+  Some(Word::Resume)=>if s.store.pause()?{s.store.set_pause(false)?;"Eccomi, riprendo. Rispondo solo nelle chat dove mi avevi già autorizzato.".into()}else{"Sono già attivo. Se vuoi che riprenda con una persona, scrivimi «riprendi con» e il nome.".into()},
+  None=>return Ok(None)
+ }))
+}
+/// None: the owner wants Bea only when called, and this message does not call her.
+async fn respond(s:&Arc<App>,j:&SelfJob,only_when_called:bool)->Result<Option<String>>{
+ use crate::command_engine::{called,only_called,plain};
+ let mut attachment=None;let mut text=j.text.clone();
+ if !j.media_kind.is_empty(){
+  ensure!(!s.store.pause()?&&owner_chat(&s.client,&j.chat),"self chat unavailable");
+  let evidence=crate::documents::attachment_evidence(s,&json!({"chat_jid":j.chat,"message_id":j.id}),None).await;
+  if j.media_kind=="audio"{
+   let heard=evidence.and_then(|e|Ok(e["interpretation"].as_str().context("self attachment unavailable")?.to_owned()));
+   if only_when_called&&!heard.as_ref().is_ok_and(|t|called(t)){return Ok(None)}
+   text=spoken_text(&heard?)?;
+  }else{attachment=Some(evidence?["interpretation"].as_str().context("self attachment unavailable")?.to_owned());}
  }
+ if attachment.is_none(){if let Some(done)=exact_word(s,j,&text).await?{return Ok(Some(done))}}
+ let ask=if only_called(&text)&&attachment.is_some(){"Guarda questo allegato: dimmi in breve cosa contiene e cosa mi conviene farne."}else if only_called(&text)&&j.quoted.is_some(){"Guarda il messaggio a cui sto rispondendo: dimmi in breve cosa contiene e cosa mi conviene farne."}else{plain(&text)};
+ crate::companion::answer(s,j,ask,attachment.as_deref()).await.map(Some)
+}
+/// With "only when called" on, a written "invia" or "elimina" still answers what Bea has just shown.
+fn addressed(st:&Store,j:&SelfJob)->Result<bool>{
+ if crate::command_engine::called(&j.text)||j.media_kind=="audio"{return Ok(true)}
+ if !j.media_kind.is_empty(){return Ok(false)}
+ Ok(match crate::command_engine::word(&j.text){
+  Some(Word::Send)=>st.self_focus(&j.chat)?.is_some_and(|f|f["draft_id"].as_str().is_some_and(|d|!d.is_empty()))||!st.side_drafts(&j.chat)?.is_empty(),
+  Some(Word::Delete)=>st.pending_self_forget(&j.chat)?.is_some(),
+  Some(Word::Add)=>st.pending_self_event(&j.chat)?.is_some(),
+  _=>false
+ })
 }
 fn failure(reason:&str)->&'static str{match reason{
- "provider_auth"|"provider_configuration"=>"Non riesco a usare Gemini: controlla la chiave nelle impostazioni.",
- "provider_rate_limit"|"provider_unavailable"|"provider_timeout"|"provider_transport"=>"Gemini non risponde in questo momento. Riprova tra poco.",
+ "provider_auth"|"provider_configuration"=>"Non riesco a usare l'AI: controlla la chiave nella pagina Plugin.",
+ "provider_rate_limit"|"provider_unavailable"|"provider_timeout"|"provider_transport"=>"L'AI non risponde in questo momento. Riprova tra poco.",
  "provider_budget"|"monetary_budget_exhausted"=>"Il budget AI che hai impostato è esaurito.",
  "credential_like_input"=>"Qui dentro sembra esserci una password o un codice: non lo mando al modello.",
- "typed confirmation required"=>"Per inviare o dare comandi serve un messaggio scritto, non un vocale.",
- _=>"Non ci sono riuscita. Riprova con altre parole, oppure scrivi /help."
+ "typed confirmation required"=>"Per inviare, aggiungere o eliminare serve la parola scritta, non un vocale.",
+ "unintelligible voice note"=>"Non ho capito il vocale. Me lo ripeti o me lo scrivi?",
+ _=>"Non ci sono riuscito. Riprova con altre parole."
 }}
 pub async fn run_self(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<SelfJob>){
  while let Some(j)=rx.recv().await{
-  if !owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-600_000||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
+  if !owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-crate::live_queue::FRESH_MS||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
   // Only process a real, already materialized owner message in the exact self chat.
   let mut found=false;for _ in 0..20{if let Ok(v)=s.store.context(&j.id,Some(&j.chat),0,0){let m=&v["message"];let media_ok=if j.media_kind.is_empty(){m["media_type"]==""&&j.media_marker.is_none()}else{let actual=m["media_type"].as_str().unwrap_or("");let kind_ok=actual==j.media_kind||(j.media_kind=="audio"&&matches!(actual,"voice"|"ptt"));kind_ok&&j.media_marker.as_ref().is_some_and(|marker|s.store.descriptor(&j.chat,&j.id).is_ok_and(|d|d.self_marker()==*marker))};if m["is_from_me"]==true&&m["content"]==j.text&&media_ok{found=true;break}}tokio::time::sleep(std::time::Duration::from_millis(100)).await;}
-  if !found||!s.store.claim_self(&j).unwrap_or(false){continue}
+  let only_when_called=settings(&s.store)["only_when_called"]==true;
+  if !found||only_when_called&&!addressed(&s.store,&j).unwrap_or(false)||!s.store.claim_self(&j).unwrap_or(false){continue}
   let _=s.store.dash_save("companion_chat",&json!(j.chat));
-  let reply=match conversational_command(&s,&j).await{Ok(x)=>x,Err(e)=>failure(&e.to_string()).into()};
+  let reply=match respond(&s,&j,only_when_called).await{Ok(Some(x))=>x,Ok(None)=>continue,Err(e)=>failure(&e.to_string()).into()};
   if !owner_chat(&s.client,&j.chat){continue}
   // A global pause blocks all outbound messages, including the acknowledgment.
-  // Persist the command and expose the state in the dashboard. /start remains
+  // Persist the word and expose the state in the dashboard. "riprendi" remains
   // receivable while paused, but no other outbound gate is bypassed.
   if s.store.pause().unwrap_or(true){continue}
   let id=crate::store::fingerprint("self_response",&json!({"chat":j.chat,"id":j.id}));
@@ -264,5 +337,24 @@ pub async fn run_self(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<SelfJob>){
     }
 }
 
-#[cfg(test)]mod self_media_tests{use super::*;#[test]fn audio_never_confirms_or_executes_commands(){for x in ["invia"," Invia. ","/stop","[UNINTELLIGIBLE]",""]{assert!(spoken_text(x).is_err());}assert_eq!(spoken_text("Dille che arrivo domani").unwrap(),"Dille che arrivo domani");assert!(is_send("Invia!"));assert!(!is_send("invia a Luca il file"));}
+#[cfg(test)]mod self_media_tests{use super::*;#[test]fn audio_never_confirms(){for x in ["invia"," Invia. ","Ghost, elimina","Bea, elimina","aggiungi","[UNINTELLIGIBLE]",""]{assert!(spoken_text(x).is_err());}assert_eq!(spoken_text("Dille che arrivo domani").unwrap(),"Dille che arrivo domani");}
+fn typed(text:&str)->SelfJob{SelfJob{chat:"123@lid".into(),id:"a".into(),text:text.into(),media_kind:"".into(),media_marker:None,quoted:None,timestamp_ms:now()+1000}}
+#[test]fn when_called_only_the_name_or_a_pending_confirmation_counts(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();assert_eq!(settings(&s)["only_when_called"],false);assert_eq!(configure(&s,&json!({"confirmed_by_user":true,"only_when_called":true})).unwrap()["settings"]["only_when_called"],true);
+for x in ["chi mi aspetta?","invia","elimina","fermati"]{assert!(!addressed(&s,&typed(x)).unwrap(),"{x}");}for x in ["Ghost chi mi aspetta?","ciao @Ghost","/ghost fermati","Bea chi mi aspetta?","ciao @Bea","/bea fermati"]{assert!(addressed(&s,&typed(x)).unwrap(),"{x}");}
+s.set_self_focus("123@lid","456@lid").unwrap();assert!(!addressed(&s,&typed("invia")).unwrap());s.stage_self_draft("123@lid","456@lid","draft-a","fp","anteprima").unwrap();assert!(addressed(&s,&typed("Invia!")).unwrap());assert!(!addressed(&s,&typed("ok")).unwrap());}
+#[test]fn an_event_is_added_only_after_it_was_shown_as_it_is(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();
+let r=s.save_record("meeting",None,json!({"title":"Dentista","start":"2099-01-08T15:00:00+01:00","end":"2099-01-08T16:00:00+01:00","state":"proposed"})).unwrap();let item=event_item(&r);
+assert!(!addressed(&s,&typed("aggiungi")).unwrap());s.stage_self_event("123@lid",&item,"anteprima").unwrap();assert!(addressed(&s,&typed("aggiungi")).unwrap());
+assert!(!s.take_self_event("123@lid",&item,now()+1000).unwrap());s.self_preview_accepted("123@lid","Ghost — anteprima").unwrap();
+assert!(!s.take_self_event("123@lid","altro:1",now()+1000).unwrap()&&!s.take_self_event("123@lid",&item,now()-1000).unwrap());
+assert!(s.take_self_event("123@lid",&item,now()+1000).unwrap()&&s.pending_self_event("123@lid").unwrap().is_none());}
+#[test]fn an_event_needs_a_title_and_a_future_time(){let t=now();let at=chrono::DateTime::from_timestamp_millis(t+86_400_000).unwrap().to_rfc3339();
+let (title,a,b)=event_times(&json!({"text":" Dentista ","at":at}),t).unwrap();assert_eq!((title.as_str(),(b-a).num_minutes()),("Dentista",60));
+assert_eq!(event_times(&json!({"text":"Corso","at":at,"hours":1.5}),t).map(|(_,a,b)|(b-a).num_minutes()).unwrap(),90);
+for bad in [json!({"text":"","at":at}),json!({"text":"Dentista","at":"giovedì"}),json!({"text":"Dentista","at":"2020-01-01T10:00:00+01:00"}),json!({"text":"Dentista","at":at,"hours":9999})]{assert!(event_times(&bad,t).is_err(),"{bad}");}}
+#[test]fn the_calendar_is_the_one_named_or_the_last_used(){let l=[("cal_a".to_owned(),"Casa".to_owned()),("cal_b".to_owned(),"Scuola".to_owned())];let p=|asked:&str,last:Option<&str>|pick_calendar(&l,asked,last).unwrap().1;
+assert_eq!([p("scuola",None),p("",Some("cal_b")),p("Lavoro",None),p("casa",Some("cal_b"))],["Scuola","Scuola","Casa","Casa"]);assert!(pick_calendar(&[],"casa",None).is_none());}
+#[test]fn a_memory_goes_only_after_the_shown_text_is_confirmed(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let r=s.save_record("memory",None,json!({"text":"Preferisce il treno","confirmed_by_user":true,"shareable":false,"origin":"owner_chat","subject":"owner"})).unwrap();let id=r["record_id"].as_str().unwrap();
+let shown=stage_forget(&s,"123@lid",id,"Eccolo.").unwrap();assert!(shown.starts_with("Eccolo.")&&shown.contains("Preferisce il treno"));assert!(addressed(&s,&typed("elimina")).unwrap());assert!(s.take_self_forget("123@lid",id,now()+1000).unwrap().is_none());
+s.self_preview_accepted("123@lid",&format!("{}{shown}",crate::command_engine::PREFIX)).unwrap();let (kind,revision)=s.take_self_forget("123@lid",id,now()+1000).unwrap().unwrap();assert_eq!(s.forget_record_checked(&kind,id,Some(&revision)).unwrap()["deleted"],true);assert!(stage_forget(&s,"123@lid","missing-memory-id","").is_err());}
 #[test]fn defaults_apply_until_the_owner_changes_them(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();assert_eq!(settings(&s)["proactive"],true);configure(&s,&json!({"confirmed_by_user":true,"proactive":false,"digest_hour":null})).unwrap();let v=settings(&s);assert_eq!(v["proactive"],false);assert!(v["digest_hour"].is_null());assert_eq!(v["quiet_from"],23);}}

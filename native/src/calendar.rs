@@ -25,9 +25,9 @@ pub fn plan_read(n:&str)->bool{matches!(n,"icloud_calendar_status"|"google_calen
 struct Pending{hash:[u8;32],verifier:String,expires:Instant,redirect:String,generation:u64,credential_revision:i64,client_id:String}
 #[derive(Default)]struct OAuth{pending:Option<Pending>,generation:u64}
 #[derive(Default)]struct Apple{collections:BTreeMap<String,String>,names:BTreeMap<String,String>,last_probe:Option<(Instant,Vec<String>,Value)>}
-pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>,pub(crate) unread:crate::gmail::Unread}
+pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>,pub(crate) unread:crate::gmail::Unread,agenda:Mutex<Option<(Instant,(i64,Option<u64>),Value)>>}
 impl Calendar{
-    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default()),unread:Default::default()})}
+    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default()),unread:Default::default(),agenda:Default::default()})}
     pub(crate) fn http(&self)->&Client{&self.http}
     fn tokenfile(&self)->PathBuf{self.root.join("google-calendar-oauth.json")}
 }
@@ -400,8 +400,10 @@ pub async fn agenda_summary(c:&Calendar,period:&str)->Value{
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"verified":false,"detail_level":"none"})}
 }
+/// The value after the parameters, whose quotes may hold a colon.
+fn value_of(line:&str)->Option<&str>{let mut quoted=false;line.char_indices().find(|(_,c)|{if *c=='"'{quoted=!quoted;}*c==':'&&!quoted}).map(|(i,_)|&line[i+1..])}
 // Titles and times: for the owner, and for others only where plugins.rs says "full".
-fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String)>>{
+fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String,String)>>{
     let doc=xml(body)?;let mut out=Vec::new();
     for row in rows(&doc)?{
         for data in props(row).into_iter().filter(|x|tag(*x,CAL,"calendar-data")){
@@ -410,21 +412,35 @@ fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTim
             let zone=lines.iter().find(|l|l.starts_with("X-WR-TIMEZONE:")).cloned().unwrap_or_else(||"X-WR-TIMEZONE:Europe/Rome".into());
             for event in lines.split(|l|l=="BEGIN:VEVENT").skip(1){
                 let end=event.iter().position(|l|l=="END:VEVENT").context("event nesting")?;let event=&event[..end];
-                let title=event.iter().find(|l|l.split([':',';']).next()==Some("SUMMARY")).and_then(|l|l.split_once(':')).map(|(_,v)|v.replace("\\,",",").replace("\\;",";").replace("\\n"," ").replace("\\N"," ").replace("\\\\","\\")).unwrap_or_else(||"Impegno".into());
+                let field=|name:&str|event.iter().find(|l|l.split([':',';']).next()==Some(name)).and_then(|l|value_of(l)).map(|v|v.replace("\\,",",").replace("\\;",";").replace("\\n"," ").replace("\\N"," ").replace("\\\\","\\").chars().take(160).collect::<String>());
+                let title=field("SUMMARY").unwrap_or_else(||"Impegno".into());let place=field("LOCATION").unwrap_or_default();
                 let copy=format!("BEGIN:VCALENDAR\n{zone}\nBEGIN:VEVENT\n{}\nEND:VEVENT\nEND:VCALENDAR",event.join("\n"));
                 // One unusual event must not hide the rest of the day.
                 let Ok(periods)=schedule_periods(&copy).or_else(|_|recurring_periods(&copy,a,b))else{continue};
-                out.extend(periods.into_iter().filter(|(x,y)|*x<b&&*y>a).map(|(x,y)|(x,y,title.chars().take(160).collect::<String>())));
+                out.extend(periods.into_iter().filter(|(x,y)|*x<b&&*y>a).map(|(x,y)|(x,y,title.clone(),place.clone())));
             }
         }
     }
     out.sort();out.dedup();Ok(out)
 }
-pub async fn owner_agenda(c:&Calendar,days:i64)->Value{
+/// Where an event takes place stays with the owner, even where titles are allowed.
+pub async fn owner_agenda(c:&Calendar,days:i64)->Value{without_places(read_agenda(c,days).await)}
+fn without_places(mut v:Value)->Value{
+    for e in v["events"].as_array_mut().into_iter().flatten(){if let Some(o)=e.as_object_mut(){o.remove("place");}}v
+}
+/// The owner's next two weeks, places included: only for the owner's own chat.
+pub async fn private_agenda(c:&Calendar)->Value{
+    let revision=(crate::credentials::revision("ICLOUD_CALENDAR"),selection_read(c).ok().flatten().map(|s|s.revision));
+    let mut cache=c.agenda.lock().await;
+    if let Some((at,old,v))=cache.as_ref(){if at.elapsed()<Duration::from_secs(600)&&*old==revision{return v.clone()}}
+    let v=read_agenda(c,14).await;
+    *cache=(v["complete"]==true).then(||(Instant::now(),revision,v.clone()));v
+}
+async fn read_agenda(c:&Calendar,days:i64)->Value{
     let result=tokio::time::timeout(Duration::from_secs(12),async{
         let a=Utc::now();let b=a+CD::days(days);let urls=selected(c).await?;let (u,p)=apple_credentials()?;
         let range=format!("start=\"{}\" end=\"{}\"",stamp(a),stamp(b));
-        let fields=["UID","DTSTAMP","DTSTART","DTEND","DURATION","TRANSP","STATUS","RECURRENCE-ID","RRULE","RDATE","EXDATE","EXRULE","SUMMARY"].iter().map(|n|format!("<c:prop name=\"{n}\"/>")).collect::<String>();
+        let fields=["UID","DTSTAMP","DTSTART","DTEND","DURATION","TRANSP","STATUS","RECURRENCE-ID","RRULE","RDATE","EXDATE","EXRULE","SUMMARY","LOCATION"].iter().map(|n|format!("<c:prop name=\"{n}\"/>")).collect::<String>();
         let body=format!("<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"{CAL}\"><d:prop><c:calendar-data><c:comp name=\"VCALENDAR\"><c:prop name=\"VERSION\"/><c:prop name=\"X-WR-TIMEZONE\"/><c:comp name=\"VEVENT\">{fields}</c:comp></c:comp><c:expand {range}/></c:calendar-data></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range {range}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>");
         let jobs=urls.values().map(|url|{let (u,p,body)=(&u,&p,&body);async move{
             let url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,url)?;
@@ -435,7 +451,7 @@ pub async fn owner_agenda(c:&Calendar,days:i64)->Value{
         let mut events=Vec::new();let mut complete=true;
         for r in futures_util::future::join_all(jobs).await{match r{Ok(v)=>events.extend(v),Err(_)=>complete=false}}
         events.sort();
-        Ok::<_,anyhow::Error>(json!({"complete":complete,"events":events.iter().map(|(x,y,t)|{let f=|d:&DateTime<Utc>|d.with_timezone(&chrono_tz::Europe::Rome).format("%Y-%m-%d %H:%M").to_string();json!({"title":t,"from":f(x),"to":f(y)})}).collect::<Vec<_>>()}))
+        Ok::<_,anyhow::Error>(json!({"complete":complete,"events":events.iter().map(|(x,y,t,place)|{let f=|d:&DateTime<Utc>|d.with_timezone(&chrono_tz::Europe::Rome).format("%Y-%m-%d %H:%M").to_string();let mut e=json!({"title":t,"from":f(x),"to":f(y)});if !place.is_empty(){e["place"]=json!(place);}e}).collect::<Vec<_>>()}))
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"available":false})}
 }
@@ -525,6 +541,15 @@ fn combine(rows:Vec<Value>)->Result<Value>{
     if let Some(o)=out.as_object_mut(){o.remove("provider");}
     out["busy"]=json!(merge(busy).iter().map(|(x,y)|json!({"start":x.to_rfc3339(),"end":y.to_rfc3339()})).collect::<Vec<_>>());Ok(out)
 }
+/// Titles of the timed events that touch this local interval.
+pub(crate) fn titles_between(agenda:&Value,from:&str,to:&str)->String{
+    on_days(agenda,from,to).as_array().into_iter().flatten().filter_map(|e|e["title"].as_str().map(|t|format!("«{t}»"))).collect::<Vec<_>>().join(", ")
+}
+/// The calendars the owner chose, by alias and name.
+pub(crate) async fn writable(c:&Calendar)->Result<Vec<(String,String)>>{
+    let urls=selected(c).await?;let names=c.apple.lock().await.names.clone();
+    Ok(urls.into_keys().map(|a|{let n=names.get(&a).cloned().unwrap_or_default();(a,n)}).collect())
+}
 pub(crate) async fn accounts(c:&Calendar)->(Value,Value){(apple_status(c).await,google_status(c).await)}
 static BOOK_LOCK:Mutex<()>=Mutex::const_new(());
 pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
@@ -547,7 +572,7 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     let (u,p)=apple_credentials()?;
     // Verify the exact selected calendars; any unknown availability blocks the write.
     let periods=futures_util::future::join_all(urls.values().map(|url|report_periods(&s.calendar,&u,&p,url,a,b))).await;
-    for r in periods{ensure!(r?.1.is_empty(),"calendar busy");}
+    for r in periods{ensure!(r?.1.is_empty()||request["overlap_shown"]==true,"calendar busy");}
     ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid meeting ID");
     let uid=format!("{id}@wacopilot.local");
     let mut url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,chosen)?;
@@ -557,8 +582,8 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     if !s.store.claim_bound(&key,&fp)?{return s.store.replay(&key,&fp)?.context("missing journal")}
     // If-None-Match prevents a second creation even if the client loses the response.
     let r=s.calendar.http.put(url.clone()).basic_auth(&u,Some(&p)).header("If-None-Match","*").header("Content-Type","text/calendar; charset=utf-8").body(ics).send().await;
-    let (state,remote)=match r{Ok(r) if r.status().is_success()=>("accepted",uid),Ok(r) if r.status().as_u16()==412=>("already_exists_unverified",String::new()),_=>("unknown_no_retry",String::new())};
-    s.store.finish(&key,state,&remote)?;
+    let (state,remote)=match r{Ok(r) if r.status().is_success()=>("accepted",uid),Ok(r) if r.status().as_u16()==412=>("already_exists_unverified",String::new()),Ok(r) if matches!(r.status().as_u16(),401|403|404|405|507)=>("failed",String::new()),_=>("unknown_no_retry",String::new())};
+    s.store.finish(&key,state,&remote)?;*s.calendar.agenda.lock().await=None;
     Ok(json!({"state":state,"external_event_id":remote,"calendar_alias":alias,"meeting_id":id,"retry_unknown":false,"availability_checked":true}))
 }
 async fn apple_status(c:&Calendar)->Value{
@@ -814,6 +839,29 @@ pub async fn save_google_config(s:&App,value:Option<&str>,rev:i64,owner:&crate::
 }
 #[test]fn encrypted_record_and_disconnect_survive_reopen(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("test.db");{let st=Store::open(&path).unwrap();assert!(saved_consent(&st).unwrap().is_none());assert!(store_consent(&st,&json!({"refresh_token":"fixture"})).is_err());store_consent(&st,&json!({"encrypted":1,"ciphertext":"fixture-sealed","slot":"fixture"})).unwrap();}let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap().unwrap()["ciphertext"],"fixture-sealed");store_consent(&st,&Value::Null).unwrap();drop(st);let st=Store::open(&path).unwrap();assert_eq!(saved_consent(&st).unwrap(),Some(Value::Null));}}
 
+#[cfg(test)]mod place_tests{use super::*;
+ #[test]fn places_reach_the_owner_and_nobody_else(){
+  let a=parse_utc("20261228T000000Z").unwrap();
+  let body=r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/x</d:href><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:a
+DTSTART:20261228T090000Z
+DTEND:20261228T100000Z
+SUMMARY:Dentista
+LOCATION;ALTREP="http://example.com/a":Via Roma 1\, Milano
+END:VEVENT
+END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+  let v=titled_events(body,a,a+CD::days(1)).unwrap();assert_eq!((v[0].2.as_str(),v[0].3.as_str()),("Dentista","Via Roma 1, Milano"));
+  let shown=without_places(json!({"complete":true,"events":[{"title":"Dentista","from":"2026-12-28 10:00","to":"2026-12-28 11:00","place":"Via Roma 1"}]}));
+  assert!(!shown.to_string().contains("Via Roma")&&shown.to_string().contains("Dentista"));
+  assert_eq!(titles_between(&shown,"2026-12-28 10:30","2026-12-28 12:00"),"«Dentista»");assert_eq!(titles_between(&shown,"2026-12-28 11:00","2026-12-28 12:00"),"");
+ }
+ #[test]fn an_exported_event_keeps_its_place_and_an_empty_one_is_left_out(){
+  let ics=|place:&str|crate::workspace::meeting(&json!({"record_id":"a","updated_ms":1,"data":{"title":"Dentista","start":"2026-12-28T10:00:00+01:00","end":"2026-12-28T11:00:00+01:00","state":"confirmed","place":place}})).unwrap()["ics"].as_str().unwrap().to_owned();
+  assert!(ics("Via Roma 1, Milano").contains("LOCATION:Via Roma 1\\, Milano\r\n")&&!ics("").contains("LOCATION"));
+ }
+}
 #[cfg(test)]mod owner_agenda_tests{use super::*;
  #[test]fn titles_times_and_odd_events(){
   let body=r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/x.ics</d:href><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR

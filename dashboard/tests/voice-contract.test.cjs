@@ -64,7 +64,7 @@ test("incoming calls, state and transcript render from API fixture",async()=>{
   assert.equal(ids.get("voice-incoming").hidden,false);
   assert.equal(ids.get("voice-incoming-list").children.length,1);
   assert.equal(ids.get("voice-live-panel").hidden,false);
-  assert.equal(ids.get("voice-live-phase").textContent,"Bea sta parlando");
+  assert.equal(ids.get("voice-live-phase").textContent,"Ghost sta parlando");
   assert.equal(ids.get("voice-live-transcript").children.length,2);
   assert.equal(ids.get("voice-live-transcript").children[0].children[1].textContent,"Ciao test");
   assert.deepEqual(requests,["voice_incoming","voice_live","voice_detail"]);
@@ -119,7 +119,7 @@ test("a level is one explicit tap, and answering alone needs a second one",async
  api.clearSession();assert.equal(ids.get("level-options").children.length,0);assert.equal(ids.get("scope").value,"");
 });
 
-test("a chat Bea could not finish is marked in the list, and chats are grouped by what Bea may do",()=>{
+test("a chat Ghost could not finish is marked in the list, and chats are grouped by what Ghost may do",()=>{
  const {api,ids}=fixture();api.start();
  for(const state of ["needs_owner","expired","media_failed","failed_no_retry","unknown_no_retry"]){
   const [,info,time]=api.contactButton({jid:"1@lid",name:"Fixture",level:"propone",latest:{state}}).children;
@@ -168,12 +168,25 @@ test("the owner teaches the words, not only whether the choice was right",async(
  reply.decisions={items:[item],more:false};reply.decision_feedback_save={saved:true};reply.answer_teach={taught:true,removed:false,everywhere:false};reply.corrections={items:[],weeks:[]};
  await api.loadFeed();const feed=ids.get("learn-feed");
  await named(feed,"Io avrei risposto così").onclick();
- const box=all(feed).find(e=>e.value==="sì alle 16");assert.ok(box,"starts from what Bea wrote");
+ const box=all(feed).find(e=>e.value==="sì alle 16");assert.ok(box,"starts from what Ghost wrote");
  box.value="ti dico domani";await all(feed).find(e=>e.onsubmit).onsubmit({preventDefault(){}});await new Promise(setImmediate);
  const said=calls.find(c=>c.action==="answer_teach");
  assert.deepEqual([said.jid,said.mid,said.event_updated_ms,said.answer,said.note,said.everywhere],["1@lid","m1",77,"ti dico domani","",false]);
  assert.equal(calls.find(c=>c.action==="decision_feedback_save").label,"correct");
  api.clearSession();assert.equal(feed.children.length,0);
+});
+test("a decision sits inside its conversation, and more of it opens in place",async()=>{
+ const {api,ids,calls,reply}=fixture();api.start();reply.corrections={items:[],weeks:[]};
+ const m=(id,who,text,answer)=>({id,who,text,media:"",at_ms:1000,answer});
+ const item={jid:"1@lid",mid:"m1",name:"Uno",incoming:"Ci sei sabato?",bea:"sì alle 16",state:"accepted",reason:"",at_ms:Date.now(),event_updated_ms:77,reviewable:true,feedback:null,taught:null,
+  context:{before:[m("a","owner","ehi")],after:[m("b","contact","rispondi?",false),m("c","bea","sì alle 16",true),m("d","owner","no scusa",false)],earlier:true,later:false}};
+ reply.decisions={items:[item],more:false};await api.loadFeed();const feed=ids.get("learn-feed"),texts=()=>all(feed).filter(e=>/^bubble/.test(e.className||"")).map(e=>e.textContent);
+ assert.deepEqual(texts(),["ehi","Ci sei sabato?","rispondi?","sì alle 16","no scusa"],"in order, and Ghost's answer only once");
+ await named(feed,"Io avrei risposto così").onclick();const box=all(feed).find(e=>e.value==="sì alle 16");box.value="ti dico";
+ reply.decision_context={...item.context,before:[m("z","contact","prima"),...item.context.before],earlier:false};
+ await named(feed,"Mostra messaggi precedenti").onclick();await new Promise(setImmediate);
+ const sent=calls.find(c=>c.action==="decision_context");assert.deepEqual([sent.jid,sent.mid,sent.before,sent.after],["1@lid","m1",11,3]);
+ assert.equal(texts()[0],"prima");assert.ok(all(feed).includes(box)&&box.value==="ti dico","nothing typed is lost");assert.ok(!named(feed,"Mostra messaggi precedenti"));
 });
 test("an older server still takes right or wrong, without a field it would lose",async()=>{
  const {api,ids,reply}=fixture();api.start();reply.corrections={items:[],weeks:[]};

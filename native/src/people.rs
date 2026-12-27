@@ -12,6 +12,7 @@ pub fn init(c:&mut SqliteConnection)->Result<()>{
     c.transaction::<(),anyhow::Error,_>(|c|{
         sql_query("CREATE TABLE IF NOT EXISTS people(person_id TEXT PRIMARY KEY,pn TEXT NOT NULL UNIQUE,lid TEXT NOT NULL UNIQUE,verified_at_ms INTEGER NOT NULL)").execute(c)?;
         sql_query("CREATE TABLE IF NOT EXISTS contact_activity(chat TEXT NOT NULL,day INTEGER NOT NULL,last_ms INTEGER NOT NULL,total INTEGER NOT NULL,own INTEGER NOT NULL,PRIMARY KEY(chat,day))").execute(c)?;
+        sql_query("CREATE INDEX IF NOT EXISTS contact_activity_day ON contact_activity(day)").execute(c)?;
         #[derive(QueryableByName)]struct Flag{#[diesel(sql_type=BigInt)]n:i64}
         if sql_query("SELECT COUNT(*) AS n FROM settings WHERE key='v14_contact_activity_v1'").get_result::<Flag>(c)?.n==0{
             sql_query("DELETE FROM contact_activity").execute(c)?;

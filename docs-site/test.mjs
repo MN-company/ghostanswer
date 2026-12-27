@@ -29,7 +29,7 @@ assert.equal(execFileSync(path.join(root, '../ghostanswer'), ['--help'], {encodi
 const text = ['../README.md', ...fs.readdirSync(path.join(root, 'content')).map(f => 'content/' + f)].map(f => fs.readFileSync(path.join(root, f), 'utf8')).concat(landings).join('\n');
 const commands = [...text.matchAll(/\.\/(?:bea|ghostanswer) ([a-z-]+)/g)].filter(([, command]) => command);
 assert.ok(commands.some(([full]) => full === './ghostanswer install'));
-for (const [full, command] of commands) assert.ok(help.includes('./bea ' + command), 'Unknown command: ' + full);
+for (const [full, command] of commands) assert.ok(help.includes('./ghostanswer ' + command), 'Unknown command: ' + full);
 
 // The public page: both languages, one name, the video only when it exists.
 for (const page of landings) {

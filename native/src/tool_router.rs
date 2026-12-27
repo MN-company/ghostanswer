@@ -76,7 +76,7 @@ fn aliases(n:&str)->&'static str{match n{
 "meeting_export"=>"esporta incontro evento calendario ics",
 "list_pending_actions"=>"azioni proposte approvazione pendenti attività confermate confermare approvare attesa pending confirm",
 "action_resolve"=>"approva rifiuta azione proposta",
-"simulate_bea"=>"prova bea simulazione test conversazione chatbot agente sandbox risposta automatica dry run",
+"simulate_bea"=>"prova bea ghost ghostanswer simulazione test conversazione chatbot agente sandbox risposta automatica dry run",
 "tool_search"=>"strumenti cerca funzionalità show all tools catalog capabilities funzioni",
 "read_plan"=>"piano letture parallele aggrega run multiple lookups parallel concurrent batch",
 _=>""}}

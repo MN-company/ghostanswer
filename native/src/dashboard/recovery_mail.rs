@@ -40,7 +40,7 @@ pub(super) fn grant(h:&HeaderMap,epoch:&str,at:i64)->Option<(String,i64)>{
 }
 /// Plain text on purpose: nobody can rewrite the link to track clicks.
 fn message(to:&str,origin:&str,code:&str)->Value{
-    json!({"from":"Bea <onboarding@resend.dev>","to":[to],"subject":"Nuova password per Bea",
+    json!({"from":"GhostAnswer <onboarding@resend.dev>","to":[to],"subject":"Nuova password per GhostAnswer",
         "text":format!("Apri questo link e scegli la nuova password:\n\n{origin}/#reset={code}\n\nVale 20 minuti e una sola volta. Se non l'hai chiesto tu, ignora questa email: la password non cambia.")})
 }
 async fn send(api:&str,key:&str,body:&Value)->Result<()>{
@@ -54,7 +54,7 @@ async fn send(api:&str,key:&str,body:&Value)->Result<()>{
 /// Saving the connection sends one real email: only that proves both the key and the address.
 pub(super) async fn verify(to:&str,key:&str)->Result<Value,&'static str>{verify_at(API,to,key).await}
 async fn verify_at(api:&str,to:&str,key:&str)->Result<Value,&'static str>{
-    let body=json!({"from":"Bea <onboarding@resend.dev>","to":[to],"subject":"Bea può scriverti",
+    let body=json!({"from":"GhostAnswer <onboarding@resend.dev>","to":[to],"subject":"GhostAnswer può scriverti",
         "text":"Tutto a posto: se dimentichi la password della dashboard, il link per sceglierne una nuova arriva qui."});
     match send(api,key,&body).await.map_err(|e|e.to_string()){
         Ok(())=>Ok(json!({"verified":true,"email_sent":true})),

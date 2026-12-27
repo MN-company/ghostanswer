@@ -74,7 +74,7 @@ async function loadMemory(){
      buttons.append(action("Conferma privata",()=>review("confirm")));
      if(canUse)buttons.append(action("Conferma e usa in chat",async()=>{
        if(title.value!==info.text)throw Error("Salva prima la correzione.");
-       if(window.confirm("Confermi la memoria e autorizzi Bea a usarla soltanto in questa chat?"))await review("confirm_use",true);
+       if(window.confirm("Confermi la memoria e autorizzi Ghost a usarla soltanto in questa chat?"))await review("confirm_use",true);
      }));
    }
    if(info.status==="active"){
@@ -88,7 +88,7 @@ async function loadMemory(){
      };
      if(info.shareable)buttons.append(action("Mantieni privata",()=>setScope("private","Revocare l’uso automatico di questa memoria in tutte le chat?")));
      if(canUse&&(!info.shareable||info.owner_global))buttons.append(action("Solo questa chat",()=>setScope("chat","Consentire l’uso soltanto nella chat di origine?")));
-     if(!groupChat&&r.kind==="memory"&&info.subject==="owner"&&!info.owner_global)buttons.append(action("Tutte le chat",()=>setScope("global","Autorizzi Bea a usare questo fatto personale anche con altri contatti e nei gruppi abilitati? Non scegliere questa opzione per informazioni riservate o relative a terzi.")));
+     if(!groupChat&&r.kind==="memory"&&info.subject==="owner"&&!info.owner_global)buttons.append(action("Tutte le chat",()=>setScope("global","Autorizzi Ghost a usare questo fatto personale anche con altri contatti e nei gruppi abilitati? Non scegliere questa opzione per informazioni riservate o relative a terzi.")));
    }
    el.append(buttons);root.append(el);
  }

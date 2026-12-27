@@ -16,6 +16,9 @@
             flush_interval -1
         }
     }
+    handle /api/v1* {
+        reverse_proxy bea:8092
+    }
     handle /oauth/google/callback {
         reverse_proxy bea:8092
     }

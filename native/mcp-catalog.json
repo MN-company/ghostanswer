@@ -1302,7 +1302,7 @@
   },
   {
     "name": "resolve_contact",
-    "description": "Canonical owner-only contact resolver shared by ChatGPT, Bea, and dashboard. Searches synchronized iCloud and WhatsApp names, known aliases, nickname expansions and direct-chat recency/frequency, with optional context_hint. Return ranked contacts, match_reason, relationship_evidence, preferred_chat_jid, preferred_call_jid, recommended_contact and ambiguity. A confirmed alias or unique verified exact identity can be used without further disambiguation; inferred nickname/substring matches are recommendations only. If ambiguous, propose the top candidate briefly and ask for selection; never send or change automatic replies based on ranking. Save explicit owner corrections using copilot_save kind=contact (update existing record, preserve aliases, confirmed_by_user:true). Identity verification and authorization to send are separate. No messages or calls started.",
+    "description": "Canonical owner-only contact resolver shared by ChatGPT, Ghost, and dashboard. Searches synchronized iCloud and WhatsApp names, known aliases, nickname expansions and direct-chat recency/frequency, with optional context_hint. Return ranked contacts, match_reason, relationship_evidence, preferred_chat_jid, preferred_call_jid, recommended_contact and ambiguity. A confirmed alias or unique verified exact identity can be used without further disambiguation; inferred nickname/substring matches are recommendations only. If ambiguous, propose the top candidate briefly and ask for selection; never send or change automatic replies based on ranking. Save explicit owner corrections using copilot_save kind=contact (update existing record, preserve aliases, confirmed_by_user:true). Identity verification and authorization to send are separate. No messages or calls started.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3345,7 +3345,7 @@
   },
   {
     "name": "simulate_bea",
-    "description": "Owner-only sandbox: test Bea's real automatic reply decision engine using an artificial multi-turn conversation. Pass turns in chronological order, role contact or bea, last turn contact. Uses live iCloud for recognized agenda questions and configured Gemini. No WhatsApp sends, real chat reads, persistent conversation memory, or calendar writes. Returns decision, reply, reason, model and calendar diagnostics. Provider usage is counted. Optional model_role selects one configured model for A/B evaluation; optional style_examples are ephemeral. Returns provider call count and latency for inference. Returns separate text bubbles when selected and supports synthetic reactions and stickers; nothing is sent.",
+    "description": "Owner-only sandbox: test Ghost's real automatic reply decision engine using an artificial multi-turn conversation. Pass turns in chronological order, role contact or bea, last turn contact. Uses live iCloud for recognized agenda questions and configured Gemini. No WhatsApp sends, real chat reads, persistent conversation memory, or calendar writes. Returns decision, reply, reason, model and calendar diagnostics. Provider usage is counted. Optional model_role selects one configured model for A/B evaluation; optional style_examples are ephemeral. Returns provider call count and latency for inference. Returns separate text bubbles when selected and supports synthetic reactions and stickers; nothing is sent.",
     "inputSchema": {
       "type": "object",
       "properties": {

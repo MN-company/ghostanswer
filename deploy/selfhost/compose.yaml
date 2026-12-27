@@ -12,7 +12,7 @@ services:
   gateway:
     image: caddy:2.10.2-alpine
     environment:
-      BEA_DOMAIN: ${BEA_DOMAIN:?Run ./bea install first}
+      BEA_DOMAIN: ${BEA_DOMAIN:?Run ./ghostanswer install first}
     restart: unless-stopped
     ports:
       - "80:80"

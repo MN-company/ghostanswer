@@ -8,7 +8,7 @@ cd whatsapp-copilot
 ./ghostanswer install
 ~~~
 
-L'installatore e la dashboard mostrano ancora il vecchio nome, Bea. È lo stesso programma, e `./bea` esegue gli stessi comandi.
+Anche `./bea` continua a funzionare ed esegue gli stessi comandi.
 
 ## 1. Scegli l'indirizzo
 

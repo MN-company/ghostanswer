@@ -19,7 +19,9 @@ class Launcher(unittest.TestCase):
     def test_is_executable_and_shows_the_real_help(self):
         result = subprocess.run([LAUNCHER, "--help"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
-        self.assertIn("./bea install", result.stdout)
+        self.assertIn("./ghostanswer install", result.stdout)
+        old = subprocess.run([LAUNCHER.with_name("bea"), "--help"], capture_output=True, text=True)
+        self.assertEqual((old.returncode, old.stdout), (0, result.stdout))
 
 
 if __name__ == "__main__":

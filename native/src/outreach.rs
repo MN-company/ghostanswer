@@ -20,12 +20,12 @@ struct Grant { #[diesel(sql_type=Text)] chat: String, #[diesel(sql_type=Text)] p
 #[derive(QueryableByName)]
 struct Count { #[diesel(sql_type=BigInt)] n: i64 }
 
-fn policies(st: &Store) -> Result<Vec<(String, Value)>> {
+pub(crate) fn policies(st: &Store) -> Result<Vec<(String, Value)>> {
     let mut c = st.read()?;
     Ok(sql_query("SELECT chat,payload FROM conversation_policies ORDER BY chat").load::<Grant>(&mut *c)?.into_iter()
         .filter_map(|r| Some((r.chat, serde_json::from_str::<Value>(&r.payload).ok()?))).collect())
 }
-fn grants_first_message(chat: &str, p: &Value) -> bool {
+pub(crate) fn grants_first_message(chat: &str, p: &Value) -> bool {
     crate::autopilot::private_chat(chat) && crate::contact_profile::level(p, false) == "risponde" && p["allow_freeform"] == true
         && p["scope"].as_str().is_some_and(|v| !v.trim().is_empty())
 }

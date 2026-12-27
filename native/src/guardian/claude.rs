@@ -80,7 +80,7 @@ async fn post(base: &str, routine: &str, token: &str, text: &str) -> anyhow::Res
 }
 /// A real call, so that "Collegato" means it works.
 pub(crate) async fn verify(address: &str, token: &str) -> anyhow::Result<Value> {
-    post(API, &routine(address)?, token, "reason: connection_test\nThe owner has just connected Bea. There is no fault.\n").await?;
+    post(API, &routine(address)?, token, "reason: connection_test\nThe owner has just connected Ghost. There is no fault.\n").await?;
     Ok(json!({"verified":true,"claude_called":true}))
 }
 pub(crate) async fn call(s: std::sync::Arc<crate::App>, reason: &'static str, text: String, now: i64) {
