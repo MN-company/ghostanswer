@@ -10,14 +10,15 @@ pub struct Job{pub event:Arc<Event>,pub own_pn:Option<String>,pub own_lid:Option
 fn valid_chat(j:&str)->bool{j.parse::<Jid>().is_ok()&&["@s.whatsapp.net","@lid","@g.us"].iter().any(|suffix|j.ends_with(suffix))}
 fn materialize(s:&Store,c:&wa::Conversation,pn:Option<&str>,lid:Option<&str>)->Result<(i64,i64)>{
     let chat=c.id.as_str();
-    if !valid_chat(chat)||c.ephemeral_expiration.unwrap_or(0)>0{return Ok((0,c.messages.len() as i64))}
+    if !valid_chat(chat){return Ok((0,c.messages.len() as i64))}
+    if let Some(seconds)=c.ephemeral_expiration.filter(|v|*v>0){s.set_timer(chat,seconds,c.ephemeral_setting_timestamp.unwrap_or(0).saturating_mul(1000))?;}
     let mut processed=0;let mut skipped=0;
     for row in &c.messages{
         let record=(||->Option<(Message,String,&'static str,String,&wa::Message)>{
             let w=row.message.as_option()?;
-            if w.ephemeral_duration.unwrap_or(0)>0||w.revoke_message_timestamp.unwrap_or(0)>0{return None}
+            if w.revoke_message_timestamp.unwrap_or(0)>0{return None}
             let key=w.key.as_option()?;let body=w.message.as_option()?;
-            if key.remote_jid.as_deref().is_some_and(|j|j!=chat)||body.is_view_once()||body.is_ephemeral(){return None}
+            if key.remote_jid.as_deref().is_some_and(|j|j!=chat)||body.is_view_once(){return None}
             let id=key.id.as_deref()?.to_owned();if id.is_empty()||id.len()>256{return None}
             let own=key.from_me?;
             let sender=if own{pn.or(lid)?}else if chat.ends_with("@g.us"){key.participant.as_deref().or(w.participant.as_deref())?}else{chat};
@@ -100,17 +101,20 @@ pub async fn run(store:Arc<Store>,errors:Arc<AtomicU64>,mut rx:tokio::sync::mpsc
     }
 }
 #[cfg(test)]mod tests{use super::*;use whatsapp_rust::protobuf::MessageField;
-#[test]fn history_caption_and_privacy(){
+#[test]fn history_keeps_disappearing_messages_and_skips_view_once(){
     let s=Store::open(std::path::Path::new(":memory:")).unwrap();
     let mut c=wa::Conversation::default();c.id="1@s.whatsapp.net".into();
     let mut k=wa::MessageKey::default();k.id=Some("msg".into());k.remote_jid=Some(c.id.clone());k.from_me=Some(false);
     let mut msg=wa::Message::default();msg.conversation=Some("ciao".into());
     let mut w=wa::WebMessageInfo::default();w.key=MessageField::some(k);w.message=MessageField::some(msg);w.message_timestamp=Some(1796030000);
     let mut h=wa::HistorySyncMsg::default();h.message=MessageField::some(w.clone());c.messages.push(h);
-    w.ephemeral_duration=Some(60);let mut h=wa::HistorySyncMsg::default();h.message=MessageField::some(w);c.messages.push(h);
-    assert_eq!(materialize(&s,&c,None,None).unwrap(),(1,1));
-    assert_eq!(materialize(&s,&c,None,None).unwrap(),(1,1));
-    assert_eq!(s.counts().unwrap().0,1);
+    w.ephemeral_duration=Some(60);w.key.as_option_mut().unwrap().id=Some("gone".into());let mut h=wa::HistorySyncMsg::default();h.message=MessageField::some(w.clone());c.messages.push(h);
+    c.ephemeral_expiration=Some(86400);
+    let mut once=wa::message::FutureProofMessage::default();once.message=w.message.clone();let mut body=wa::Message::default();body.view_once_message=MessageField::some(once);
+    w.key.as_option_mut().unwrap().id=Some("once".into());w.message=MessageField::some(body);let mut h=wa::HistorySyncMsg::default();h.message=MessageField::some(w);c.messages.push(h);
+    assert_eq!(materialize(&s,&c,None,None).unwrap(),(2,1));
+    assert_eq!(materialize(&s,&c,None,None).unwrap(),(2,1));
+    assert_eq!(s.counts().unwrap().0,2);assert_eq!(s.timer(&c.id).unwrap(),Some(86400));
 }}
 
 #[cfg(test)]mod coverage_tests{

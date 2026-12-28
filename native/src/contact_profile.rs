@@ -41,20 +41,20 @@ pub(crate) fn level(p: &Value, group: bool) -> &'static str {
     let live = p["paused"] != true && p["confirmed_by_user"] == true && p["legacy_review_required"] != true
         && (p["expires_at"].is_null() || p["expires_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t.timestamp_millis() > chrono::Utc::now().timestamp_millis()));
     match p["mode"].as_str() {
-        // In a group a ready answer always waits for the owner.
-        Some("automatic") if live && !group => "risponde",
+        // In a group an older permission is not enough: the owner chose this level there.
+        Some("automatic") if live && (!group || crate::group::alone(p)) => "risponde",
         Some("automatic" | "draft") if live => "propone",
         _ => "osserva",
     }
 }
 fn level_changes(p: &Value, level: &str, group: bool) -> Result<Value> {
-    ensure!(!group || level != "risponde", "groups always wait for the owner");
     let mode = match level { "osserva" => "on_request", "propone" => "draft", "risponde" => "automatic", _ => anyhow::bail!("invalid level") };
     // Observing still learns: only answering stops.
     let mut c = json!({"mode":mode,"paused":false,"allow_freeform":level!="osserva","expires_at":null,"confirmed_by_user":true});
     if level == "osserva" { return Ok(c) }
     if group {
         c["scope"] = json!(crate::autopilot::GROUP_SCOPE);
+        c[crate::group::ALONE] = json!(level == "risponde");
         for k in ["media_enabled", "learn_persona", "organize_commitments"] { c[k] = json!(false) }
         for k in ["approved_reactions", "approved_sticker_ids"] { c[k] = json!([]) }
     } else if p["scope"].as_str().is_none_or(|s| s.trim().is_empty()) { c["scope"] = json!(ORDINARY) }
@@ -72,7 +72,7 @@ impl Store {
     pub fn save_person_settings(&self, chat: &str, changes: &Value, revision: &str) -> Result<Value> {
         let group = crate::autopilot::group_chat(chat);
         let mut c = changes.clone();
-        ensure!(c.as_object().is_some_and(|o| !o.is_empty() && ["mode", "paused", "allow_freeform", "confirmed_by_user", "expires_at", "approved_replies"].iter().all(|k| !o.contains_key(*k))), "level is set separately");
+        ensure!(c.as_object().is_some_and(|o| !o.is_empty() && ["mode", "paused", "allow_freeform", "confirmed_by_user", "expires_at", "approved_replies", crate::group::ALONE].iter().all(|k| !o.contains_key(*k))), "level is set separately");
         ensure!(!group || c.get("scope").is_none(), "group scope is fixed");
         if c["scope"].as_str().is_some_and(|s| s.trim().is_empty()) { c["scope"] = json!(ORDINARY) }
         c["confirmed_by_user"] = json!(true);
@@ -90,8 +90,8 @@ impl Store {
             .filter(|r| matches!(r["data"]["state"].as_str(), Some("open" | "waiting" | "proposed" | "snoozed")))
             .map(|r| json!({"title":r["data"]["title"],"due_at":r["data"]["due_at"]})).collect::<Vec<_>>();
         Ok(json!({"jid":chat,"name":self.memory_contact_name(chat)?,"group":group,"level":level(&p,group),
-            "levels":if group{vec!["osserva","propone"]}else{vec!["osserva","propone","risponde"]},
-            "fixed_replies":p["mode"]=="automatic"&&p["allow_freeform"]!=true,"instructions":instructions(&p),"revision":crate::assistant::hash(&p),"memories":memories,"work":work}))
+            "levels":["osserva","propone","risponde"],
+            "fixed_replies":p["mode"]=="automatic"&&p["allow_freeform"]!=true,"open_to_group":p[crate::group::OPEN]==true,"questions_checked":crate::gemini_decisions::enabled(),"instructions":instructions(&p),"revision":crate::assistant::hash(&p),"memories":memories,"work":work}))
     }
     /// The replies Ghost has ready and nobody has answered yet, newest first.
     pub fn waiting_replies(&self) -> Result<Vec<Value>> {
@@ -172,7 +172,7 @@ mod tests {
         }
     }
     #[test]
-    fn groups_never_answer_alone_and_need_known_membership() {
+    fn groups_answer_alone_only_where_the_owner_chose_it() {
         let (s, j) = (store(), "123@g.us");
         assert!(s.set_person_level(j, "risponde", &rev(&s, j)).is_err());
         assert!(s.set_person_level(j, "propone", &rev(&s, j)).is_err());
@@ -180,6 +180,20 @@ mod tests {
         s.set_person_level(j, "propone", &rev(&s, j)).unwrap();
         assert_eq!(s.person_card(j).unwrap()["level"], "propone");
         assert!(crate::autopilot::group_policy(&s.policy(j).unwrap()));
+        // What an older version called automatic in a group still only proposes.
+        let old = s.change_policy_checked(j, &json!({"mode":"automatic","confirmed_by_user":true}), None).unwrap();
+        assert_eq!(level(&old, true), "propone");
+        assert!(s.change_policy_checked(j, &json!({"answers_alone":true}), None).is_err());
+        assert!(s.save_person_settings(j, &json!({"answers_alone":true}), &rev(&s, j)).is_err());
+        assert!(s.change_policy_checked("9@lid", &json!({"answers_alone":true,"mode":"automatic","allow_freeform":true,"scope":"x","confirmed_by_user":true}), None).is_err());
+        assert_eq!(level(&s.set_person_level(j, "risponde", &rev(&s, j)).unwrap(), true), "risponde");
+        assert_eq!(level(&s.change_policy_checked(j, &json!({"paused":true}), None).unwrap(), true), "osserva");
+        s.change_policy_checked(j, &json!({"paused":false,"confirmed_by_user":true}), None).unwrap();
+        // Going back takes the permission away for good.
+        assert_eq!(s.set_person_level(j, "propone", &rev(&s, j)).unwrap()["answers_alone"], false);
+        s.set_person_level(j, "risponde", &rev(&s, j)).unwrap();
+        s.change_policy_checked(j, &json!({"mode":"draft","confirmed_by_user":true}), None).unwrap();
+        assert_eq!(level(&s.change_policy_checked(j, &json!({"mode":"automatic","confirmed_by_user":true}), None).unwrap(), true), "propone");
     }
     #[test]
     fn old_contact_instructions_move_into_the_policy() {

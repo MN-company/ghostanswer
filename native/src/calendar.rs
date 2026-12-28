@@ -25,9 +25,9 @@ pub fn plan_read(n:&str)->bool{matches!(n,"icloud_calendar_status"|"google_calen
 struct Pending{hash:[u8;32],verifier:String,expires:Instant,redirect:String,generation:u64,credential_revision:i64,client_id:String}
 #[derive(Default)]struct OAuth{pending:Option<Pending>,generation:u64}
 #[derive(Default)]struct Apple{collections:BTreeMap<String,String>,names:BTreeMap<String,String>,last_probe:Option<(Instant,Vec<String>,Value)>}
-pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>,pub(crate) unread:crate::gmail::Unread,agenda:Mutex<Option<(Instant,(i64,Option<u64>),Value)>>}
+pub struct Calendar{root:PathBuf,store:Arc<Store>,http:Client,apple:Mutex<Apple>,oauth:Mutex<OAuth>,pub(crate) unread:crate::gmail::Unread,agenda:Mutex<Option<(Instant,(i64,Option<u64>,chrono_tz::Tz),Value)>>,shown:Mutex<BTreeMap<String,String>>}
 impl Calendar{
-    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default()),unread:Default::default(),agenda:Default::default()})}
+    pub fn new(root:PathBuf,store:Arc<Store>)->Result<Self>{Ok(Self{root,store,http:Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7)).build()?,apple:Mutex::new(Apple::default()),oauth:Mutex::new(OAuth::default()),unread:Default::default(),agenda:Default::default(),shown:Default::default()})}
     pub(crate) fn http(&self)->&Client{&self.http}
     fn tokenfile(&self)->PathBuf{self.root.join("google-calendar-oauth.json")}
 }
@@ -403,9 +403,10 @@ pub async fn agenda_summary(c:&Calendar,period:&str)->Value{
 /// The value after the parameters, whose quotes may hold a colon.
 fn value_of(line:&str)->Option<&str>{let mut quoted=false;line.char_indices().find(|(_,c)|{if *c=='"'{quoted=!quoted;}*c==':'&&!quoted}).map(|(i,_)|&line[i+1..])}
 // Titles and times: for the owner, and for others only where plugins.rs says "full".
-fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String,String)>>{
+fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTime<Utc>,DateTime<Utc>,String,String,String)>>{
     let doc=xml(body)?;let mut out=Vec::new();
     for row in rows(&doc)?{
+        let href=child(row,DAV,"href").and_then(|n|n.text()).unwrap_or("").trim().to_owned();
         for data in props(row).into_iter().filter(|x|tag(*x,CAL,"calendar-data")){
             let text=data.text().context("empty schedule")?.replace("TRANSP:TRANSPARENT","TRANSP:OPAQUE");
             let lines=without_alarms(&text)?;
@@ -417,44 +418,56 @@ fn titled_events(body:&str,a:DateTime<Utc>,b:DateTime<Utc>)->Result<Vec<(DateTim
                 let copy=format!("BEGIN:VCALENDAR\n{zone}\nBEGIN:VEVENT\n{}\nEND:VEVENT\nEND:VCALENDAR",event.join("\n"));
                 // One unusual event must not hide the rest of the day.
                 let Ok(periods)=schedule_periods(&copy).or_else(|_|recurring_periods(&copy,a,b))else{continue};
-                out.extend(periods.into_iter().filter(|(x,y)|*x<b&&*y>a).map(|(x,y)|(x,y,title.clone(),place.clone())));
+                out.extend(periods.into_iter().filter(|(x,y)|*x<b&&*y>a).map(|(x,y)|(x,y,title.clone(),place.clone(),href.clone())));
             }
         }
     }
-    out.sort();out.dedup();Ok(out)
+    out.sort();out.dedup_by(|a,b|(a.0,a.1,&a.2,&a.3)==(b.0,b.1,&b.2,&b.3));Ok(out)
 }
 /// Where an event takes place stays with the owner, even where titles are allowed.
-pub async fn owner_agenda(c:&Calendar,days:i64)->Value{without_places(read_agenda(c,days).await)}
+pub async fn owner_agenda(c:&Calendar,days:i64)->Value{without_places(read_agenda(c,Utc::now(),Utc::now()+CD::days(days),chrono_tz::Europe::Rome).await)}
 fn without_places(mut v:Value)->Value{
-    for e in v["events"].as_array_mut().into_iter().flatten(){if let Some(o)=e.as_object_mut(){o.remove("place");}}v
+    for e in v["events"].as_array_mut().into_iter().flatten(){if let Some(o)=e.as_object_mut(){o.remove("place");o.remove("id");}}v
 }
-/// The owner's next two weeks, places included: only for the owner's own chat.
+/// The owner's next two weeks where the owner is now, places included: only for the owner's own chat.
 pub async fn private_agenda(c:&Calendar)->Value{
-    let revision=(crate::credentials::revision("ICLOUD_CALENDAR"),selection_read(c).ok().flatten().map(|s|s.revision));
+    let tz=crate::companion::zone(&c.store);
+    let revision=(crate::credentials::revision("ICLOUD_CALENDAR"),selection_read(c).ok().flatten().map(|s|s.revision),tz);
     let mut cache=c.agenda.lock().await;
     if let Some((at,old,v))=cache.as_ref(){if at.elapsed()<Duration::from_secs(600)&&*old==revision{return v.clone()}}
-    let v=read_agenda(c,14).await;
+    let v=read_agenda(c,Utc::now(),Utc::now()+CD::days(14),tz).await;
     *cache=(v["complete"]==true).then(||(Instant::now(),revision,v.clone()));v
 }
-async fn read_agenda(c:&Calendar,days:i64)->Value{
+/// A week the owner asks about, however far: places and ids included.
+pub(crate) async fn week_from(c:&Calendar,day:&str,tz:chrono_tz::Tz)->Result<Value>{
+    let day=NaiveDate::parse_from_str(day,"%Y-%m-%d")?;ensure!((day-Utc::now().date_naive()).num_days().abs()<=1830,"invalid calendar day");
+    let a=tz.from_local_datetime(&day.and_hms_opt(0,0,0).unwrap()).earliest().context("ambiguous time")?.with_timezone(&Utc);
+    Ok(read_agenda(c,a,a+CD::days(7),tz).await)
+}
+async fn read_agenda(c:&Calendar,a:DateTime<Utc>,b:DateTime<Utc>,tz:chrono_tz::Tz)->Value{
     let result=tokio::time::timeout(Duration::from_secs(12),async{
-        let a=Utc::now();let b=a+CD::days(days);let urls=selected(c).await?;let (u,p)=apple_credentials()?;
+        let urls=selected(c).await?;let (u,p)=apple_credentials()?;
         let range=format!("start=\"{}\" end=\"{}\"",stamp(a),stamp(b));
         let fields=["UID","DTSTAMP","DTSTART","DTEND","DURATION","TRANSP","STATUS","RECURRENCE-ID","RRULE","RDATE","EXDATE","EXRULE","SUMMARY","LOCATION"].iter().map(|n|format!("<c:prop name=\"{n}\"/>")).collect::<String>();
         let body=format!("<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"{CAL}\"><d:prop><c:calendar-data><c:comp name=\"VCALENDAR\"><c:prop name=\"VERSION\"/><c:prop name=\"X-WR-TIMEZONE\"/><c:comp name=\"VEVENT\">{fields}</c:comp></c:comp><c:expand {range}/></c:calendar-data></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range {range}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>");
         let jobs=urls.values().map(|url|{let (u,p,body)=(&u,&p,&body);async move{
             let url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,url)?;
-            let r=c.http.request(Method::from_bytes(b"REPORT")?,url).basic_auth(u,Some(p)).header("Depth","1").header("Content-Type","application/xml").header("Accept","application/xml").body(body.clone()).send().await?;
+            let r=c.http.request(Method::from_bytes(b"REPORT")?,url.clone()).basic_auth(u,Some(p)).header("Depth","1").header("Content-Type","application/xml").header("Accept","application/xml").body(body.clone()).send().await?;
             ensure!(r.status().as_u16()==207,"Apple calendar query failed");
-            titled_events(&String::from_utf8(limited(r,MAX).await?)?,a,b)
+            let base=safe_apple(&url,url.as_str())?;
+            titled_events(&String::from_utf8(limited(r,MAX).await?)?,a,b)?.into_iter().map(|(x,y,t,p,href)|Ok((x,y,t,p,safe_apple(&base,&href)?.to_string()))).collect::<Result<Vec<_>>>()
         }});
         let mut events=Vec::new();let mut complete=true;
         for r in futures_util::future::join_all(jobs).await{match r{Ok(v)=>events.extend(v),Err(_)=>complete=false}}
         events.sort();
-        Ok::<_,anyhow::Error>(json!({"complete":complete,"events":events.iter().map(|(x,y,t,place)|{let f=|d:&DateTime<Utc>|d.with_timezone(&chrono_tz::Europe::Rome).format("%Y-%m-%d %H:%M").to_string();let mut e=json!({"title":t,"from":f(x),"to":f(y)});if !place.is_empty(){e["place"]=json!(place);}e}).collect::<Vec<_>>()}))
+        let ids=events.iter().map(|e|(event_id(&e.4,e.0),e.4.clone())).collect::<Vec<_>>();
+        {let mut shown=c.shown.lock().await;if shown.len()>5000{shown.clear();}shown.extend(ids);}
+        Ok::<_,anyhow::Error>(json!({"complete":complete,"events":events.iter().map(|(x,y,t,place,href)|{let f=|d:&DateTime<Utc>|d.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string();let mut e=json!({"id":event_id(href,*x),"title":t,"from":f(x),"to":f(y)});if !place.is_empty(){e["place"]=json!(place);}e}).collect::<Vec<_>>()}))
     }).await;
     match result{Ok(Ok(v))=>v,_=>json!({"available":false})}
 }
+/// Names one event in what Ghost reads, without showing where it is kept.
+fn event_id(href:&str,from:DateTime<Utc>)->String{format!("{:x}",Sha256::digest(format!("{href} {}",stamp(from)).as_bytes()))[..12].to_owned()}
 /// The day as a contact may know it. Titles only where the owner allows them.
 pub async fn day_for(c:&Calendar,period:&str,titles:bool)->Value{
     let look=async{
@@ -586,6 +599,87 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     let (state,remote)=match r{Ok(r) if r.status().is_success()=>("accepted",uid),Ok(r) if r.status().as_u16()==412=>("already_exists_unverified",String::new()),Ok(r) if matches!(r.status().as_u16(),401|403|404|405|507)=>("failed",String::new()),_=>("unknown_no_retry",String::new())};
     s.store.finish(&key,state,&remote)?;*s.calendar.agenda.lock().await=None;
     Ok(json!({"state":state,"external_event_id":remote,"calendar_alias":alias,"meeting_id":id,"retry_unknown":false,"availability_checked":true}))
+}
+/// One event as it is in the calendar now. `etag` is its version: a change is written
+/// only over the version the owner was shown.
+pub(crate) struct Kept{pub url:String,pub etag:String,pub title:String,pub from:DateTime<Utc>,pub to:DateTime<Utc>,pub all_day:bool,ics:String}
+#[cfg(test)]impl Kept{pub(crate) fn sample(from:&str,to:&str,all_day:bool)->Self{let t=|v:&str|DateTime::parse_from_rfc3339(v).unwrap().to_utc();Self{url:"u".into(),etag:"\"1\"".into(),title:"Dentista".into(),from:t(from),to:t(to),all_day,ics:String::new()}}}
+/// The lines of the only event of a file, with what is inside it (alarms) marked false.
+fn own_lines(lines:&[String])->Vec<(usize,bool)>{
+    let mut inside=false;let mut nested=0;let mut out=Vec::new();
+    for (i,l) in lines.iter().enumerate(){match l.as_str(){
+        "BEGIN:VEVENT"=>inside=true,"END:VEVENT"=>inside=false,
+        _ if inside=>{if l.starts_with("BEGIN:"){nested+=1}out.push((i,nested==0));if l.starts_with("END:"){nested-=1}},_=>{}}}
+    out
+}
+fn name_of(line:&str)->&str{line.split([':',';']).next().unwrap_or("")}
+/// What can be moved or deleted safely: one appointment, only the owner's. In a series the
+/// others would change too, and with guests iCloud would write to them.
+fn kept(url:&str,etag:&str,ics:String)->Result<Kept>{
+    let lines=unfolded(&ics);ensure!(lines.iter().filter(|l|*l=="BEGIN:VEVENT").count()==1,"event repeats");
+    let own=own_lines(&lines).into_iter().filter(|x|x.1).map(|(i,_)|&lines[i]).collect::<Vec<_>>();
+    let field=|name:&str|own.iter().find(|l|name_of(l)==name).copied();
+    ensure!(["RRULE","RDATE","RECURRENCE-ID"].iter().all(|n|field(n).is_none()),"event repeats");
+    ensure!(["ATTENDEE","ORGANIZER"].iter().all(|n|field(n).is_none()),"event has guests");
+    let zone=lines.iter().find_map(|l|l.strip_prefix("X-WR-TIMEZONE:")).and_then(|z|z.parse().ok()).unwrap_or(chrono_tz::Europe::Rome);
+    let time=|l:&String|{let (k,v)=l.split_once(':').context("event time")?;event_time(k,v,Some(zone))};
+    let (from,all_day)=time(field("DTSTART").context("event start")?)?;
+    let to=match (field("DTEND"),field("DURATION")){(Some(l),_)=>time(l)?.0,(None,Some(l))=>from+duration(l.split_once(':').context("event length")?.1)?,(None,None)=>from+CD::days(i64::from(all_day))};
+    ensure!(to>=from,"invalid event range");
+    let title=field("SUMMARY").and_then(|l|value_of(l)).map(|v|v.replace("\\,",",").replace("\\;",";").replace("\\n"," ").replace("\\N"," ").replace("\\\\","\\").chars().take(160).collect()).unwrap_or_else(||"Impegno".into());
+    Ok(Kept{url:url.into(),etag:etag.into(),title,from,to,all_day,ics})
+}
+/// The same event at another time: everything else in it stays as it was.
+fn moved(e:&Kept,from:DateTime<Utc>,to:DateTime<Utc>,now:DateTime<Utc>)->Result<String>{
+    let lines=unfolded(&e.ics);let own=own_lines(&lines);
+    let drop=own.iter().filter(|(i,o)|*o&&matches!(name_of(&lines[*i]),"DTSTART"|"DTEND"|"DURATION"|"DTSTAMP"|"LAST-MODIFIED"|"SEQUENCE")).map(|(i,_)|*i).collect::<HashSet<_>>();
+    let old=|name:&str|drop.iter().map(|i|&lines[*i]).find(|l|name_of(l)==name);
+    let start=old("DTSTART").context("event start")?;
+    let zone=start.split(':').next().unwrap_or("").split(';').find_map(|p|p.strip_prefix("TZID=")).map(|z|z.trim_matches('"').to_owned());
+    let write=|name:&str,t:DateTime<Utc>|->Result<String>{
+        // An all-day event starts at midnight where the owner is, see event_time.
+        if e.all_day{return Ok(format!("{name};VALUE=DATE:{}",t.with_timezone(&chrono_tz::Europe::Rome).format("%Y%m%d")))}
+        Ok(match &zone{Some(z)=>format!("{name};TZID={z}:{}",t.with_timezone(&z.parse::<chrono_tz::Tz>()?).format("%Y%m%dT%H%M%S")),None=>format!("{name}:{}",stamp(t))})
+    };
+    let sequence=old("SEQUENCE").and_then(|l|l.split_once(':')).and_then(|(_,v)|v.trim().parse::<u32>().ok()).unwrap_or(0)+1;
+    let mut out=Vec::new();
+    for (i,l) in lines.iter().enumerate(){
+        if drop.contains(&i){continue}
+        if l=="END:VEVENT"{out.extend([write("DTSTART",from)?,write("DTEND",to)?,format!("DTSTAMP:{}",stamp(now)),format!("LAST-MODIFIED:{}",stamp(now)),format!("SEQUENCE:{sequence}")]);}
+        out.push(l.clone());
+    }
+    Ok(out.iter().map(|l|crate::workspace::fold(l)).collect::<Vec<_>>().join("\r\n")+"\r\n")
+}
+async fn fetch(c:&Calendar,url:&str)->Result<Kept>{
+    let url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,url)?;
+    // Only what is inside a calendar the owner chose.
+    ensure!(selected(c).await?.values().any(|u|url.as_str().starts_with(u.as_str())&&url.as_str().len()>u.len()),"event outside the selected calendars");
+    let (u,p)=apple_credentials()?;
+    let r=c.http.get(url.clone()).basic_auth(&u,Some(&p)).send().await?;
+    ensure!(!matches!(r.status().as_u16(),404|410),"event changed");ensure!(r.status().as_u16()==200,"Apple event unavailable");
+    let etag=r.headers().get(header::ETAG).and_then(|v|v.to_str().ok()).filter(|v|v.starts_with('"')&&v.len()<=512).context("event version missing")?.to_owned();
+    kept(url.as_str(),&etag,String::from_utf8(limited(r,MAX).await?)?)
+}
+/// The event Ghost has read under this id, as it is now.
+pub(crate) async fn find(c:&Calendar,id:&str)->Result<Kept>{
+    let url=c.shown.lock().await.get(id).cloned().context("event unknown")?;fetch(c,&url).await
+}
+/// Moves or deletes one event the owner has just confirmed. `plan` is what was shown.
+pub(crate) async fn change(s:&App,plan:&Value)->Result<&'static str>{
+    ensure!(crate::plugins::may_book(&s.store),"native calendar writes disabled");
+    let key=format!("calendar-change:{}",plan["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=128).context("change ID required")?);
+    let _guard=BOOK_LOCK.lock().await;
+    let e=fetch(&s.calendar,plan["url"].as_str().context("event required")?).await?;
+    ensure!(plan["etag"]==json!(e.etag),"event changed");
+    let time=|k:&str|->Result<DateTime<Utc>>{Ok(DateTime::parse_from_rfc3339(plan[k].as_str().context("event time")?)?.with_timezone(&Utc))};
+    let body=match plan["kind"].as_str(){Some("move")=>Some(moved(&e,time("from")?,time("to")?,Utc::now())?),Some("delete")=>None,_=>bail!("invalid change")};
+    let (u,p)=apple_credentials()?;
+    ensure!(s.store.claim_bound(&key,&crate::store::fingerprint("icloud_change",plan))?,"change already used");
+    let request=match body{Some(ics)=>s.calendar.http.put(&e.url).header("Content-Type","text/calendar; charset=utf-8").body(ics),None=>s.calendar.http.delete(&e.url)};
+    // If-Match: a version the owner has not seen is never overwritten.
+    let r=request.basic_auth(&u,Some(&p)).header("If-Match",&e.etag).send().await;
+    let state=match r{Ok(r) if r.status().is_success()=>"accepted",Ok(r) if matches!(r.status().as_u16(),404|410|412)=>"changed",Ok(r) if matches!(r.status().as_u16(),401|403|405|507)=>"failed",_=>"unknown_no_retry"};
+    s.store.finish(&key,state,"")?;*s.calendar.agenda.lock().await=None;Ok(state)
 }
 async fn apple_status(c:&Calendar)->Value{
     let a=c.apple.lock().await;let configured=apple_credentials().is_ok();let m=collections(c,&a).ok().filter(|_|configured);let ids=m.as_ref().map(|m|m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
@@ -899,5 +993,31 @@ END:VCALENDAR
   v["events"]=on_days(&all,"2026-12-28","2026-12-29");
   let t=shareable_day(&v).to_string();assert!(t.contains("Dentista")&&t.contains("Festa")&&!t.contains("Cena"));
   assert!(!reply_day(&v,true).to_string().contains("Dentista"));
+ }
+}
+
+#[cfg(test)]mod change_tests{use super::*;
+ fn file(event:&str)->String{format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\n{event}SUMMARY:Dentista\\, controllo\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nDURATION:PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")}
+ fn at(v:&str)->DateTime<Utc>{parse_utc(v).unwrap()}
+ #[test]fn only_the_time_changes(){
+  let e=kept("u","\"1\"",file("DTSTART;TZID=Europe/Rome:20270108T150000\r\nDTEND;TZID=Europe/Rome:20270108T160000\r\nSEQUENCE:2\r\nX-NOTE:resta\r\n")).unwrap();
+  assert_eq!((e.title.as_str(),e.from,e.to,e.all_day),("Dentista, controllo",at("20270108T140000Z"),at("20270108T150000Z"),false));
+  let v=moved(&e,at("20270709T080000Z"),at("20270709T093000Z"),at("20270101T000000Z")).unwrap();
+  for x in ["DTSTART;TZID=Europe/Rome:20270709T100000\r\n","DTEND;TZID=Europe/Rome:20270709T113000\r\n","SEQUENCE:3\r\n","X-NOTE:resta\r\n","UID:a\r\n","TRIGGER:-PT15M\r\nDURATION:PT5M\r\n","DTSTART:19701025T030000\r\n"]{assert!(v.contains(x),"{x} {v}");}
+  assert!(!v.contains("20270108"));let again=kept("u","\"2\"",v).unwrap();assert_eq!((again.from,again.to),(at("20270709T080000Z"),at("20270709T093000Z")));
+ }
+ #[test]fn a_whole_day_stays_a_whole_day(){
+  let e=kept("u","\"1\"",file("DTSTART;VALUE=DATE:20270108\r\nDTEND;VALUE=DATE:20270109\r\n")).unwrap();assert!(e.all_day);
+  let v=moved(&e,at("20270110T230000Z"),at("20270111T230000Z"),at("20270101T000000Z")).unwrap();
+  assert!(v.contains("DTSTART;VALUE=DATE:20270111\r\nDTEND;VALUE=DATE:20270112\r\n"),"{v}");
+ }
+ #[test]fn a_series_and_an_invitation_are_left_alone(){
+  let time="DTSTART:20270108T140000Z\r\nDURATION:PT1H\r\n";
+  assert_eq!(kept("u","\"1\"",file(time)).unwrap().to,at("20270108T150000Z"));
+  assert_eq!(kept("u","\"1\"",file(&format!("{time}RRULE:FREQ=WEEKLY\r\n"))).err().unwrap().to_string(),"event repeats");
+  assert_eq!(kept("u","\"1\"",file(&format!("{time}ATTENDEE:mailto:a@example.test\r\n"))).err().unwrap().to_string(),"event has guests");
+ }
+ #[test]fn the_id_stays_with_the_owner(){
+  let v=without_places(json!({"events":[{"id":event_id("/x.ics",at("20270108T140000Z")),"title":"Dentista"}]}));assert_eq!(v["events"][0],json!({"title":"Dentista"}));
  }
 }

@@ -91,7 +91,7 @@ const connectionMeta={
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
   ICLOUD_CONTACTS:{mark:"R",hint:"Rubrica in sola lettura"},
   GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"},
-  CLAUDE_GUARDIAN:{mark:"C",hint:"Il guardian lo chiama solo quando non riesce a riparare da solo",url:"https://claude.ai/code/routines"}
+  CLAUDE_GUARDIAN:{mark:"C",hint:"Svolge i compiti che gli affidi in chat e cerca la causa dei guasti che Ghost non ripara",url:"https://claude.ai/code/routines"}
 };
 function renderV18Connection(item,ready){
   const meta=connectionMeta[item.name]||{mark:"·",hint:"Servizio esterno"};

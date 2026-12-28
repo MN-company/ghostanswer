@@ -18,6 +18,14 @@ You choose the level in the dashboard, chat by chat. If you write in a chat your
 
 If someone sincerely asks whether they are talking to a bot, Ghost does not deny it: it stops and leaves the chat to you.
 
+In a chat with disappearing messages Ghost reads and keeps what people write, and what it sends disappears with the chat's own timer. It never reads view-once messages.
+
+## Groups
+
+A group starts from **Osserva** and has the same three levels. With **Risponde**, Ghost writes in your name only when somebody mentions you or replies to you. It uses only the messages of that group, and when a second check does not say yes it asks you instead.
+
+You can also call it in any group: write `@Ghost` and your request. The answer arrives in the group, marked as Ghost's, or in your chat with yourself if you add "in privato" or if it takes private data. Nobody else can call it, unless you turn on **Tutti possono chiamare Ghost** on the group's page. These checks need a Gemini key.
+
 ## Learning from your corrections
 
 When you rewrite, edit or delete a message Ghost sent, change a draft, or answer where Ghost stayed silent, Ghost looks at what it got wrong and keeps a short lesson for that chat. Lessons about the way of writing, without names or facts, can apply everywhere. The dashboard shows them and lets you refuse each one.
@@ -28,7 +36,13 @@ Ghost turns messages into short facts and keeps a link to the message each came 
 
 ## Talking to you
 
-Write to Ghost in your WhatsApp chat with yourself. It tells you who is waiting for an answer, what you promised and what is due, and it can search, remember or prepare a message for you.
+Write to Ghost in your WhatsApp chat with yourself, in plain words. It tells you who is waiting for an answer, what you promised and what is due. It can search, remember, prepare a message, and set reminders that repeat, such as "every Monday at 9".
+
+Ghost also speaks first there, for example about a birthday, two appointments at the same time, or a message that WhatsApp shows only on your phone, often a verification code.
+
+## The Chat page
+
+The dashboard has a page to read and write your chats. Ghost's messages have their own colour and say why it answered, and you can correct them on the spot. What you type there counts as written by you.
 
 ## Calls
 

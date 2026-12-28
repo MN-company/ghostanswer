@@ -12,7 +12,7 @@ function startEvents(){
       if(!authenticated||document.hidden)return;
       if(topics.has("incoming")||topics.has("snapshot")||topics.has("connection"))refreshIncoming().catch(()=>{});
       if(topics.has("calls")||topics.has("incoming")||topics.has("snapshot"))refreshLive().catch(()=>{});
-      if([...topics].some(t=>t!=="calls"&&t!=="incoming")){refresh().catch(()=>{});refreshToday().catch(()=>{});}
+      if([...topics].some(t=>t!=="calls"&&t!=="incoming")){refresh().catch(()=>{});refreshToday().catch(()=>{});refreshChat().catch(()=>{});}
     },300);
   });
 }
@@ -187,7 +187,7 @@ let codeTag=null;
 const codeVersion=()=>fetch("/dashboard.js",{method:"HEAD",cache:"no-store"}).then(r=>r.ok?r.headers.get("etag"):null).catch(()=>null);
 codeVersion().then(tag=>{codeTag=tag});
 function busyWriting(){
-  if(selected||teaching||!$("call-sheet").hidden||["plugins","settings","memory","search"].includes(view))return true;
+  if(selected||teaching||chat||chatUnsent()||!$("call-sheet").hidden||["plugins","settings","memory","search"].includes(view))return true;
   return [...document.querySelectorAll("#app input:not([type=checkbox]),#app textarea")].some(e=>e===document.activeElement||e.dataset.touched||e.closest("details[open]")&&e.value!==e.defaultValue);
 }
 async function takeNewCode(){
@@ -196,8 +196,8 @@ async function takeNewCode(){
 }
 document.addEventListener("visibilitychange",()=>{takeNewCode()});setInterval(takeNewCode,300000);
 restoreSession().finally(updatePrivacyShield);
-setInterval(()=>{if(authenticated&&!$("app").hidden&&!document.hidden){refresh().catch(e=>notice(e.message));refreshToday().catch(e=>notice(e.message));refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}},30000);
-document.addEventListener("visibilitychange",()=>{if(document.hidden){stopEvents();return}if(authenticated&&!$("app").hidden){startEvents();refresh().catch(e=>notice(e.message));refreshToday().catch(()=>{});refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}});
+setInterval(()=>{if(authenticated&&!$("app").hidden&&!document.hidden){refresh().catch(e=>notice(e.message));refreshToday().catch(e=>notice(e.message));refreshChat().catch(()=>{});refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}},30000);
+document.addEventListener("visibilitychange",()=>{if(document.hidden){stopEvents();return}if(authenticated&&!$("app").hidden){startEvents();refresh().catch(e=>notice(e.message));refreshToday().catch(()=>{});refreshChat().catch(()=>{});refreshIncoming().catch(()=>{});refreshLive().catch(()=>{});}});
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});

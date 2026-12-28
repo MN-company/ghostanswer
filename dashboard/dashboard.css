@@ -1,4 +1,4 @@
-/* Five pages under a floating bar. Neutral surfaces and hairlines; colour only says state. */
+/* Six pages under a floating bar. Neutral surfaces and hairlines; colour only says state. */
 @font-face{font-family:Geist;src:url(/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
 /* Type: 22 page, 15 heading, 14 text, 12.5 detail. Weights: 400, 500, 600. */
 :root{color-scheme:light dark;--top:53px;--dock:104px;--bg:#fff;--side:#f7f7f8;--hover:#eeeff1;--field:#fff;--ink:#16181a;--muted:#62676d;--line:#e6e7ea;--edge:#d2d5da;--primary:#16181a;--primary-hover:#33373c;--on-primary:#fff;--accent:#0b6e4d;--soft:#ecedf0;--theirs:#f1f2f4;--mine:#e6f2ec;--warn:#b3380a;--warn-soft:#fdf2ec;--float:0 8px 28px #16181a2b;font:14px/1.5 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
@@ -103,8 +103,8 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .people{display:grid;grid-template-columns:280px minmax(0,1fr);gap:0 48px;align-items:start}
 .people-list{position:sticky;top:0;max-height:calc(100dvh - var(--top) - var(--dock) - 30px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;padding-right:4px}
 .person-pane{max-width:620px}
-#person-empty{padding-top:14vh;text-align:center}
-#person-back{display:none}
+#person-empty,#chat-empty{padding-top:14vh;text-align:center}
+#person-back,#chat-back{display:none}
 .group-title{font-size:12.5px;font-weight:500;color:var(--muted);padding:18px 8px 4px;display:flex;justify-content:space-between}
 .contact{width:100%;display:flex;align-items:center;gap:10px;text-align:left;border:0;background:none;padding:5px 8px;min-height:40px;border-radius:7px;font-weight:400}
 .contact.selected{background:var(--soft)}
@@ -115,7 +115,7 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .contact-text small.warn,.contact-time.warn{color:var(--warn)}
 .contact-time{font-size:12.5px;color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
 .avatar{display:grid;place-items:center;width:28px;height:28px;flex:none;border-radius:50%;font-size:11px;font-weight:600;background:var(--bg);color:var(--muted);border:1px solid var(--line)}
-#contacts>.muted,#results>.muted{padding:12px 8px}
+#contacts>.muted,#chat-list>.muted,#results>.muted{padding:12px 8px}
 #results:not(:empty){border-bottom:1px solid var(--line);padding:8px 0}
 #open-memory{margin-top:12px;width:100%;text-align:left;padding-left:8px}
 
@@ -123,6 +123,11 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .bubble{width:fit-content;max-width:86%;padding:7px 11px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}
 .bubble.theirs{background:var(--theirs)}
 .bubble.mine{background:var(--mine);margin-left:auto}
+/* What the owner typed is neutral; the colour is Ghost's. */
+.bubble.own{background:var(--soft);margin-left:auto}
+.bubble.unsure{background:none;border:1px dashed var(--edge)}
+.bubble>strong{display:block;font-size:12.5px;font-weight:600}
+.bubble small.warn{color:var(--warn);opacity:1}
 .lesson{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .lesson p{margin:0}
 .lesson button{flex:none;margin-right:-12px}
@@ -170,6 +175,33 @@ summary:hover,details[open]>summary{color:var(--ink)}
 .incoming{grid-row:2;border-bottom:1px solid var(--line);background:var(--mine);padding:14px 20px}
 .incoming .voice-record{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap}
 .incoming .voice-live-actions{margin:0}
+
+/* Chat: the list and the conversation scroll on their own, the box to write stays in view. */
+.chat{height:100%;min-height:340px;grid-template-rows:minmax(0,1fr);align-items:stretch}
+.chat .people-list{max-height:none}
+.chat .person-pane{max-width:none}
+.chat .contact-text small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chat-open{height:100%;display:flex;flex-direction:column}
+#chat-open .person-head{padding-bottom:12px;border-bottom:1px solid var(--line)}
+#chat-open .person-head>div{flex:1}
+#chat-open .person-head h2{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chat-level:empty{display:none}
+.chat-messages{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;display:flex;flex-direction:column;gap:6px;padding:12px 4px}
+.chat-messages>*{flex:none}
+.chat-messages .bubble{max-width:min(86%,520px)}
+.chat-messages>:first-child{margin-top:auto}
+.chat-day{text-align:center;font-size:12.5px;padding:10px 0 4px}
+.chat-earlier{align-self:center;font-size:13px}
+.chat-note{margin:0 0 6px;flex-wrap:nowrap}
+.chat-note small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+.chat-note button{flex:none}
+.chat-note.right{justify-content:flex-end;max-width:min(86%,520px);margin-left:auto}
+.chat-form{display:flex;align-items:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
+.chat-form textarea{min-height:36px;max-height:160px;resize:none}
+.chat-form button{flex:none;margin:0;min-height:36px}
+.chat-fix>.rate{justify-content:flex-end}
+#chat-list{padding-top:8px}
+#chat-closed{padding:10px 0 0}
 
 /* Things to do */
 .task{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 10px;padding:9px 0;align-items:start}
@@ -390,7 +422,7 @@ input:not([type=checkbox]),textarea,select{font-size:16px;min-height:42px}
 .bar-actions{margin-left:auto}
 #today-health{display:none}
 .view{padding:20px 16px var(--dock)}
-.dock{left:12px;right:12px;translate:none;bottom:max(12px,env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+.dock{left:12px;right:12px;translate:none;bottom:max(12px,env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
 .app-tab{flex-direction:column;gap:2px;font-size:11.5px;padding:6px 0}
 .fab{right:12px;bottom:calc(max(12px,env(safe-area-inset-bottom)) + 74px);width:50px;min-height:50px}
 .sheet{right:12px;left:12px;width:auto;bottom:calc(max(12px,env(safe-area-inset-bottom)) + 74px);max-height:calc(100dvh - 160px)}
@@ -402,6 +434,17 @@ input:not([type=checkbox]),textarea,select{font-size:16px;min-height:42px}
 .has-person .people-list,.people:not(.has-person) .person-pane{display:none}
 #person-back{display:inline-block;margin-bottom:10px}
 .contact{min-height:52px}
+/* An open conversation is the whole screen: its own way back, no bar over the box. */
+.chat{height:auto;min-height:0}
+.in-chat .bar,.in-chat .dock,.in-chat .fab,.in-chat .incoming{display:none}
+.in-chat .view{padding:max(8px,env(safe-area-inset-top)) 12px max(10px,env(safe-area-inset-bottom));overflow:hidden}
+.in-chat.keyboard .view{padding-bottom:8px}
+.in-chat .chat,.in-chat .chat .person-pane{height:100%}
+.in-chat~#notice{bottom:88px}
+#chat-back{display:block;min-width:40px;margin-right:-6px}
+#chat-open .person-head{gap:8px;padding-bottom:8px}
+#chat-open .avatar{width:34px;height:34px;font-size:12.5px}
+.chat-form button,.chat-form textarea{min-height:42px}
 .contact .avatar{width:34px;height:34px;font-size:12.5px}
 .icon-button{width:44px}
 .link,.task-check{min-height:0}

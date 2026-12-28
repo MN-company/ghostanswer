@@ -39,7 +39,7 @@ const copy = {
     },
     also: {
       h2: 'Non solo messaggi scritti.',
-      lines: [['Telefona', 'per te o risponde a chi ti chiama, e si presenta come assistente AI.'], ['Ascolta', 'i vocali.'], ['Guarda', 'le foto.'], ['Legge', 'i documenti.'], ['Controlla', 'sul calendario quando sei libero.'], ['Consulta', 'Gmail in sola lettura: non può inviare né cancellare niente.']],
+      lines: [['Telefona', 'per te o risponde a chi ti chiama, e si presenta come assistente AI.'], ['Ascolta', 'i vocali.'], ['Guarda', 'le foto.'], ['Legge', 'i documenti.'], ['Controlla', 'sul calendario quando sei libero, e sposta gli impegni dopo il tuo ok.'], ['Consulta', 'Gmail in sola lettura: non può inviare né cancellare niente.']],
       note: 'Le chiamate richiedono una chiave Gemini, e all’inizio non risponde al telefono. Calendario e posta li colleghi solo se vuoi.', link: 'Come si collegano',
     },
     control5: {
@@ -100,7 +100,7 @@ const copy = {
     },
     also: {
       h2: 'Not just written messages.',
-      lines: [['It calls', 'for you or answers your phone, and introduces itself as an AI assistant.'], ['It listens', 'to voice notes.'], ['It looks', 'at photos.'], ['It reads', 'documents.'], ['It checks', 'your calendar to see when you’re free.'], ['It consults', 'Gmail, read only: it can’t send or delete anything.']],
+      lines: [['It calls', 'for you or answers your phone, and introduces itself as an AI assistant.'], ['It listens', 'to voice notes.'], ['It looks', 'at photos.'], ['It reads', 'documents.'], ['It checks', 'your calendar to see when you’re free, and moves appointments after your OK.'], ['It consults', 'Gmail, read only: it can’t send or delete anything.']],
       note: 'Calls need a Gemini key, and at first it doesn’t answer the phone. You connect calendar and mail only if you want to.', link: 'How to connect them',
     },
     control5: {

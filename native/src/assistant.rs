@@ -27,11 +27,30 @@ fn manual_style_examples(c:&mut SqliteConnection,chat:&str,rows:&[Value])->Resul
     #[derive(QueryableByName)]struct StyleId{#[diesel(sql_type=Text)]id:String}
     let ids=sql_query("SELECT m.id FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND m.own=1 AND m.text<>'' AND COALESCE(x.media_type,'')='' AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'') ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.rowid DESC LIMIT 20").bind::<Text,_>(chat).load::<StyleId>(c)?;
     let ids=ids.into_iter().map(|r|r.id).collect::<std::collections::HashSet<_>>();
-    Ok(rows.iter().filter(|v|v["is_from_me"]==true&&v["media_type"]==""&&v["id"].as_str().is_some_and(|id|ids.contains(id))).take(5).cloned().collect())
+    Ok(rows.iter().filter(|v|v["is_from_me"]==true&&v["media_type"]==""&&!v["content"].as_str().is_some_and(crate::command_engine::mentioned)&&v["id"].as_str().is_some_and(|id|ids.contains(id))).take(5).cloned().collect())
 }
 fn fingerprint(chat:&str,rows:&[Value])->String{hash(&json!({"chat":chat,"messages":rows.iter().take(20).collect::<Vec<_>>()}))}
+/// How far back a question put to the owner in a group can still be answered.
+const LATER:i32=200;
+/// In a group the others go on talking: a message still stands until the owner writes.
+/// Returns how many of the newest rows came after the owner's last own words there.
+fn since_owner(c:&mut SqliteConnection,rows:&[Value])->Result<usize>{
+    #[derive(QueryableByName)]struct Sent{#[diesel(sql_type=diesel::sql_types::BigInt)]n:i64}
+    for (i,r) in rows.iter().enumerate().filter(|(_,r)|r["is_from_me"]==true){
+        if sql_query("SELECT COUNT(*) AS n FROM dispatch WHERE remote_id=? AND request_id LIKE 'auto-%'").bind::<Text,_>(r["id"].as_str().unwrap_or("")).get_result::<Sent>(c)?.n==0{return Ok(i)}
+    }
+    Ok(rows.len())
+}
+/// The rows as they were when `target` arrived, newest first, and those written since.
+fn rows_at(c:&mut SqliteConnection,j:&str,target:&str)->Result<Option<(Vec<Value>,Vec<Value>)>>{
+    let mut rows=snapshot(c,j,LATER)?;
+    let Some(at)=rows.iter().position(|r|r["id"]==target&&r["is_from_me"]==false)else{return Ok(None)};
+    if at>=since_owner(c,&rows)?{return Ok(None)}
+    let then=rows.split_off(at);
+    Ok(Some((then,rows)))
+}
 fn exact_target(c:&mut SqliteConnection,j:&str,target:&str,fp:&str)->Result<Value>{
-    let rows=snapshot(c,j,20)?;ensure!(fingerprint(j,&rows)==fp,"stale context");
+    let rows=if crate::autopilot::group_chat(j){rows_at(c,j,target)?.context("stale context")?.0}else{snapshot(c,j,20)?};ensure!(fingerprint(j,&rows)==fp,"stale context");
     let last=rows.first().context("no messages")?;
     ensure!(last["id"]==target&&last["is_from_me"]==false,"target is no longer latest incoming");
     ensure!(matches!(last["media_type"].as_str(),Some(""|"image"|"audio"|"voice"|"ptt"|"video"|"sticker"|"document")),"unsupported reply target");
@@ -100,8 +119,25 @@ impl Store{
     // display/history window. Hot-path guards need no identity or style lookup.
     pub(crate) fn context_matches(&self,j:&str,fp:&Value)->Result<bool>{
         let mut c=self.read()?;
-        let rows=snapshot(&mut c,j,20)?;
-        Ok(fp.as_str().is_some_and(|expected|fingerprint(j,&rows)==expected))
+        let group=crate::autopilot::group_chat(j);
+        let rows=snapshot(&mut c,j,if group{LATER}else{20})?;
+        let Some(expected)=fp.as_str()else{return Ok(false)};
+        if fingerprint(j,&rows)==expected{return Ok(true)}
+        if !group{return Ok(false)}
+        let open=since_owner(&mut c,&rows)?;
+        Ok((1..open).any(|i|fingerprint(j,&rows[i..])==expected))
+    }
+    /// The conversation in which `target` waits for the owner. In a group it does not
+    /// change when others write after it: their messages are apart, in `later`.
+    pub(crate) fn conversation_at(&self,j:&str,target:&str,limit:i32)->Result<Value>{
+        let mut v=self.conversation(j,limit)?;
+        if !crate::autopilot::group_chat(j)||v["reply_to"]==target{return Ok(v)}
+        let found={let mut c=self.read()?;rows_at(&mut c,j,target)?};
+        if let Some((then,later))=found{
+            v["context_fingerprint"]=json!(fingerprint(j,&then));v["reply_to"]=json!(target);v["task"]=Value::Null;
+            v["messages"]=json!(then.iter().take(limit.max(20) as usize).collect::<Vec<_>>());v["later"]=json!(later);
+        }
+        Ok(v)
     }
     pub(crate) fn conversation(&self,j:&str,limit:i32)->Result<Value>{
         let mut c=self.read()?;
@@ -159,7 +195,7 @@ impl Store{
             for(k,v)in changes{match k.as_str(){
                 "mode"=>ensure!(matches!(v.as_str(),Some("on_request"|"draft"|"automatic")),"invalid mode"),
                 "scope"=>ensure!(v.as_str().is_some_and(|s|s.len()<=2000),"invalid scope"),
-                "paused"|"allow_freeform"|"confirmed_by_user"|"media_enabled"|"learn_memory"|"learn_persona"|"organize_commitments"|"group_calendar"|"stickers_enabled"=>ensure!(v.is_boolean(),"invalid boolean"),
+                "paused"|"allow_freeform"|"confirmed_by_user"|"media_enabled"|"learn_memory"|"learn_persona"|"organize_commitments"|"group_calendar"|"stickers_enabled"|crate::group::OPEN|crate::group::ALONE=>ensure!(v.is_boolean(),"invalid boolean"),
                 "stop_phrases"=>ensure!(crate::stop_signals::valid(v),"invalid stop phrases"),
                 "active_window"=>ensure!(super::policy_window::valid(v),"invalid recurring window"),
                 "expires_at"=>{if !v.is_null(){ensure!(chrono::DateTime::parse_from_rfc3339(v.as_str().context("invalid expiry")?)?.timestamp_millis()>now(),"expired policy");}},
@@ -170,6 +206,13 @@ impl Store{
             if media_default()&&changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j)&&matches!(p["mode"].as_str(),Some("automatic"|"draft"))&&prior["mode"]=="on_request"&&!changes.contains_key("media_enabled"){p["media_enabled"]=json!(true);}
             if p["stickers_enabled"]==true&&prior["stickers_enabled"]!=true{ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j),"explicit sticker consent required");}
             if p["approved_sticker_ids"]!=prior["approved_sticker_ids"]&&p["approved_sticker_ids"].as_array().is_some_and(|a|!a.is_empty()){ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j),"explicit sticker consent required");}
+            if p[crate::group::OPEN]==true&&prior[crate::group::OPEN]!=true{
+                ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::group_chat(j),"explicit group consent required");
+                #[derive(QueryableByName)]struct Membership{#[diesel(sql_type=BigInt)]n:i64}
+                ensure!(sql_query("SELECT COUNT(*) AS n FROM group_directory WHERE jid=?").bind::<Text,_>(j).get_result::<Membership>(c)?.n==1,"group membership not verified");
+            }
+            if p[crate::group::ALONE]==true&&p["mode"]!="automatic"{p[crate::group::ALONE]=json!(false);}
+            if p[crate::group::ALONE]==true&&prior[crate::group::ALONE]!=true{ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::group_chat(j),"explicit group consent required");}
             if ["learn_memory","learn_persona","organize_commitments","group_calendar"].iter().any(|k|p[*k]==true&&prior[*k]!=true){
                 ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true)),"explicit exact-chat consent required");
                 if crate::autopilot::group_chat(j){
@@ -279,12 +322,12 @@ pub(crate) async fn reply(s:Arc<App>,j:String,target:String,fp:String,text:Strin
         let preflight=async{
             allow_write(&s).map_err(|_|anyhow::anyhow!("writes paused before reply"))?;
             if let Some(g)=guard.as_ref(){if crate::autopilot::group_chat(&j){ensure!(s.store.group_target_verified(&g.job)?,"group target not verified");}ensure!(s.store.owner_hold(&j)?<=now(),"owner active");let p=&g.policy;ensure!(super::context_engine::grants_current(&s.store,&j,&g.memory),"memory grant changed");ensure!(g.job.chat==j&&g.job.id==target&&super::autopilot::eligible(p,&g.job)&&s.store.policy(&j)?==*p&&super::autopilot::enabled()&&p["expires_at"].as_str().is_none_or(|v|chrono::DateTime::parse_from_rfc3339(v).is_ok_and(|t|t.timestamp_millis()>now()))&&super::policy_window::allows(&p["active_window"],now()),"autopilot policy changed or expired");}
-            let current=s.store.conversation(&j,20)?;
+            let current=s.store.conversation_at(&j,&target,20)?;
             ensure!(current["context_fingerprint"]==fp&&current["reply_to"]==target,"stale context before send");
             Ok::<(),anyhow::Error>(())
         }.await;
         if preflight.is_err(){s.store.finish(&id,"blocked_before_dispatch","")?;return Ok(json!({"state":"blocked_before_dispatch","retry_unknown":false}))}
-        let result=async{let r=tokio::time::timeout(Duration::from_secs(30),s.client.send_message(jid,payload)).await??;Ok::<String,anyhow::Error>(r.message_id.to_string())}.await;
+        let result=async{let r=tokio::time::timeout(Duration::from_secs(30),crate::disappearing::send(&s.store,&s.client,jid,payload)).await??;Ok::<String,anyhow::Error>(r.message_id.to_string())}.await;
         match result{Ok(remote)=>{
             s.store.finish(&id,"accepted",&remote)?;
             if let Some(own)=s.client.pn().or_else(||s.client.lid()){let _=s.store.ingest(Message{chat:j,id:remote.clone(),sender:own.to_string(),timestamp:now().to_string(),own:1,text});}
@@ -305,7 +348,9 @@ fn batch_preflight(s:&App,g:&AutoReplyGuard,fp:&str,prefix:&[String])->Result<()
     ensure!(s.store.owner_hold(j)?<=now(),"owner active");
     ensure!(super::context_engine::grants_current(&s.store,j,&g.memory),"memory grant changed");
     ensure!(super::autopilot::enabled()&&super::autopilot::eligible(&g.policy,&g.job)&&s.store.policy(j)?==g.policy,"policy changed");
-    let mut db=s.store.read()?;let rows=snapshot(&mut *db,j,20+prefix.len() as i32)?;
+    let mut db=s.store.read()?;
+    if crate::autopilot::group_chat(j){exact_target(&mut db,j,&g.job.id,fp)?;return Ok(())}
+    let rows=snapshot(&mut *db,j,20+prefix.len() as i32)?;
     ensure!(batch_context_matches(&rows,j,fp,&g.job.id,prefix),"stale context");
     Ok(())
 }
@@ -329,7 +374,7 @@ pub(crate) async fn auto_reply_parts(s:Arc<App>,g:&AutoReplyGuard,fp:&str,id:&st
         let binding=crate::store::fingerprint("auto_reply_part",&json!({"chat":j,"target":target,"context":fp,"part":i+1,"text":text,"previous":remotes}));
         if !s.store.claim_bound(&part_id,&binding)?{reason="batch_duplicate_claim";break}
         if batch_preflight(&s,g,fp,&remotes).is_err(){s.store.finish(&part_id,"blocked_before_dispatch","")?;reason="batch_interrupted";break}
-        let result=tokio::time::timeout(Duration::from_secs(30),s.client.send_message(jid,wa::Message::text(text))).await;
+        let result=tokio::time::timeout(Duration::from_secs(30),crate::disappearing::send(&s.store,&s.client,jid,wa::Message::text(text))).await;
         match result{
             Ok(Ok(r))=>{
                 let remote=r.message_id.to_string();s.store.finish(&part_id,"accepted",&remote)?;
@@ -543,3 +588,26 @@ fn row(s:&Store,id:&str,ts:&str){s.ingest(Message{chat:"1@s.whatsapp.net".into()
  }
 }
 
+
+#[cfg(test)]mod group_waiting_tests{use super::*;
+const G:&str="123@g.us";
+fn put(s:&Store,chat:&str,id:&str,ts:i64,own:i32){s.ingest(crate::store::Message{chat:chat.into(),id:id.into(),sender:format!("{}@lid",ts%7),timestamp:ts.to_string(),own,text:format!("testo {id}")}).unwrap();}
+#[test]fn in_a_group_a_question_stands_while_the_others_talk_and_falls_when_the_owner_writes(){
+ let s=Store::open(std::path::Path::new(":memory:")).unwrap();let t=now()-100_000;
+ for chat in [G,"9@lid"]{put(&s,chat,"prima",t,0);put(&s,chat,"domanda",t+1000,0);}
+ let asked=s.conversation_at(G,"domanda",60).unwrap();let fp=asked["context_fingerprint"].clone();let alone=s.conversation("9@lid",60).unwrap()["context_fingerprint"].clone();
+ for chat in [G,"9@lid"]{put(&s,chat,"altro",t+2000,0);}
+ let now_=s.conversation_at(G,"domanda",60).unwrap();
+ assert_eq!((&now_["reply_to"],&now_["context_fingerprint"],&now_["messages"][0]["id"],&now_["later"][0]["id"]),(&json!("domanda"),&fp,&json!("domanda"),&json!("altro")));
+ assert!(s.context_matches(G,&fp).unwrap());
+ // With one person nothing changes: the newest message is the one to answer.
+ assert_eq!(s.conversation_at("9@lid","domanda",60).unwrap()["reply_to"],"altro");assert!(!s.context_matches("9@lid",&alone).unwrap());
+ // What Ghost wrote alone is not the owner answering.
+ assert!(s.claim_bound("auto-x","f").unwrap());s.finish("auto-x","accepted","ghost").unwrap();put(&s,G,"ghost",t+3000,1);
+ assert_eq!(s.conversation_at(G,"domanda",60).unwrap()["reply_to"],"domanda");
+ let f=fp.as_str().unwrap();assert_eq!(s.claim_reply(G,"domanda",f,"auto-y","op").unwrap()["id"],"domanda");
+ assert!(s.claim_reply(G,"domanda",f,"auto-z","op2").is_err());
+ put(&s,G,"mio",t+4000,1);
+ assert_ne!(s.conversation_at(G,"domanda",60).unwrap()["reply_to"],"domanda");assert!(!s.context_matches(G,&fp).unwrap());
+ assert!(s.prepare(G,"domanda",f,"testo","").is_err());
+}}

@@ -40,6 +40,7 @@ mod agent;
 mod insights;
 mod organizer;
 mod history;
+mod disappearing;
 mod stop_signals;
 mod jpeg_privacy;
 mod policy_window;
@@ -62,12 +63,16 @@ mod guardian;
 mod provider_circuit;
 mod adaptive_feedback;
 mod corrections;
+mod chat;
+mod claude_tasks;
 mod memory_consolidation;
 mod memory_backfill;
 mod proactive;
 mod companion;
 mod cost_ledger;
 mod command_engine;
+mod group;
+mod phone_only;
 mod contact_profile;
 mod plugins;
 mod wording;
@@ -102,7 +107,7 @@ struct App {
     store:Arc<Store>, offers:Offers, call:AsyncMutex<Option<Call>>,
     writes:bool, ingest_errors:Arc<AtomicU64>, client_running:AtomicBool,
 }
-struct Observer { connected:Arc<AtomicBool>, qr:Qr, offers:Offers, seen_offers:Mutex<HashMap<String,Instant>>, store:Arc<Store>, live_ready:AtomicBool, jobs:tokio::sync::mpsc::Sender<autopilot::Job>, self_jobs:tokio::sync::mpsc::Sender<organizer::SelfJob>, history_jobs:tokio::sync::mpsc::Sender<history::Job>, client:Arc<Client>, errors:Arc<AtomicU64> }
+struct Observer { connected:Arc<AtomicBool>, qr:Qr, offers:Offers, seen_offers:Mutex<HashMap<String,Instant>>, store:Arc<Store>, live_ready:AtomicBool, jobs:tokio::sync::mpsc::Sender<autopilot::Job>, self_jobs:tokio::sync::mpsc::Sender<organizer::SelfJob>, questions:tokio::sync::mpsc::Sender<group::Question>, history_jobs:tokio::sync::mpsc::Sender<history::Job>, hidden:tokio::sync::mpsc::Sender<phone_only::Hidden>, client:Arc<Client>, errors:Arc<AtomicU64> }
 impl EventHandler for Observer {
     fn handle_event(&self,event:Arc<Event>) {
         match &*event {
@@ -128,19 +133,22 @@ impl EventHandler for Observer {
                     }
                 });
             }
+            // Fresh ones only: an old marker drained after a reconnect is no longer news.
+            Event::UndecryptableMessage(u)=>{if autopilot::admit(u.info.is_offline,u.info.timestamp.as_millis() as i64,chrono::Utc::now().timestamp_millis())&&let Some(h)=phone_only::wanted(u){let _=self.hidden.try_send(h);}}
             Event::OfflineSyncInterrupted(_)=>{autopilot::transition_ready(&self.live_ready,autopilot::ReadinessEvent::Interrupted);ops_log::emit("whatsapp","sync","live_gate_closed",1,0);}
             Event::Messages(batch)=>{
                 for m in batch.iter(){
                     if !autopilot::admit(m.info.is_offline||matches!(batch.origin,BatchOrigin::OfflineDrain),m.info.timestamp.as_millis() as i64,chrono::Utc::now().timestamp_millis()){continue}
-                    if m.ephemeral_expiration.unwrap_or(0)>0||m.message.is_view_once()||m.message.is_ephemeral(){continue}
+                    if m.message.is_view_once(){continue}
                     let chat=m.info.source.chat.to_string();
                     if m.info.source.is_from_me{
                         let base=m.message.get_base_message();
                         if autopilot::enabled()&&(m.message.text_content().is_some()||base.image_message.is_set()||base.audio_message.is_set()||base.video_message.is_set()||base.document_message.is_set()||base.sticker_message.is_set()){
                             let _=self.store.observe_owner_activity(&chat,&m.info.id.to_string(),m.info.timestamp.as_millis() as i64);
                         }
-                        if organizer::owner_chat(&self.client,&chat){
-                            if let Some(r)=base.reaction_message.as_option(){
+                        let group=autopilot::group_chat(&chat);
+                        if group||organizer::owner_chat(&self.client,&chat){
+                            if let Some(r)=base.reaction_message.as_option().filter(|_|!group){
                                 if let Some(id)=r.key.as_option().and_then(|k|k.id.as_deref()){let _=proactive::react(&self.store,id,r.text.as_deref().unwrap_or(""));}
                                 continue
                             }
@@ -149,15 +157,22 @@ impl EventHandler for Observer {
                             let recorded=base.audio_message.as_option().is_some_and(|a|a.ptt==Some(true));
                             let file_name=base.document_message.as_option().and_then(|d|d.file_name.as_deref()).unwrap_or("");
                             let marker=if media_kind.is_empty(){None}else{media::descriptor(&m.message).map(|d|d.self_marker())};
-                            if command_engine::request(media_kind,text,m.message.is_forwarded(),recorded,file_name)&&(media_kind.is_empty()||marker.is_some()){
+                            let wanted=if group{command_engine::group_request(media_kind,text,m.message.is_forwarded(),file_name)}else{command_engine::request(media_kind,text,m.message.is_forwarded(),recorded,file_name)};
+                            if wanted&&(media_kind.is_empty()||marker.is_some()){
                                 let quoted=m.message.context_info().and_then(|c|c.stanza_id.as_deref()).filter(|id|!id.is_empty()&&id.len()<=256).map(str::to_owned);
-                                let _=self.self_jobs.try_send(organizer::SelfJob{chat,id:m.info.id.to_string(),text:text.to_string(),media_kind:media_kind.to_owned(),media_marker:marker,quoted,timestamp_ms:m.info.timestamp.as_millis() as i64});
+                                let _=self.self_jobs.try_send(organizer::SelfJob{group:group.then(||chat.clone()),chat,id:m.info.id.to_string(),text:text.to_string(),media_kind:media_kind.to_owned(),media_marker:marker,quoted,timestamp_ms:m.info.timestamp.as_millis() as i64});
                             }
                         }
                         continue
                     }
                     let group=autopilot::group_chat(&chat);
                     if group{
+                        let asked=m.message.text_content().filter(|t|command_engine::group_request("",t,m.message.is_forwarded(),""));
+                        if let Some(text)=asked.filter(|_|group::open(&self.store,&chat).unwrap_or(false)){
+                            let quoted=m.message.context_info().and_then(|c|c.stanza_id.as_deref()).filter(|id|!id.is_empty()&&id.len()<=256).map(str::to_owned);
+                            let _=self.questions.try_send(group::Question{group:chat,id:m.info.id.to_string(),text:text.to_owned(),quoted,timestamp_ms:m.info.timestamp.as_millis() as i64});
+                            continue
+                        }
                         autopilot::group_ingress_note("observed");
                         if let Some(reason)=autopilot::group_ingress_gate(autopilot::enabled(),m.message.text_content().is_some()){autopilot::group_ingress_note(reason);continue}
                         let Ok(p)=self.store.policy(&chat)else{autopilot::group_ingress_note("policy_blocked");continue};
@@ -295,7 +310,11 @@ fn outgoing_message(s:&App,jid:&Jid,text:&str,mentions:Vec<String>,quote:Option<
     context.mentioned_jid=mentions;
     Ok(wa::Message::text_with_context(text,context))
 }
-async fn send(State(s):State<Arc<App>>,Json(q):Json<Send>)->ApiResult<Json<Value>> {
+async fn send(State(s):State<Arc<App>>,Json(q):Json<Send>)->ApiResult<Json<Value>>{deliver(s,q,false).await.map(Json)}
+/// `by_owner`: the owner typed these words in the dashboard. The journal then keeps no
+/// remote id, which is what marks a message as Ghost's, and the chat is held for the owner
+/// as when the phone sends: Ghost does not answer over them and learns from them.
+async fn deliver(s:Arc<App>,q:Send,by_owner:bool)->ApiResult<Value> {
     allow_write(&s)?;
     if !valid_id(&q.request_id)||q.text.trim().is_empty()||q.text.len()>5000{return Err(StatusCode::BAD_REQUEST)}
     let jid:Jid=normalize_recipient(&q.recipient)?.parse().map_err(|_|StatusCode::BAD_REQUEST)?;
@@ -303,30 +322,32 @@ async fn send(State(s):State<Arc<App>>,Json(q):Json<Send>)->ApiResult<Json<Value
     let mut operation_args=json!({"recipient":jid.to_string(),"text":q.text});
     if !mentions.is_empty(){operation_args["mentioned_jids"]=json!(mentions);}
     if let Some(id)=q.quoted_message_id.as_ref(){operation_args["quoted_message_id"]=json!(id);}
-    let fp=store::fingerprint("send",&operation_args);
+    let fp=store::fingerprint(if by_owner{"owner_send"}else{"send"},&operation_args);
     // Preserve previous plain-text request fingerprints and never redispatch a claimed operation.
-    if let Some(v)=s.store.replay(&q.request_id,&fp).map_err(|_|StatusCode::CONFLICT)?{return Ok(Json(v))}
+    if let Some(v)=s.store.replay(&q.request_id,&fp).map_err(|_|StatusCode::CONFLICT)?{return Ok(v)}
     let payload=outgoing_message(&s,&jid,&q.text,mentions,q.quoted_message_id.as_deref())?;
     let store=s.store.clone();let id=q.request_id.clone();let fp2=fp.clone();
     let claimed=tokio::task::spawn_blocking(move||store.claim_bound(&id,&fp2)).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.map_err(|_|StatusCode::CONFLICT)?;
-    if !claimed{return Ok(Json(s.store.replay(&q.request_id,&fp).map_err(|_|StatusCode::CONFLICT)?.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?))}
+    if !claimed{return s.store.replay(&q.request_id,&fp).map_err(|_|StatusCode::CONFLICT)?.ok_or(StatusCode::INTERNAL_SERVER_ERROR)}
     let chat=jid.to_string();
     let store=s.store.clone();let client=s.client.clone();
     let id=q.request_id;
     if let Err(e)=allow_write(&s){let _=store.finish(&id,"blocked_before_dispatch","");return Err(e)}
+    // Before the dispatch, so that an answer Ghost is preparing stops now.
+    if by_owner&&s.store.observe_owner_activity(&chat,&id,chrono::Utc::now().timestamp_millis()).is_err(){let _=store.finish(&id,"blocked_before_dispatch","");return Err(StatusCode::SERVICE_UNAVAILABLE)}
     // Detached task finishes the journal even if HTTP client disconnects.
     let live_app=s.clone();
     let task=tokio::spawn(async move {
         // A detached request may have outlived the global pause or connection.
         if let Err(e)=allow_write(&live_app){store.finish(&id,"blocked_before_dispatch","").map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;return Err(e)}
-        let (state,remote)=match tokio::time::timeout(Duration::from_secs(30),client.send_message(jid,payload)).await {
+        let (state,remote)=match tokio::time::timeout(Duration::from_secs(30),disappearing::send(&store,&client,jid,payload)).await {
             Ok(Ok(sent))=>("accepted",sent.message_id.to_string()),_=>("unknown_no_retry",String::new())
         };
-        store.finish(&id,state,&remote).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+        store.finish(&id,state,if by_owner{""}else{&remote}).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
         if state=="accepted"{if let Some(own)=client.pn().or_else(||client.lid()){let _=store.ingest(store::Message{chat,id:remote.clone(),sender:own.to_string(),timestamp:chrono::Utc::now().timestamp_millis().to_string(),own:1,text:q.text});}}
         Ok::<_,StatusCode>(json!({"state":state,"message_id":remote,"delivery_verified":false,"retry_unknown":false}))
     });
-    Ok(Json(task.await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)??))
+    task.await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?
 }
 async fn pending_offers(State(s):State<Arc<App>>)->ApiResult<Json<Value>>{
     let mut o=s.offers.lock().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -674,7 +695,9 @@ async fn run_once()->Result<bool> {
     let bot=Bot::builder().with_presence_policy(whatsapp_rust::features::PresencePolicy::Manual).with_backend(sqlite)
         .on_qr_code(move |code,ttl|{let qr=qr2.clone();async move{if let Ok(mut q)=qr.lock(){*q=Some((code,Instant::now()+ttl));println!("v13: pairing QR available");}}})
         .on_message(move|ctx|{let st=st.clone();let errs=errs.clone();async move{
-            if ctx.ephemeral_expiration.unwrap_or(0)>0||ctx.message.is_view_once()||ctx.message.is_ephemeral(){return;}
+            if ctx.message.is_view_once(){return;}
+            let timer=disappearing::proven(&ctx.message,ctx.ephemeral_expiration);
+            if let Some(seconds)=timer{if st.set_timer(&ctx.info.source.chat.to_string(),seconds,ctx.info.timestamp.as_millis() as i64).is_err(){errs.fetch_add(1,Ordering::Relaxed);}}
             let base=ctx.message.get_base_message();
             // An edit or a deletion changes a message already here; it is not a new, empty one.
             // Other protocol messages carry no text and are the client's business, as in history.rs.
@@ -697,9 +720,11 @@ async fn run_once()->Result<bool> {
     let client=bot.client();
     let (jobs,job_rx)=tokio::sync::mpsc::channel(64);
     let (self_jobs,self_rx)=tokio::sync::mpsc::channel(16);
+    let (questions,questions_rx)=tokio::sync::mpsc::channel(8);
     let (history_jobs,history_rx)=tokio::sync::mpsc::channel(4);
+    let (hidden,hidden_rx)=tokio::sync::mpsc::channel(16);
     let _history=tokio::spawn(history::run(store.clone(),ingest_errors.clone(),history_rx));
-    let _subscription=client.subscribe_handler(Arc::new(Observer{connected:connected.clone(),qr:qr.clone(),offers:offers.clone(),seen_offers:Mutex::new(HashMap::new()),store:store.clone(),live_ready:AtomicBool::new(false),jobs,self_jobs,history_jobs,client:client.clone(),errors:ingest_errors.clone()}));
+    let _subscription=client.subscribe_handler(Arc::new(Observer{connected:connected.clone(),qr:qr.clone(),offers:offers.clone(),seen_offers:Mutex::new(HashMap::new()),store:store.clone(),live_ready:AtomicBool::new(false),jobs,self_jobs,questions,history_jobs,hidden,client:client.clone(),errors:ingest_errors.clone()}));
     let state=Arc::new(App{root:root.clone(),guardian:Arc::new(guardian::Guardian::new(true)),calendar:calendar::Calendar::new(root.clone(),store.clone())?,token,mcp_token,client,connected,qr,store,offers,call:AsyncMutex::new(None),writes:crate::config::allowed("V12_ENABLE_WRITES"),ingest_errors,client_running:AtomicBool::new(true)});
     gemini_decisions::qualify_startup(&state.store).await;
     let _guardian_monitor=tokio::spawn(guardian::monitor(state.clone()));
@@ -724,9 +749,11 @@ async fn run_once()->Result<bool> {
     let _calendar_availability=tokio::spawn(guardian::supervise_local(state.clone(),"calendar_availability",calendar::availability_worker));
     let _api_events=tokio::spawn(guardian::supervise_local(state.clone(),"api_events",api::run));
     let _selfchat=tokio::spawn(guardian::critical(state.clone(),"owner_chat",true,organizer::run_self(state.clone(),self_rx)));
+    let _phone_only=tokio::spawn(phone_only::run(state.clone(),hidden_rx));
+    let _questions=tokio::spawn(guardian::critical(state.clone(),"group_questions",true,group::run(state.clone(),questions_rx)));
     struct AbortWorkers(Vec<tokio::task::AbortHandle>);impl Drop for AbortWorkers{fn drop(&mut self){for h in &self.0{h.abort();}}}
     let _workers=AbortWorkers(vec![_api_events.abort_handle(),_history.abort_handle(),_guardian_monitor.abort_handle(),_proactive.abort_handle(),_trial.abort_handle(),_adaptive_feedback.abort_handle(),_memory_consolidation.abort_handle(),_memory_backfill.abort_handle(),_learning_queue.abort_handle(),_group_directory.abort_handle(),_backup.abort_handle(),_monitor.abort_handle(),_auto.abort_handle(),_autopilot.abort_handle(),_organizer.abort_handle(),_memory_index.abort_handle(),_identity_index.abort_handle(),_style_training.abort_handle(),_calendar_availability.abort_handle(),_bark.abort_handle(),_icloud_contacts.abort_handle(),_selfchat.abort_handle()]);
-    let app=Router::new().route("/mcp",post(mcp::handle)).route("/mcp/",post(mcp::handle)).route("/mcp/compact",post(mcp::handle)).route("/mcp/compact/",post(mcp::handle)).route("/mcp/adaptive",post(mcp::handle)).route("/mcp/adaptive/",post(mcp::handle)).route("/mcp/full",post(mcp::handle)).route("/mcp/full/",post(mcp::handle)).route("/v12/pair.svg",get(operator::qr_svg)).route("/v12/health",get(health)).route("/v12/pair",get(pairing)).route("/v12/messages",get(recent)).route("/v12/send",post(send)).route("/v12/offers",get(pending_offers)).route("/v12/calls",post(dial)).route("/v12/calls/{id}/accept",post(answer)).route("/v12/calls/{id}/end",post(end)).route("/v12/calls/{id}/audio",post(audio_in).get(audio_out)).layer(axum::extract::DefaultBodyLimit::max(7_000_000)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state.clone()).merge(operator::public_routes()).merge(dashboard::routes(state.clone())).merge(calendar::routes(state.clone())).merge(api::routes(state.clone())).merge(Router::new().route("/readyz",get(|State(s):State<Arc<App>>|async move{if s.connected.load(Ordering::Acquire){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}})).with_state(state.clone()));
+    let app=Router::new().route("/mcp",post(mcp::handle)).route("/mcp/",post(mcp::handle)).route("/mcp/compact",post(mcp::handle)).route("/mcp/compact/",post(mcp::handle)).route("/mcp/adaptive",post(mcp::handle)).route("/mcp/adaptive/",post(mcp::handle)).route("/mcp/full",post(mcp::handle)).route("/mcp/full/",post(mcp::handle)).route("/v12/pair.svg",get(operator::qr_svg)).route("/v12/health",get(health)).route("/v12/pair",get(pairing)).route("/v12/messages",get(recent)).route("/v12/send",post(send)).route("/v12/offers",get(pending_offers)).route("/v12/calls",post(dial)).route("/v12/calls/{id}/accept",post(answer)).route("/v12/calls/{id}/end",post(end)).route("/v12/calls/{id}/audio",post(audio_in).get(audio_out)).layer(axum::extract::DefaultBodyLimit::max(7_000_000)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state.clone()).merge(operator::public_routes()).merge(dashboard::routes(state.clone())).merge(calendar::routes(state.clone())).merge(api::routes(state.clone())).merge(claude_tasks::routes(state.clone())).merge(Router::new().route("/readyz",get(|State(s):State<Arc<App>>|async move{if s.connected.load(Ordering::Acquire){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}})).with_state(state.clone()));
     let mut handle=bot.spawn();
     println!("v13: HTTP serving on {bind}:{port}");
     let server=axum::serve(listener,app).into_future();

@@ -55,6 +55,13 @@ pub fn settle(st: &Store, id: &str, micros: Option<i64>) -> Result<()> {
     sql_query("UPDATE v18_cost_attempts SET charged=?,state=? WHERE id=? AND state='open'").bind::<BigInt, _>(micros.unwrap_or(0)).bind::<Text, _>(if micros.is_some() { "settled" } else { "unknown" }).bind::<Text, _>(id).execute(&mut *c)?;
     Ok(())
 }
+/// What one kind of request cost since a moment, model by model, in millionths of a dollar.
+pub(crate) fn by_model(st: &Store, kind: &str, since_ms: i64) -> Result<Value> {
+    #[derive(QueryableByName)]
+    struct Row { #[diesel(sql_type=Text)] model: String, #[diesel(sql_type=BigInt)] requests: i64, #[diesel(sql_type=BigInt)] micros: i64 }
+    let rows = sql_query("SELECT p.model AS model,COUNT(*) AS requests,COALESCE(SUM(a.charged),0) AS micros FROM v18_cost_attempts a JOIN v18_cost_provenance p ON p.id=a.id WHERE p.kind=? AND p.created_ms>=? GROUP BY p.model").bind::<Text, _>(kind).bind::<BigInt, _>(since_ms).load::<Row>(&mut *st.read()?)?;
+    Ok(rows.into_iter().map(|r| (r.model, json!({"requests":r.requests,"micros":r.micros}))).collect::<serde_json::Map<_, _>>().into())
+}
 pub fn decision_cost(input_tokens: u64) -> i64 {
     (i64::try_from(input_tokens).unwrap_or(MAX_MICROS).saturating_mul(DECISION_MICROS_PER_MILLION) / 1_000_000 + 1).min(MAX_MICROS)
 }

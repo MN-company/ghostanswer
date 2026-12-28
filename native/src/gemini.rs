@@ -32,7 +32,7 @@ const MAX_PENDING:usize=16_000*120;
 /// What the caller said while the network was slow or the session was being replaced.
 const MAX_UPLINK:usize=16_000*4;
 /// How long a call may stay without a provider before it is given up.
-const OUTAGE:Duration=Duration::from_secs(20);
+const OUTAGE:Duration=Duration::from_secs(if cfg!(test){6}else{20});
 
 fn greeting_instruction(inbound:bool)->String{
     if inbound{"Apri in una frase: Ciao, sono Ghost, l’assistente AI; la chiamata può essere trascritta. Dimmi pure. Niente formule da centralino.".into()}

@@ -149,6 +149,8 @@ async function recentMessages(c){
   $("person-messages").replaceChildren(...(last.length?last.map(messageBubble):[node("p",list?"Nessun messaggio sincronizzato.":"Messaggi non disponibili.","muted")]));
 }
 const MEDIA={image:"Foto",audio:"Vocale",ptt:"Vocale",voice:"Vocale",video:"Video",document:"Documento",sticker:"Sticker"};
+// A file is named, never opened: the dashboard has no way to serve it.
+const messageWords=m=>[m.media&&(MEDIA[m.media]||"Allegato"),m.filename,m.text].filter(Boolean).join(": ");
 function messageBubble(m){
   const el=bubble(m.content||MEDIA[m.media_type]||"Allegato",m.is_from_me?"mine":"theirs");
   el.append(node("small",ago(Date.parse(m.timestamp)/1000)));return el;
@@ -165,10 +167,12 @@ function renderPerson(v,fill){
     b.onclick=()=>{
       if(key===v.level&&!v.fixed_replies)return;
       if(key!=="risponde")return manage(b,()=>saveLevel(key));
-      $("level-question").textContent="Ghost scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
+      $("level-question").textContent=v.group?"Quando ti chiamano in causa, Ghost scriverà nel gruppo "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?":"Ghost scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
     };return b;
   }));
-  $("level-note").textContent=v.group?"Nei gruppi Ghost non scrive mai da solo: ti propone la risposta quando ti chiamano in causa.":v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarlo scrivere liberamente.":"";
+  $("level-note").textContent=v.group?(v.level==="risponde"&&v.questions_checked===false?"Il controllo delle risposte non è attivo, quindi Ghost per ora chiede sempre a te: verifica la chiave Gemini nella pagina Plugin.":"Vale per quando gli altri ti menzionano o rispondono a un tuo messaggio. Se scrivi tu @Ghost o @Bea, risponde a qualunque livello."):v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarlo scrivere liberamente.":"";
+  $("group-open-lines").hidden=!v.group;$("group-open").checked=v.open_to_group===true;
+  $("group-open-note").textContent=v.open_to_group&&v.questions_checked===false?"Il controllo delle domande non è attivo, quindi Ghost per ora non risponde agli altri: verifica la chiave Gemini nella pagina Plugin.":"";
   if(fill)$("scope").value=v.instructions;$("person-save").disabled=false;
   $("person-facts").replaceChildren(...v.memories.slice(0,6).map(m=>node("p",m.text+(m.confirmed?"":" (da confermare)"))));
   if(!v.memories.length)$("person-facts").append(node("p","Ancora niente. Impara leggendo la chat.","muted"));
@@ -188,6 +192,7 @@ async function savePersonSettings(changes){
   const v=await call("person",{jid:mine.jid});
   if(selected===mine){renderPerson(v,"scope" in changes);fillPolicy(mine,p);notice("Salvato per "+mine.name+".")}
 }
+$("group-open").onchange=e=>manage(e.target,async()=>{const on=e.target.checked;try{await savePersonSettings({open_to_group:on})}catch(x){e.target.checked=!on;throw x}});
 submit("person-form",()=>savePersonSettings({scope:$("scope").value.trim()}));
 $("person-memory").onclick=()=>manage($("person-memory"),async()=>{const c=selected;if(!c)return;showPage("memory");$("memory-state").value="all";memoryPage=0;memoryGroup={key:c.jid,name:c.name};await loadMemory()});
 $("person-call").onclick=()=>manage($("person-call"),async()=>{const c=selected;if(!c)return;await openCall({chat_jid:c.jid,name:c.name})});
@@ -281,14 +286,17 @@ async function renderHistory(page){
 submit("history",()=>renderHistory(0));
 $("history-prev").onclick=()=>manage($("history-prev"),()=>renderHistory(historySelection===selected?.jid?Math.max(0,historyPage-1):0));
 $("history-next").onclick=()=>manage($("history-next"),()=>renderHistory(historySelection===selected?.jid?historyPage+1:0));
+// Messages from before the archive, asked to the phone. Returns what to tell the owner.
+async function askOlder(jid){
+  const a=await call("history_anchor",{jid});
+  if(!a.can_request)return "Nessun messaggio locale da cui richiedere lo storico. Apri la chat sul telefono o attendi la sincronizzazione.";
+  if(!window.confirm("Richiedere fino a 50 messaggi precedenti da WhatsApp per questa chat?"))return "";
+  const r=await call("history_request",{jid,confirmed:true,request_id:crypto.randomUUID()},30000);
+  return "Richiesta: "+(r.state||"ricevuta")+". La disponibilità dei messaggi dipende dal telefono. Non ripetere automaticamente.";
+}
 $("history-request").onclick=()=>manage($("history-request"),async()=>{
-  const c=selected;if(!c)return;const a=await call("history_anchor",{jid:c.jid});
-  if(selected!==c)return;
-  if(!a.can_request){$("history-status").textContent="Nessun messaggio locale da cui richiedere lo storico. Apri la chat sul telefono o attendi la sincronizzazione.";return;}
-  if(!window.confirm("Richiedere fino a 50 messaggi precedenti da WhatsApp per questa chat?"))return;
-  const r=await call("history_request",{jid:c.jid,confirmed:true,request_id:crypto.randomUUID()},30000);
-  if(selected!==c)return;
-  $("history-status").textContent="Richiesta: "+(r.state||"ricevuta")+". La disponibilità dei messaggi dipende dal telefono. Non ripetere automaticamente.";
+  const c=selected;if(!c)return;const said=await askOlder(c.jid);
+  if(said&&selected===c)$("history-status").textContent=said;
 });
 
 

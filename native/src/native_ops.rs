@@ -177,7 +177,7 @@ async fn execute(s:&App,a:Action)->Result<Value>{
         Action::Mute(j,None)=>c.chat_actions().unmute_chat(&j).await?,
         Action::Mute(j,Some(0))=>c.chat_actions().mute_chat(&j).await?,
         Action::Mute(j,Some(ms))=>c.chat_actions().mute_chat_until(&j,chrono::Utc::now().timestamp_millis()+ms).await?,
-        Action::Ephemeral(j,seconds)=>{if j.is_group(){c.groups().set_ephemeral(j,seconds).await?;}else{let r=c.set_chat_disappearing_timer(j,seconds).await?;return Ok(json!({"state":"accepted","message_id":r.message_id.to_string(),"delivery_verified":false}));}},
+        Action::Ephemeral(j,seconds)=>{let chat=j.to_string();let known=||{let _=s.store.set_timer(&chat,seconds,chrono::Utc::now().timestamp_millis());};if j.is_group(){c.groups().set_ephemeral(j,seconds).await?;known();}else{let r=c.set_chat_disappearing_timer(j,seconds).await?;known();return Ok(json!({"state":"accepted","message_id":r.message_id.to_string(),"delivery_verified":false}));}},
         Action::React(j,k,emoji)=>{let r=c.send_reaction_raw(j,k,&emoji).await?;return Ok(json!({"state":"accepted","message_id":r.message_id.to_string(),"delivery_verified":false}));}
         Action::CreateGroup(name,topic,peers)=>{
             let subject=whatsapp_rust::GroupSubject::new(name.clone())?;

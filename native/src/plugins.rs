@@ -27,7 +27,7 @@ const PLUGINS: &[Plugin] = &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "chats", label: "Nelle chat", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero o a lezione"), ("full", "Anche gli impegni")] },
         Permission { key: "calls", label: "Nelle telefonate", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero"), ("full", "Anche gli impegni")] },
-        Permission { key: "write", label: "Aggiunge impegni", default: NONE, options: &[(NONE, "No"), ("ask", "Dopo il tuo ok")] },
+        Permission { key: "write", label: "Aggiunge, sposta ed elimina impegni", default: NONE, options: &[(NONE, "No"), ("ask", "Dopo il tuo ok")] },
     ] },
     Plugin { id: "gmail", name: "Gmail", about: "Ghost legge la posta. Non può inviare, cancellare o segnare come letto.", people: People::Chosen, permissions: &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
@@ -88,7 +88,7 @@ pub fn setting(st: &Store, id: &str, key: &str) -> &'static str {
     let permission = plugin(id).and_then(|p| p.permissions.iter().find(|x| x.key == key));
     st.dash_setting(SETTING).ok().zip(permission).map_or(NONE, |(all, x)| chosen(x, &all[id][key]))
 }
-/// Events are written one by one, each after the owner approved it.
+/// Events are added, moved or deleted one by one, each after the owner approved it.
 pub fn may_book(st: &Store) -> bool { setting(st, "calendar", "write") == "ask" }
 
 fn state(connected: bool, attention: bool) -> &'static str { if attention { "attention" } else if connected { "on" } else { "missing" } }

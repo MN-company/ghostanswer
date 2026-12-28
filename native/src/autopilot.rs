@@ -604,7 +604,9 @@ pub async fn simulate(s:&App,a:&Value)->Result<Value>{simulate_inner(s,a).await}
 /// live calendar, no memory granted later, nothing sent.
 pub(crate) async fn replay(s:&App,ctx:&Value,preferences:&Value)->Result<Value>{
     ensure!(ctx["history_case"]==true&&matches!(ctx["engine"].as_str(),Some("classic"|"single")),"invalid historical case");
-    let p=json!({"mode":"automatic","confirmed_by_user":true,"allow_freeform":true,"scope":"Ordinary conversation with this person.","approved_replies":[],"approved_reactions":[],"approved_sticker_ids":[]});
+    // The owner's own words about the chat, or none: a made-up limit sends every reply to the second opinion.
+    let scope=ctx["chat_jid"].as_str().map(|c|s.store.policy(c)).transpose()?.map_or(Value::Null,|p|p["scope"].clone());
+    let p=json!({"mode":"automatic","confirmed_by_user":true,"allow_freeform":true,"scope":scope,"approved_replies":[],"approved_reactions":[],"approved_sticker_ids":[]});
     choose(s,&p,ctx,&Value::Null,preferences,&[],true,None).await
 }
 async fn simulate_inner(s:&App,a:&Value)->Result<Value>{
@@ -731,6 +733,8 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     let p=s.store.policy(&j.chat)?;
     let blocked=if !enabled(){Some("autopilot_disabled")}else{ineligible(&p,j,now())};
     let group=group_chat(&j.chat);
+    // Only the engine with the second check on every answer may write alone in a group.
+    let alone=group&&super::group::alone(&p)&&super::brain::active(&s.store);
     if group&&!s.store.group_target_verified(j)?{return finish("skipped","group_target_not_verified")}
     let reply_enabled=blocked.is_none();let learn=!group&&super::learning::enabled()&&super::learning::eligible(&p,j);
     let blocked=blocked.map(|r|if r=="manual_mode"{why_not(&s.store,&p,j)}else{r});
@@ -738,14 +742,14 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
     // Bot ingestion and observer event delivery are asynchronous. Wait only for this exact row.
     let mut ctx=Value::Null;
     for _ in 0..25{
-        ctx=s.store.conversation(&j.chat,60)?;
+        ctx=s.store.conversation_at(&j.chat,&j.id,60)?;
         if ctx["messages"][0]["id"]==j.id{break}
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if ctx["reply_to"]!=j.id{
         let seen=ctx["messages"].as_array().is_some_and(|v|v.iter().any(|m|m["id"]==j.id));
         if !seen{return finish("needs_owner","ingestion_not_observed")}
-        let owner_replied=ctx["messages"][0]["is_from_me"]==true;
+        let owner_replied=ctx["messages"].as_array().into_iter().flatten().take_while(|m|group&&m["id"]!=j.id).chain(ctx["messages"].get(0)).any(|m|m["is_from_me"]==true);
         let state=if owner_replied{"handled_outgoing"}else{"superseded"};
         // Preserve the terminal no-send decision before the independent learning step.
         finish(state,"newer_message_or_owner_reply")?;
@@ -827,7 +831,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             json!(evidence)
         }else{Value::Null};
         ensure!(s.store.policy(&j.chat)?==p&&eligible(&p,j)&&!s.store.pause()?,"policy changed");
-        ensure!(s.store.conversation(&j.chat,60)?["reply_to"]==j.id,"stale context");
+        ensure!(s.store.conversation_at(&j.chat,&j.id,60)?["reply_to"]==j.id,"stale context");
         let learned=super::learning::approved_style(&s.store,&j.chat).unwrap_or_default();
         let preferences=json!({"expressive":p["stickers_enabled"]!=false,"approved_style_observations":learned});
         let mut retrieval_context=ctx.clone();
@@ -837,10 +841,10 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
             }
         }
         let exact_greeting=!group&&media_type.is_empty()&&name_greeting(content)&&media.as_array().is_none_or(|a|a.is_empty());
-        let memory=if !exact_greeting&&(p["mode"]=="draft"||p["allow_freeform"]==true)&&(!group||p["learn_memory"]==true){let _measure=super::telemetry::Measure::new(&super::telemetry::AUTOPILOT_RECALL);super::context_engine::approved_memory_for_route(s,&j.chat,&retrieval_context).await?}else{vec![]};
+        let memory=if !exact_greeting&&(p["mode"]=="draft"||p["allow_freeform"]==true)&&(!group||(!alone&&p["learn_memory"]==true)){let _measure=super::telemetry::Measure::new(&super::telemetry::AUTOPILOT_RECALL);super::context_engine::approved_memory_for_route(s,&j.chat,&retrieval_context).await?}else{vec![]};
         let mut decision=choose(s,&p,&ctx,&media,&preferences,&memory,false,raw.as_ref().map(|img|(img,j))).await?;
         let mut effective_context=ctx.clone();
-        let fresh=s.store.conversation(&j.chat,60)?;
+        let fresh=s.store.conversation_at(&j.chat,&j.id,60)?;
         if fresh["context_fingerprint"]!=ctx["context_fingerprint"]{
             ensure!(fresh["reply_to"]==j.id&&!fresh["messages"][0]["content"].as_str().unwrap_or("").starts_with(super::corrections::DELETED),"stale context");
             ensure!(s.store.policy(&j.chat)?==p&&eligible(&p,j)&&!s.store.pause()?,"policy changed");
@@ -852,8 +856,8 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         if s.store.owner_hold(&j.chat)?>now(){return later(s,j,0,"skipped","owner_active")}
         let fp=effective_context["context_fingerprint"].as_str().context("missing context")?;
         // What needs the owner is asked in the owner's chat, with the reply ready.
-        // Groups and "propone" chats always go through there.
-        if decision["decision"]=="reply"&&(group||p["mode"]=="draft"){
+        // "Propone" chats always go through there, and so do groups the owner did not free.
+        if decision["decision"]=="reply"&&((group&&!alone)||p["mode"]=="draft"){
             decision=json!({"decision":"needs_owner","reply":"","reason":"in_scope","ask":{"question":"","draft":decision["reply"]}});
         }
         if decision["decision"]=="needs_owner"&&decision["ask"].is_object(){
@@ -882,7 +886,7 @@ async fn process(s:&Arc<App>,j:&Job)->Result<()>{
         }
         if decision["decision"]=="react"{
             ensure!(current["mode"]=="automatic"&&current["approved_reactions"].as_array().is_some_and(|v|v.iter().any(|x|x.as_str()==Some(reply))),"reaction not approved");
-            let fresh=s.store.conversation(&j.chat,60)?;
+            let fresh=s.store.conversation_at(&j.chat,&j.id,60)?;
             ensure!(fresh["context_fingerprint"]==fp&&fresh["reply_to"]==j.id,"stale reaction");
             let id=super::live_queue::dispatch_id(&j.chat,&j.id);
             ensure!(s.store.policy(&j.chat)?==current&&eligible(&current,j)&&!s.store.pause()?,"policy changed before reaction");

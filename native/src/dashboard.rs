@@ -29,7 +29,7 @@ fn bootstrap_key(s:&App)->String{std::env::var("DASHBOARD_ACCESS_TOKEN").ok().fi
 // The dashboard's password and session epoch are independent from MCP tokens.
 #[derive(Clone,QueryableByName)]
 struct OwnerAccount{#[diesel(sql_type=Text)]salt:String,#[diesel(sql_type=Text)]hash:String,#[diesel(sql_type=Text)]session_key:String}
-const PASSWORD_ROUNDS:std::num::NonZeroU32=std::num::NonZeroU32::new(600_000).unwrap();
+const PASSWORD_ROUNDS:std::num::NonZeroU32=std::num::NonZeroU32::new(if cfg!(test){1_000}else{600_000}).unwrap(); // tests check the flow, not the cost of a guess
 // A separately issued, short-lived, single-use enrollment credential never grants dashboard API access.
 fn setup_link_valid(h:&HeaderMap,configured:Option<&str>,at:i64)->bool{
     let Some((hash,expires))=configured.and_then(|v|v.split_once(':'))else{return false};
@@ -378,6 +378,9 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "brain"=>Ok(super::brain::status(&s.store)),
         "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
         "decisions"=>super::corrections::decisions(&s.store,&a),
+        "chats"=>tokio::task::spawn_blocking(move||super::chat::list(&s.store,&a)).await?,
+        "chat"=>{let j=jid(&a)?;tokio::task::spawn_blocking(move||super::chat::open(&s,&j,&a)).await?}
+        "chat_send"=>super::chat::send(&s,&a).await,
         "decision_context"=>super::corrections::context(&s.store,&a),
         "answer_teach"=>super::corrections::teach(&s.store,&jid(&a)?,a["mid"].as_str().context("message required")?,a["event_updated_ms"].as_i64().context("event revision required")?,a["answer"].as_str().unwrap_or(""),a["note"].as_str().unwrap_or(""),a["everywhere"]==true),
         "correction_forget"=>super::corrections::forget(&s.store,&jid(&a)?,a["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=300).context("correction required")?),
@@ -648,6 +651,8 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let result=(||->Result<Value>{let mut c=s.store.read()?;owner.require(&mut c)?;drop(c);crate::ops_log::history(&s.store,100)})();
         return match result{Ok(v)=>response(StatusCode::OK,v),Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Registro non disponibile."}))}
     }
+    // Words sent as the owner's come from the owner's own session, never from a token.
+    if action=="chat_send"&&(!session||account.is_none()){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
     match dispatch(s,a).await{Ok(v)=>response(StatusCode::OK,v),Err(e)=>{let (status,code,message,recovery)=super::intent::public_error(&e.to_string());response(status,json!({"error":message,"code":code,"recovery":recovery,"execution_status":"check_operation_if_write"}))}}
 }
 mod stream;
@@ -879,6 +884,15 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         assert_eq!(f.post(&mut jar,ORIGIN,"v18_connections_save",change.clone(),None).await.0,409);
         assert_eq!(f.post(&mut jar,"https://wrong.example.test","v18_connections_save",change.clone(),None).await.0,403);
         assert_eq!(f.post(&mut stranger,ORIGIN,"v18_connections_save",change.clone(),Some(&f.app.mcp_token)).await.0,401);
+        // Writing as the owner needs the session too, and only to a chat of the archive.
+        let chat="390000000001@s.whatsapp.net";
+        let write=json!({"jid":chat,"text":"ciao","request_id":"fixture-request-0001","confirmed":true});
+        for token in [&f.app.token,&f.app.mcp_token]{assert!(matches!(f.post(&mut stranger,ORIGIN,"chat_send",write.clone(),Some(token)).await.0,401|403));}
+        assert_eq!(f.ok(&mut jar,"chat_send",write.clone()).await,json!({"state":"not_sent","closed":"unknown"}));
+        f.app.store.ingest(crate::store::Message{chat:chat.into(),id:"a".into(),sender:chat.into(),timestamp:chrono::Utc::now().timestamp_millis().to_string(),own:0,text:"ciao".into()}).unwrap();
+        assert_eq!(f.ok(&mut jar,"chat_send",write.clone()).await,json!({"state":"not_sent","closed":"paused"}));
+        assert!(f.app.store.dispatch("owner-fixture-request-0001").unwrap().is_none());
+        assert_eq!(f.ok(&mut jar,"chat",json!({"jid":chat})).await["closed"],"paused");
         assert_eq!(f.post(&mut stranger,ORIGIN,"session_login",json!({"password":"1235"}),None).await.0,401);
         // The same short password opens a device never seen before.
         let mut second=BTreeMap::new();f.ok(&mut second,"session_login",json!({"password":"1234"})).await;

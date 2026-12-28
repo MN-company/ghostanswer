@@ -98,10 +98,11 @@ fn openrouter_body(model:&str,body:&Value)->Result<Value>{
     anyhow::ensure!(!user.is_empty(),"provider_configuration");
     let cfg=&body["generationConfig"];
     // Thinking counts against the cap, so a caller's short cap would cut the answer.
-    let mut out=json!({"model":model,"max_tokens":cfg["maxOutputTokens"].as_u64().unwrap_or(4096).max(4096),"reasoning":{"effort":"low"},"stream":false,"provider":private_hosts()});
+    let mut out=json!({"model":model,"max_tokens":cfg["maxOutputTokens"].as_u64().unwrap_or(4096).max(4096),"reasoning":{"effort":cfg["effort"].as_str().unwrap_or("low")},"stream":false,"provider":private_hosts()});
     out["provider"]["require_parameters"]=json!(true);
     // Only the open model is served in cut-down versions.
     if model==TEXT_MODEL{out["provider"]["quantizations"]=json!(["fp8","mxfp8","fp16","bf16","fp32"]);}
+    // Every model is cheap, in a trial too: a host that asks more is not used.
     out["provider"]["max_price"]=json!({"prompt":0.3,"completion":0.9});
     if body["webSearch"]==true{out["tools"]=json!([{"type":"openrouter:web_search","parameters":{"engine":"parallel","mode":"fast","max_results":5,"max_uses":2}}]);}
     if cfg["responseSchema"].is_object(){
@@ -165,6 +166,11 @@ async fn metered(st:&crate::store::Store,model:&str,kind:&str,request:impl std::
 }
 pub async fn generate(st:&crate::store::Store,model:&str,kind:&str,body:&Value,timeout:Duration)->Result<Value>{
     metered(st,model,kind,send(model,body,timeout)).await
+}
+/// A request of a comparison on past messages. It stays off the circuit breaker, so a slow
+/// candidate cannot close the way to the live answers.
+pub async fn trial(st:&crate::store::Store,model:&str,body:&Value,timeout:Duration)->Result<Value>{
+    counted(st,model,"trial",send(model,body,timeout)).await
 }
 /// What a voice note says, in its own language. Silence is an empty text.
 pub async fn transcribe(st:&crate::store::Store,mime:&str,audio:&str)->Result<String>{

@@ -117,7 +117,7 @@ async fn deliver(s: &Arc<App>, chat: &str, p: &Value, fp: &Value, memory: &[Valu
     ensure!(s.store.claim_bound(&id, &crate::store::fingerprint("first_message", &json!({"chat":chat,"context":fp,"text":text})))?, "already written");
     // Nothing is awaited between this check and the dispatch.
     if let Err(e) = ready() { s.store.finish(&id, "blocked_before_dispatch", "")?; crate::rhythm::stop_typing(s, chat).await; return Err(e) }
-    let sent = tokio::time::timeout(std::time::Duration::from_secs(30), s.client.send_message(jid, wa::Message::text(text))).await;
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(30), crate::disappearing::send(&s.store, &s.client, jid, wa::Message::text(text))).await;
     let (state, remote) = match sent { Ok(Ok(r)) => ("accepted", r.message_id.to_string()), _ => ("unknown_no_retry", String::new()) };
     s.store.finish(&id, state, &remote)?;
     if state == "accepted" { if let Some(own) = s.client.pn().or_else(|| s.client.lid()) {
