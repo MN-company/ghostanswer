@@ -57,6 +57,7 @@ pub(crate) fn normalize(c:&mut SqliteConnection,k:&str,data:&mut Value)->Result<
             if !data["valid_from"].is_null()&&!data["valid_until"].is_null(){ensure!(timestamp(&data["valid_from"])?<timestamp(&data["valid_until"])?,"invalid validity");}
         }
         "work"=>{strarg(data,"title",512)?;ensure!(matches!(data["owner"].as_str(),Some("me"|"them")),"owner required");ensure!(matches!(data["state"].as_str(),Some("open"|"waiting"|"done"|"skip"|"snoozed"|"proposed")),"invalid work state");for f in ["due_at","remind_at"]{if !data[f].is_null(){timestamp(&data[f])?;}}
+            if !data["repeat"].is_null(){timestamp(&data["remind_at"])?;crate::proactive::series(&data["repeat"],chrono_tz::Europe::Rome)?;}
             if !data["project_id"].is_null(){let id=strarg(data,"project_id",128)?;let project=get(c,"project",id)?.context("project not found")?.value()?;ensure!(chat.is_empty()||project["data"]["chat_jids"].as_array().is_some_and(|rows|rows.iter().any(|v|v==chat.as_str())),"work chat outside project");}
         }
         "project"=>{strarg(data,"name",512)?;let ids=data["chat_jids"].as_array().context("project chat list required")?;ensure!(ids.len()<=50,"chat limit");data["chat_jids"]=json!(ids.iter().map(|v|exact_jid(v.as_str().context("invalid chat")?)).collect::<Result<Vec<_>>>()?);}
@@ -361,7 +362,7 @@ pub(crate) fn current(v:&Value)->bool{v["data"]["confirmed_by_user"]==true&&usab
 pub(crate) fn usable(v:&Value)->bool{let d=&v["data"];d["status"]=="active"&&(d["valid_from"].is_null()||timestamp(&d["valid_from"]).is_ok_and(|t|t<=now()))&&(d["valid_until"].is_null()||timestamp(&d["valid_until"]).is_ok_and(|t|t>now()))}
 fn ics_text(s:&str)->String{s.replace('\\',"\\\\").replace('\r',"").replace('\n',"\\n").replace(';',"\\;").replace(',',"\\,")}
 fn ics_date(v:&Value)->Result<String>{Ok(chrono::DateTime::from_timestamp_millis(timestamp(v)?).context("invalid date")?.format("%Y%m%dT%H%M%SZ").to_string())}
-fn fold(line:&str)->String{let mut out=String::new();let mut size=0;for ch in line.chars(){if size+ch.len_utf8()>75{out.push_str("\r\n ");size=1;}out.push(ch);size+=ch.len_utf8();}out}
+pub(crate) fn fold(line:&str)->String{let mut out=String::new();let mut size=0;for ch in line.chars(){if size+ch.len_utf8()>75{out.push_str("\r\n ");size=1;}out.push(ch);size+=ch.len_utf8();}out}
 pub(crate) fn meeting(v:&Value)->Result<Value>{
     let d=&v["data"];ensure!(d["state"]=="confirmed","meeting not confirmed");
     let id=strarg(v,"record_id",128)?;ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid id");

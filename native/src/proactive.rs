@@ -65,7 +65,34 @@ fn iso(ms: i64) -> Value {
     chrono::DateTime::from_timestamp_millis(ms).map_or(Value::Null, |t| json!(t.to_rfc3339()))
 }
 
-fn work_loop(r: Work, now: i64) -> Result<Option<Value>> {
+/// The times of a repeating reminder: an iCalendar rule from a local first time, so nine in
+/// the morning stays nine when the clocks change.
+pub(crate) fn series(repeat: &Value, tz: chrono_tz::Tz) -> Result<rrule::RRuleSet> {
+    let rule = repeat["rule"].as_str().unwrap_or("");
+    let from = chrono::NaiveDateTime::parse_from_str(repeat["from"].as_str().unwrap_or(""), "%Y-%m-%dT%H:%M:%S").context("invalid repetition")?;
+    let parts = rule.split(';').filter_map(|p| p.split_once('=')).collect::<Vec<_>>();
+    ensure!(rule.len() <= 200 && parts.len() == rule.split(';').count()
+        && parts.iter().all(|(k, _)| matches!(*k, "FREQ" | "INTERVAL" | "BYDAY" | "BYMONTHDAY" | "BYMONTH" | "BYHOUR" | "COUNT" | "UNTIL"))
+        && parts.iter().any(|(k, v)| *k == "FREQ" && matches!(*v, "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY")), "invalid repetition");
+    Ok(format!("DTSTART;TZID={}:{}\nRRULE:{rule}", tz.name(), from.format("%Y%m%dT%H%M%S")).parse::<rrule::RRuleSet>().map_err(|_| anyhow::anyhow!("invalid repetition"))?.limit())
+}
+fn times(repeat: &Value, tz: chrono_tz::Tz) -> impl Iterator<Item = chrono::DateTime<chrono::FixedOffset>> {
+    series(repeat, tz).ok().into_iter().flat_map(|s| s.into_iter().map(|t| t.fixed_offset()))
+}
+/// The first time after `now`, if the series goes on.
+pub(crate) fn next(repeat: &Value, tz: chrono_tz::Tz, now: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    times(repeat, tz).find(|t| t.timestamp_millis() > now)
+}
+/// What is saved for a repeating reminder, and its first time from `at` on.
+pub(crate) fn repeating(rule: &str, at: chrono::DateTime<chrono::FixedOffset>, tz: chrono_tz::Tz) -> Result<(Value, chrono::DateTime<chrono::FixedOffset>)> {
+    let rule = rule.trim().trim_start_matches("RRULE:").to_uppercase();
+    let repeat = json!({"rule":rule,"from":at.with_timezone(&tz).format("%Y-%m-%dT%H:%M:%S").to_string()});
+    series(&repeat, tz)?;
+    let first = times(&repeat, tz).next().context("invalid repetition")?;
+    Ok((repeat, first))
+}
+
+fn work_loop(r: Work, now: i64, tz: chrono_tz::Tz) -> Result<Option<Value>> {
     let d: Value = serde_json::from_str(&r.payload)?;
     let title = d["title"].as_str().unwrap_or("").chars().take(512).collect::<String>();
     if title.trim().is_empty() { return Ok(None) }
@@ -73,6 +100,16 @@ fn work_loop(r: Work, now: i64) -> Result<Option<Value>> {
     let item = |kind: &str, key: String, at: i64, urgent: bool| Some(json!({
         "key":key,"kind":kind,"chat_jid":r.chat,"title":title,"at":iso(at),"at_ms":at,"urgent":urgent,
         "work_id":r.id,"revision":r.updated_ms,"to_confirm":state=="proposed"}));
+    if d["repeat"].is_object() {
+        // The last time it came round; whether it was told or done is noted for that time only.
+        let last = times(&d["repeat"], tz).map(|t| t.timestamp_millis()).take_while(|t| *t <= now).last().filter(|t| *t > now - 7 * DAY);
+        if let Some(at) = last {
+            let mut v = item("reminder", format!("reminder:{}:{}", r.id, iso(at).as_str().unwrap_or("")), at, true);
+            if let Some(v) = &mut v { v["repeats"] = json!(true); v["next"] = json!(next(&d["repeat"], tz, now).map(|t| t.to_rfc3339())); }
+            return Ok(v);
+        }
+        if d["due_at"].is_null() { return Ok(None) }
+    }
     if let Some(at) = stamp(&d["remind_at"]).filter(|at| *at <= now && *at > now - 7 * DAY) {
         if d["cancel_on_reply"] != true || r.replied == 0 {
             return Ok(item("reminder", format!("reminder:{}:{}", r.id, d["remind_at"].as_str().unwrap_or("")), at, true));
@@ -111,19 +148,21 @@ fn chat_loop(r: Last, now: i64) -> Option<Value> {
 /// Every loop that is open right now, most pressing first. No cap on how many.
 pub fn open_loops(st: &Store, now: i64) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    let zone = crate::companion::zone(st);
     {
         let mut c = st.read()?;
         let work = sql_query("SELECT r.id,r.chat,r.payload,r.updated_ms,CASE WHEN EXISTS(SELECT 1 FROM messages src JOIN messages ans ON ans.chat=src.chat AND ans.own=0 AND CAST(ans.timestamp AS INTEGER)>CAST(src.timestamp AS INTEGER) WHERE src.chat=r.chat AND src.id=json_extract(r.payload,'$.source_message_id') AND src.own<>0) THEN 1 ELSE 0 END AS replied FROM records r WHERE r.kind='work' AND json_extract(r.payload,'$.state') IN ('open','waiting','snoozed','proposed')").load::<Work>(&mut *c)?;
-        for r in work { if let Some(v) = work_loop(r, now)? { out.push(v) } }
+        for r in work { if let Some(v) = work_loop(r, now, zone)? { out.push(v) } }
         let last = sql_query("SELECT m.chat,m.id,m.text,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms,m.own,COALESCE(x.media_type,'') AS media,COALESCE(t.state,'') AS task FROM (SELECT DISTINCT chat FROM messages) j JOIN messages m ON m.rowid=(SELECT z.rowid FROM messages z WHERE z.chat=j.chat ORDER BY (CASE WHEN CAST(z.timestamp AS INTEGER)<100000000000 THEN CAST(z.timestamp AS INTEGER)*1000 ELSE CAST(z.timestamp AS INTEGER) END) DESC,z.own DESC,z.rowid DESC LIMIT 1) LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id LEFT JOIN conversation_tasks t ON t.chat=m.chat AND t.message_id=m.id").load::<Last>(&mut *c)?;
         out.extend(last.into_iter().filter(|r| crate::autopilot::private_chat(&r.chat)).filter_map(|r| chat_loop(r, now)));
     }
-    let zone = crate::companion::zone(st);
     if let Some(t) = chrono::DateTime::from_timestamp_millis(now) { out.extend(crate::anticipate::birthdays(st, t.with_timezone(&zone))?) }
     let open = out.iter().filter(|v| matches!(v["kind"].as_str(), Some("unanswered" | "silent"))).filter_map(|v| v["chat_jid"].as_str().map(str::to_owned)).collect::<HashSet<_>>();
     out.extend(crate::anticipate::quiet(st, now, &open)?);
     for v in out.iter_mut().filter(|v| v["person"].is_null() && (v["kind"] != "birthday" || v["chat_jid"] != "")) { v["person"] = json!(st.memory_contact_name(v["chat_jid"].as_str().unwrap_or(""))?) }
     mark(st, &mut out)?;
+    // This time is dealt with; the next one is another loop.
+    out.retain(|v| v["repeats"] != true || !matches!(v["state"].as_str(), Some("useful" | "dismissed")));
     out.sort_by_key(|v| (v["urgent"] != true, if matches!(v["kind"].as_str(), Some("unanswered" | "silent" | "quiet")) { 1 } else { 0 }, -v["at_ms"].as_i64().unwrap_or(0)));
     Ok(out)
 }
@@ -221,7 +260,7 @@ pub fn dismiss(st: &Store, key: &str, now: i64) -> Result<Value> {
     if outside(key) { note(st, key, "", "dismissed", "", now, 0)?; return Ok(json!({"dismissed":true})) }
     let v = open_loops(st, now)?.into_iter().find(|v| v["key"] == key).context("open loop already closed")?;
     note(st, key, v["chat_jid"].as_str().unwrap_or(""), "dismissed", "", now, 0)?;
-    Ok(json!({"dismissed":true}))
+    Ok(json!({"dismissed":true,"next":v["next"]}))
 }
 /// The owner says it is done: close the commitment, or the conversation.
 pub fn complete(st: &Store, key: &str, now: i64) -> Result<Value> {
@@ -229,10 +268,11 @@ pub fn complete(st: &Store, key: &str, now: i64) -> Result<Value> {
     if outside(key) { note(st, key, "", "useful", "", now, 0)?; return Ok(json!({"completed":true,"title":if key.starts_with("mail:") { "email" } else { "calendario" }})) }
     let v = open_loops(st, now)?.into_iter().find(|v| v["key"] == key).context("open loop already closed")?;
     let chat = v["chat_jid"].as_str().unwrap_or("");
-    if let Some(id) = v["work_id"].as_str() { st.save_record("work", Some(id), json!({"state":"done"}))?; }
+    if v["next"].is_string() { /* Only this time: the series goes on. */ }
+    else if let Some(id) = v["work_id"].as_str() { st.save_record("work", Some(id), json!({"state":"done"}))?; }
     else if let Some(id) = v["message_id"].as_str() { st.set_task(chat, id, "done", "")?; }
     note(st, key, chat, "useful", "", now, 0)?;
-    Ok(json!({"completed":true,"title":v["title"],"person":v["person"]}))
+    Ok(json!({"completed":true,"title":v["title"],"person":v["person"],"next":v["next"]}))
 }
 
 pub async fn run(s: Arc<App>) {
@@ -322,6 +362,35 @@ mod tests {
         assert!(pending(&open_loops(&st, now).unwrap(), now).is_empty());
         dismiss(&st, "conflict:abc1", now).unwrap();
         assert_eq!(feedback(&st, now).unwrap()["conflict"]["dismissed"], 1);
+    }
+    #[test]
+    fn a_repeating_reminder_comes_back_after_it_is_done() {
+        let st = store(); let tz = chrono_tz::Europe::Rome;
+        let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).unwrap();
+        // Monday and Thursday at nine, asked on a Tuesday, across the end of winter time.
+        let (repeat, first) = repeating("FREQ=WEEKLY;BYDAY=MO,TH", at("2027-03-23T09:00:00+01:00"), tz).unwrap();
+        assert_eq!(first, at("2027-03-25T09:00:00+01:00"));
+        assert_eq!(next(&repeat, tz, first.timestamp_millis()).unwrap(), at("2027-03-29T09:00:00+02:00"));
+        let id = st.save_record("work", None, json!({"title":"Innaffiare","owner":"me","state":"open","remind_at":first.to_rfc3339(),"repeat":repeat})).unwrap()["record_id"].as_str().unwrap().to_owned();
+        let open = |t: &str| open_loops(&st, at(t).timestamp_millis()).unwrap().into_iter().filter(|v| v["work_id"] == id.as_str()).collect::<Vec<_>>();
+        assert!(open("2027-03-24T12:00:00+01:00").is_empty());
+        let one = open("2027-03-25T09:01:00+01:00"); assert_eq!((one.len(), one[0]["kind"].as_str()), (1, Some("reminder")));
+        let now = at("2027-03-25T10:00:00+01:00").timestamp_millis();
+        assert!(complete(&st, one[0]["key"].as_str().unwrap(), now).unwrap()["next"].as_str().unwrap().starts_with("2027-03-29T09:00:00"));
+        assert!(open("2027-03-28T12:00:00+02:00").is_empty());
+        assert_eq!(open("2027-03-29T09:01:00+02:00").len(), 1);
+        assert_eq!(st.record("work", &id).unwrap()["data"]["state"], "open");
+    }
+    #[test]
+    fn the_last_time_closes_and_odd_rules_are_refused() {
+        let st = store(); let tz = chrono_tz::Europe::Rome; let now = chrono::Utc::now();
+        let (repeat, first) = repeating("RRULE:FREQ=DAILY;COUNT=1", (now - chrono::Duration::minutes(1)).fixed_offset(), tz).unwrap();
+        st.save_record("work", None, json!({"title":"Una volta","owner":"me","state":"open","remind_at":first.to_rfc3339(),"repeat":repeat})).unwrap();
+        let ms = now.timestamp_millis(); let v = open_loops(&st, ms).unwrap();
+        complete(&st, v[0]["key"].as_str().unwrap(), ms).unwrap();
+        assert_eq!(st.records("work", None, None, 10).unwrap()[0]["data"]["state"], "done");
+        for rule in ["", "FREQ=SECONDLY", "FREQ=DAILY;BYSECOND=1", "FREQ=DAILY\nEXRULE:FREQ=DAILY", "ogni giorno", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"] { assert!(repeating(rule, now.fixed_offset(), tz).is_err(), "{rule}") }
+        assert!(st.save_record("work", None, json!({"title":"x","owner":"me","state":"open","remind_at":now.to_rfc3339(),"repeat":{"rule":"FREQ=HOURLY","from":"2027-01-01T09:00:00"}})).is_err());
     }
     #[test]
     fn reminder_is_urgent_and_waits_for_nobody() {

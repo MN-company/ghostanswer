@@ -31,11 +31,22 @@ pub fn save_work(st:&Store,a:&Value)->Result<Value>{
     let changes=a["changes"].as_object().context("work changes required")?;
     ensure!(!changes.is_empty()&&changes.keys().all(|k|matches!(k.as_str(),"title"|"state"|"due_at"|"remind_at")),"invalid work changes");
     let mut data=a["changes"].clone();
+    if let Some(id)=id{follow_repeat(&st.record("work",id)?["data"],&mut data,crate::companion::zone(st))?;}
     if id.is_none(){data["owner"]=json!("me");data["state"]=json!("open");}
     if let Some(state)=data.get("state"){ensure!(state.as_str().is_some_and(|s|matches!(s,"open"|"waiting"|"done"|"skip"|"snoozed")),"invalid work state");}
     let saved=st.save_record("work",id,data)?;
     crate::events::publish("work");
     Ok(saved)
+}
+/// A new time for a repeating reminder moves the whole series; no time ends it.
+fn follow_repeat(old:&Value,data:&mut Value,tz:chrono_tz::Tz)->Result<()>{
+    let at=|v:&Value|v.as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok());
+    if old["repeat"].is_null()||data.get("remind_at").is_none(){return Ok(())}
+    let Some(new)=at(&data["remind_at"])else{data["repeat"]=Value::Null;return Ok(())};
+    // The dashboard sends back the time it was given, to the minute.
+    if at(&old["remind_at"]).is_some_and(|t|t.timestamp()/60==new.timestamp()/60){data["remind_at"]=old["remind_at"].clone();return Ok(())}
+    let (repeat,first)=crate::proactive::repeating(old["repeat"]["rule"].as_str().unwrap_or(""),new,tz)?;
+    data["repeat"]=repeat;data["remind_at"]=json!(first.to_rfc3339());Ok(())
 }
 #[derive(QueryableByName)]struct Record{#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=Text)]chat:String,#[diesel(sql_type=Text)]payload:String}
 #[derive(QueryableByName)]struct Count{#[diesel(sql_type=BigInt)]n:i64}
@@ -68,6 +79,19 @@ impl Store{
       }Ok(emitted)
     })
  }
+ /// The next time of what repeats. A series that is over closes a week after its last time.
+ fn next_reminders(&self)->Result<()>{
+   let tz=crate::companion::zone(self);
+   let rows={let mut c=self.read()?;sql_query("SELECT id,chat,payload FROM records WHERE kind='work' AND json_type(payload,'$.repeat')='object' AND json_extract(payload,'$.state') IN ('open','waiting','snoozed') AND julianday(json_extract(payload,'$.remind_at'))<=julianday('now')").load::<Record>(&mut *c)?};
+   for r in rows{
+     let d:Value=serde_json::from_str(&r.payload)?;let past=d["remind_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).map_or(0,|t|t.timestamp_millis());
+     match crate::proactive::next(&d["repeat"],tz,now()){
+       Some(at)=>{self.save_record("work",Some(&r.id),json!({"remind_at":at.to_rfc3339()}))?;},
+       None if past<now()-7*86_400_000=>{self.save_record("work",Some(&r.id),json!({"state":"done"}))?;},
+       None=>{}
+     }
+   }Ok(())
+ }
  /// Phone notification for a message Ghost started: WhatsApp stays silent for messages to oneself.
  pub(crate) fn companion_notice(&self,text:&str)->Result<()>{
    let id=crate::store::fingerprint("companion_notice",&json!({"at":now(),"text":text}));
@@ -75,10 +99,10 @@ impl Store{
    c.transaction::<_,anyhow::Error,_>(|c|emit(c,&id,"","companion_message",&json!({"type":"companion","title":text.chars().take(512).collect::<String>(),"internal_only":true})))?;Ok(())
  }
  fn claim_self(&self,j:&SelfJob)->Result<bool>{
-    let id=crate::store::fingerprint("self_command",&json!({"chat":j.chat,"id":j.id}));
+    let id=crate::store::fingerprint("self_command",&json!({"chat":j.origin(),"id":j.id}));
     let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
     #[derive(QueryableByName)]struct Manual{#[diesel(sql_type=BigInt)]n:i64}
-    let manual=sql_query("SELECT COUNT(*) AS n FROM messages m WHERE m.chat=? AND m.id=? AND m.own=1 AND m.text=? AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'')").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).bind::<Text,_>(&j.text).get_result::<Manual>(&mut *c)?.n;
+    let manual=sql_query("SELECT COUNT(*) AS n FROM messages m WHERE m.chat=? AND m.id=? AND m.own=1 AND m.text=? AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'')").bind::<Text,_>(j.origin()).bind::<Text,_>(&j.id).bind::<Text,_>(&j.text).get_result::<Manual>(&mut *c)?.n;
     if manual!=1||crate::self_context::generated(&mut *c,&j.text)?{return Ok(false)}
     if let Some(marker)=&j.media_marker{if crate::self_context::generated(&mut *c,marker)?{return Ok(false)}}
     Ok(sql_query("INSERT OR IGNORE INTO organizer_events(id,state,created_ms) VALUES(?,'claimed',?)").bind::<Text,_>(&id).bind::<BigInt,_>(now()).execute(&mut *c)?==1)
@@ -90,13 +114,17 @@ pub async fn run(s:Arc<App>){
  loop{
   tick.tick().await;if !s.client_running.load(Ordering::Acquire){return}
   if s.store.pause().unwrap_or(true){continue}
+  let _=crate::claude_tasks::tick(&s).await;
   let st=s.store.clone();
  let _=tokio::task::spawn_blocking(move||->Result<()>{
-    if settings(&st)["reminders_enabled"]==true&&st.reminder_tick()?>0{crate::events::publish("work");}Ok(())
+    if settings(&st)["reminders_enabled"]==true&&st.reminder_tick()?>0{crate::events::publish("work");}st.next_reminders()
   }).await;
  }
 }
-pub struct SelfJob{pub chat:String,pub id:String,pub text:String,pub media_kind:String,pub media_marker:Option<String>,pub quoted:Option<String>,pub timestamp_ms:i64}
+/// `chat` is the owner's own chat, where Ghost answers. `group` is set when the owner
+/// called Ghost from a group: the message, what it quotes and its file are there.
+pub struct SelfJob{pub chat:String,pub group:Option<String>,pub id:String,pub text:String,pub media_kind:String,pub media_marker:Option<String>,pub quoted:Option<String>,pub timestamp_ms:i64}
+impl SelfJob{pub fn origin(&self)->&str{self.group.as_deref().unwrap_or(&self.chat)}}
 pub fn owner_chat(client:&whatsapp_rust::Client,chat:&str)->bool{
  let Some((id,domain))=chat.split_once('@')else{return false};
  if id.is_empty()||!id.bytes().all(|b|b.is_ascii_digit()){return false}
@@ -183,7 +211,7 @@ pub(crate) fn stage_draft(s:&Arc<App>,self_chat:&str,target:&str,text:&str,fp:&s
 fn spoken_text(content:&str)->Result<String>{
  let spoken=content.split_whitespace().collect::<Vec<_>>().join(" ");
  ensure!(spoken!="[UNINTELLIGIBLE]"&&crate::command_engine::free_text(&spoken),"unintelligible voice note");
- ensure!(!matches!(crate::command_engine::word(&spoken),Some(Word::Send|Word::Delete|Word::Add)),"typed confirmation required");Ok(spoken)
+ ensure!(!matches!(crate::command_engine::word(&spoken),Some(Word::Send|Word::Delete|Word::Add|Word::Move)),"typed confirmation required");Ok(spoken)
 }
 /// The whole answer, so that the preview the owner confirms is exactly what was shown.
 pub(crate) fn stage_forget(st:&Store,self_chat:&str,id:&str,lead:&str)->Result<String>{
@@ -193,13 +221,13 @@ pub(crate) fn stage_forget(st:&Store,self_chat:&str,id:&str,lead:&str)->Result<S
  let ask=format!("Elimino questo ricordo?\n«{shown}»\nScrivi elimina per confermare. I messaggi originali e i backup restano.");
  let lead=lead.chars().take(800).collect::<String>();
  let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim())};
- st.stage_self_forget(self_chat,kind,id,&crate::store::fingerprint("memory_forget",&r),&preview)?;Ok(preview)
+ st.drop_self_preview(self_chat,"change")?;st.stage_self_forget(self_chat,kind,id,&crate::store::fingerprint("memory_forget",&r),&preview)?;Ok(preview)
 }
 /// "Dentista", Thursday at three: shown with what it collides with, saved in the
 /// calendar only after the owner writes "aggiungi".
 pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->Result<String>{
  let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim())};
- if !crate::plugins::may_book(&s.store){return Ok(join("Per aggiungere impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge impegni: Dopo il tuo ok»."))}
+ if !crate::plugins::may_book(&s.store){return Ok(join("Per aggiungere impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge, sposta ed elimina impegni: Dopo il tuo ok»."))}
  let Ok((title,from,to))=event_times(a,now())else{return Ok(join("Per segnarlo mi servono il titolo, il giorno e l'ora."))};
  let Some((alias,name))=crate::calendar::writable(&s.calendar).await.ok().and_then(|l|pick_calendar(&l,a["calendar"].as_str().unwrap_or(""),s.store.dash_setting("event_calendar").ok().as_ref().and_then(Value::as_str)))else{return Ok(join("Non riesco ad aprire il calendario iCloud: controllalo nella pagina Plugin."))};
  let Ok(busy)=crate::calendar::availability(&s.calendar,from.to_utc(),to.to_utc()).await else{return Ok(join("Non riesco a controllare se in quell'ora sei libero, quindi non lo segno. Riprova tra poco."))};
@@ -210,8 +238,83 @@ pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->
  let clash=if taken{let with=crate::calendar::titles_between(&crate::calendar::private_agenda(&s.calendar).await,&x.format("%Y-%m-%d %H:%M").to_string(),&y.format("%Y-%m-%d %H:%M").to_string());if with.is_empty(){"\nAttenzione: in quell'ora risulti già occupato.".into()}else{format!("\nAttenzione: in quell'ora hai già {with}.")}}else{String::new()};
  let ask=format!("Aggiungo al calendario{}:\n«{title}», {} {}{}{}{clash}\nScrivi aggiungi per confermare, oppure dimmi cosa cambiare.",if name.is_empty(){String::new()}else{format!(" «{name}»")},crate::companion::weekday(x.date_naive()),x.format("%d/%m/%Y dalle %H:%M"),if x.date_naive()==y.date_naive(){format!(" alle {}",y.format("%H:%M"))}else{format!(" al {}",y.format("%d/%m alle %H:%M"))},if place.is_empty(){String::new()}else{format!(", {place}")});
  let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim().chars().take(800).collect::<String>())};
- s.store.stage_self_event(self_chat,&event_item(&saved),&preview)?;Ok(preview)
+ s.store.stage_self_event(self_chat,"event",&event_item(&saved),&preview)?;Ok(preview)
 }
+/// Move or delete one appointment of the calendar: shown as it is and as it would be,
+/// done only after the owner writes "sposta" or "elimina".
+pub(crate) async fn stage_change(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->Result<String>{
+ let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim().chars().take(800).collect::<String>())};
+ if !crate::plugins::may_book(&s.store){return Ok(join("Per cambiare gli impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge, sposta ed elimina impegni: Dopo il tuo ok»."))}
+ let e=match crate::calendar::find(&s.calendar,a["ref"].as_str().unwrap_or("")).await{Ok(e)=>e,Err(e)=>return Ok(join(match e.to_string().as_str(){
+  "event repeats"=>"Questo impegno si ripete: per non toccare tutta la serie cambialo tu dal calendario.",
+  "event has guests"=>"A questo impegno ci sono altri invitati e il calendario li avviserebbe: cambialo tu da lì.",
+  "event unknown"|"event changed"=>"Non trovo quell'impegno nel calendario: dimmi il titolo e il giorno.",
+  _=>"Non riesco ad aprire quell'impegno nel calendario: riprova tra poco."}))};
+ let tz=crate::companion::zone(&s.store);
+ let delete=a["type"]=="delete_event";
+ let (from,to)=if delete{(e.from,e.to)}else{match new_time(a,&e,now()){Ok(t)=>t,Err(_)=>return Ok(join("Per spostarlo mi servono il nuovo giorno e la nuova ora."))}};
+ let old=span(e.from,e.to,e.all_day,tz);
+ let ask=if delete{format!("Elimino dal calendario:\n«{}», {old}\nScrivi elimina per confermare.",e.title)}else{
+  let Ok(busy)=crate::calendar::availability(&s.calendar,from,to).await else{return Ok(join("Non riesco a controllare se in quell'ora sei libero, quindi non lo sposto. Riprova tra poco."))};
+  let (x,y)=(from.with_timezone(&tz),to.with_timezone(&tz));
+  // The appointment itself may be what makes that time busy.
+  let clash=if e.all_day||busy["busy"].as_array().is_none_or(|b|b.is_empty()){String::new()}else{
+   let mut week=crate::calendar::week_from(&s.calendar,&x.format("%Y-%m-%d").to_string(),tz).await.unwrap_or_default();
+   if let Some(l)=week["events"].as_array_mut(){l.retain(|v|v["id"]!=a["ref"]);}
+   let with=crate::calendar::titles_between(&week,&x.format("%Y-%m-%d %H:%M").to_string(),&y.format("%Y-%m-%d %H:%M").to_string());
+   if !with.is_empty(){format!("\nAttenzione: in quell'ora hai già {with}.")}else if from<e.to&&to>e.from{String::new()}else{"\nAttenzione: in quell'ora risulti già occupato.".into()}};
+  format!("Sposto «{}»\nda {old}\na {}{clash}\nScrivi sposta per confermare, oppure dimmi cosa cambiare.",e.title,span(from,to,e.all_day,tz))};
+ let kind=if delete{"delete"}else{"move"};
+ let mut plan=json!({"kind":kind,"url":e.url,"etag":e.etag,"title":e.title,"from":from.to_rfc3339(),"to":to.to_rfc3339(),"at":now()});
+ plan["id"]=json!(crate::store::fingerprint("event_change",&plan));
+ let preview=join(&ask);
+ s.store.dash_save("event_change",&plan)?;s.store.drop_self_preview(self_chat,"forget")?;
+ s.store.stage_self_event(self_chat,"change",&change_item(&plan),&preview)?;Ok(preview)
+}
+fn change_item(plan:&Value)->String{format!("{}:{}",plan["kind"].as_str().unwrap_or(""),plan["id"].as_str().unwrap_or(""))}
+fn waits_for(st:&Store,self_chat:&str,kind:&str)->Result<bool>{Ok(st.pending_self_event(self_chat,"change")?.is_some_and(|i|i.split(':').next()==Some(kind)))}
+/// As long as before unless the owner says how long; a whole day moves by whole days.
+fn new_time(a:&Value,e:&crate::calendar::Kept,now:i64)->Result<(chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>{
+ use chrono::TimeZone;
+ let at=chrono::DateTime::parse_from_rfc3339(a["at"].as_str().unwrap_or("").trim())?;
+ if e.all_day{
+  let rome=chrono_tz::Europe::Rome;let day=|t:chrono::DateTime<chrono::Utc>|t.with_timezone(&rome).date_naive();
+  let midnight=|d:chrono::NaiveDate|rome.from_local_datetime(&d.and_hms_opt(0,0,0).unwrap()).earliest().map(|t|t.to_utc()).context("ambiguous time");
+  let first=at.date_naive();ensure!(first>=day(chrono::DateTime::from_timestamp_millis(now).context("time")?),"invalid event day");
+  return Ok((midnight(first)?,midnight(first+(day(e.to)-day(e.from)))?))
+ }
+ let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now)?.to_utc();
+ let long=match a["hours"].as_f64().filter(|h|*h>0.0){Some(h)=>{ensure!(h<=24.0*14.0,"invalid event length");chrono::Duration::minutes((h*60.0).round().max(5.0) as i64)},None=>e.to-e.from};
+ Ok((from,from+long))
+}
+fn span(from:chrono::DateTime<chrono::Utc>,to:chrono::DateTime<chrono::Utc>,all_day:bool,tz:chrono_tz::Tz)->String{
+ use crate::companion::weekday;
+ if all_day{
+  let day=|t:chrono::DateTime<chrono::Utc>|t.with_timezone(&chrono_tz::Europe::Rome).date_naive();let (a,b)=(day(from),day(to)-chrono::Duration::days(1));
+  return if b<=a{format!("{} {}, tutto il giorno",weekday(a),a.format("%d/%m/%Y"))}else{format!("{} {} fino a {} {}",weekday(a),a.format("%d/%m/%Y"),weekday(b),b.format("%d/%m/%Y"))}
+ }
+ let (x,y)=(from.with_timezone(&tz),to.with_timezone(&tz));
+ format!("{} {}{}",weekday(x.date_naive()),x.format("%d/%m/%Y dalle %H:%M"),if x.date_naive()==y.date_naive(){format!(" alle {}",y.format("%H:%M"))}else{format!(" al {}",y.format("%d/%m alle %H:%M"))})
+}
+async fn confirm_change(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
+ let Some(item)=s.store.pending_self_event(&j.chat,"change")?else{return Ok(None)};
+ ensure!(!s.store.pause()?,"self chat paused");
+ let plan=s.store.dash_setting("event_change")?;
+ if change_item(&plan)!=item||!s.store.take_self_event(&j.chat,"change",&item,j.timestamp_ms)?{return Ok(Some("Non ho cambiato nulla: chiedimelo di nuovo.".into()))}
+ let title=plan["title"].as_str().unwrap_or("").trim_end_matches('.');let delete=plan["kind"]=="delete";
+ let done=crate::calendar::change(s,&plan).await;
+ Ok(Some(match done.as_ref().map_err(|e|e.to_string()){
+  Ok(&"accepted")=>{
+   // An appointment Ghost had added is also in the archive.
+   if let Some(id)=plan["url"].as_str().and_then(|u|u.rsplit('/').next()).and_then(|f|f.strip_suffix(".ics")).filter(|id|s.store.record("meeting",id).is_ok()){let _=s.store.save_record("meeting",Some(id),if delete{json!({"state":"cancelled"})}else{json!({"start":plan["from"],"end":plan["to"]})});}
+   if delete{format!("Eliminato dal calendario: {title}.")}else{format!("Spostato: {title}.")}},
+  Ok(&"changed")=>CHANGED_EVENT.into(),Err(e) if e=="event changed"=>CHANGED_EVENT.into(),
+  Ok(&"failed")=>"Questo calendario non accetta modifiche: cambialo tu da lì.".into(),
+  Ok(_)=>"Non so se il calendario ha registrato la modifica, quindi non riprovo: controlla prima lì.".into(),
+  Err(_)=>"Non sono riuscito a cambiarlo: controlla il calendario nella pagina Plugin.".into()
+ }))
+}
+const CHANGED_EVENT:&str="Nel frattempo l'impegno è cambiato nel calendario, quindi non l'ho toccato. Se lo vuoi ancora, chiedimelo di nuovo.";
 fn event_item(r:&Value)->String{format!("{}:{}",r["record_id"].as_str().unwrap_or(""),r["updated_ms"])}
 /// Title, start and end. An hour long when the owner does not say.
 fn event_times(a:&Value,now:i64)->Result<(String,chrono::DateTime<chrono::FixedOffset>,chrono::DateTime<chrono::FixedOffset>)>{
@@ -227,11 +330,11 @@ fn pick_calendar(all:&[(String,String)],asked:&str,last:Option<&str>)->Option<(S
  all.iter().find(|(_,n)|!asked.is_empty()&&n.to_lowercase()==asked).or_else(||all.iter().find(|(a,_)|Some(a.as_str())==last)).or_else(||all.first()).cloned()
 }
 async fn confirm_event(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
- let Some(item)=s.store.pending_self_event(&j.chat)?else{return Ok(None)};
+ let Some(item)=s.store.pending_self_event(&j.chat,"event")?else{return Ok(None)};
  ensure!(!s.store.pause()?,"self chat paused");
  let (id,_)=item.split_once(':').context("event item")?;
  let r=s.store.record("meeting",id)?;
- if event_item(&r)!=item||!s.store.take_self_event(&j.chat,&item,j.timestamp_ms)?{return Ok(Some("Non ho aggiunto nulla: chiedimelo di nuovo.".into()))}
+ if event_item(&r)!=item||!s.store.take_self_event(&j.chat,"event",&item,j.timestamp_ms)?{return Ok(Some("Non ho aggiunto nulla: chiedimelo di nuovo.".into()))}
  let d=&r["data"];
  s.store.save_record("meeting",Some(id),json!({"state":"confirmed"}))?;
  let done=crate::workspace::invoke(s.clone(),"copilot_save",json!({"kind":"meeting","record_id":id,"data":{"calendar_booking":{"confirmed_by_user":true,"calendar_alias":d["calendar_alias"],"request_id":format!("event-{id}"),"overlap_shown":d["overlap_shown"]}}})).await;
@@ -247,8 +350,12 @@ async fn confirm_event(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
 }
 /// The words that need no model. None: the message is ordinary language.
 async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
+ if j.group.is_some()&&matches!(crate::command_engine::word(text),Some(Word::Send|Word::Delete|Word::Add|Word::Move)){return Ok(Some("Le conferme valgono solo qui, non dai gruppi: scrivimi in questa chat «invia», «aggiungi», «sposta» o «elimina».".into()))}
  Ok(Some(match crate::command_engine::word(text){
   Some(Word::Send)=>confirm_draft(s,j).await?,
+  Some(Word::Delete) if waits_for(&s.store,&j.chat,"delete")?=>return confirm_change(s,j).await,
+  Some(Word::Move) if waits_for(&s.store,&j.chat,"move")?=>return confirm_change(s,j).await,
+  Some(Word::Move)=>return Ok(None),
   Some(Word::Delete)=>{
    let Some(id)=s.store.pending_self_forget(&j.chat)?else{return Ok(None)};
    ensure!(!s.store.pause()?,"self chat paused");
@@ -262,22 +369,30 @@ async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
   None=>return Ok(None)
  }))
 }
+/// Who reads an answer.
+enum Reply{Owner(String),Group(String)}
 /// None: the owner wants Ghost only when called, and this message does not call it.
-async fn respond(s:&Arc<App>,j:&SelfJob,only_when_called:bool)->Result<Option<String>>{
+async fn respond(s:&Arc<App>,j:&SelfJob,only_when_called:bool)->Result<Option<Reply>>{
  use crate::command_engine::{called,only_called,plain};
  let mut attachment=None;let mut text=j.text.clone();
  if !j.media_kind.is_empty(){
   ensure!(!s.store.pause()?&&owner_chat(&s.client,&j.chat),"self chat unavailable");
-  let evidence=crate::documents::attachment_evidence(s,&json!({"chat_jid":j.chat,"message_id":j.id}),None).await;
+  let evidence=crate::documents::attachment_evidence(s,&json!({"chat_jid":j.origin(),"message_id":j.id}),None).await;
   if j.media_kind=="audio"{
    let heard=evidence.and_then(|e|Ok(e["interpretation"].as_str().context("self attachment unavailable")?.to_owned()));
    if only_when_called&&!heard.as_ref().is_ok_and(|t|called(t)){return Ok(None)}
    text=spoken_text(&heard?)?;
   }else{attachment=Some(evidence?["interpretation"].as_str().context("self attachment unavailable")?.to_owned());}
  }
- if attachment.is_none(){if let Some(done)=exact_word(s,j,&text).await?{return Ok(Some(done))}}
- let ask=if only_called(&text)&&attachment.is_some(){"Guarda questo allegato: dimmi in breve cosa contiene e cosa mi conviene farne."}else if only_called(&text)&&j.quoted.is_some(){"Guarda il messaggio a cui sto rispondendo: dimmi in breve cosa contiene e cosa mi conviene farne."}else{plain(&text)};
- crate::companion::answer(s,j,ask,attachment.as_deref()).await.map(Some)
+ if attachment.is_none(){if let Some(done)=exact_word(s,j,&text).await?{return Ok(Some(Reply::Owner(done)))}}
+ let public=j.group.is_some()&&!crate::command_engine::in_private(&text);
+ let ask=if only_called(&text)&&attachment.is_some(){"Guarda questo allegato: dimmi in breve cosa contiene e cosa mi conviene farne."}else if only_called(&text)&&j.quoted.is_some(){"Guarda il messaggio a cui sto rispondendo: dimmi in breve cosa contiene e cosa mi conviene farne."}else if only_called(&text)&&public{"Guarda gli ultimi messaggi di questo gruppo: riassumi in breve di cosa si parla."}else if only_called(&text)&&j.group.is_some(){"Guarda gli ultimi messaggi di questo gruppo: dimmi in breve di cosa si parla e se serve qualcosa da me."}else{plain(&text)};
+ if public{match crate::companion::answer_group(s,j,ask,attachment.as_deref()).await{
+  // It takes something that is not for the group: the owner gets it here, unless the order was to answer there.
+  Err(e) if e.to_string()=="nothing_for_the_group"&&!crate::command_engine::aloud(&text)=>{}
+  answer=>return answer.map(|x|Some(Reply::Group(x)))
+ }}
+ crate::companion::answer(s,j,ask,attachment.as_deref()).await.map(|x|Some(Reply::Owner(x)))
 }
 /// With "only when called" on, a written "invia" or "elimina" still answers what Ghost has just shown.
 fn addressed(st:&Store,j:&SelfJob)->Result<bool>{
@@ -285,8 +400,9 @@ fn addressed(st:&Store,j:&SelfJob)->Result<bool>{
  if !j.media_kind.is_empty(){return Ok(false)}
  Ok(match crate::command_engine::word(&j.text){
   Some(Word::Send)=>st.self_focus(&j.chat)?.is_some_and(|f|f["draft_id"].as_str().is_some_and(|d|!d.is_empty()))||!st.side_drafts(&j.chat)?.is_empty(),
-  Some(Word::Delete)=>st.pending_self_forget(&j.chat)?.is_some(),
-  Some(Word::Add)=>st.pending_self_event(&j.chat)?.is_some(),
+  Some(Word::Delete)=>st.pending_self_forget(&j.chat)?.is_some()||waits_for(st,&j.chat,"delete")?,
+  Some(Word::Move)=>waits_for(st,&j.chat,"move")?,
+  Some(Word::Add)=>st.pending_self_event(&j.chat,"event")?.is_some(),
   _=>false
  })
 }
@@ -294,31 +410,62 @@ fn failure(reason:&str)->&'static str{match reason{
  "provider_auth"|"provider_configuration"=>"Non riesco a usare l'AI: controlla la chiave nella pagina Plugin.",
  "provider_rate_limit"|"provider_unavailable"|"provider_timeout"|"provider_transport"=>"L'AI non risponde in questo momento. Riprova tra poco.",
  "provider_budget"|"monetary_budget_exhausted"=>"Il budget AI che hai impostato è esaurito.",
+ "nothing_for_the_group"=>"Nel gruppo non ho scritto nulla: dai soli messaggi del gruppo non so rispondere. Se me lo chiedi qui posso usare anche il resto.",
  "credential_like_input"=>"Qui dentro sembra esserci una password o un codice: non lo mando al modello.",
  "typed confirmation required"=>"Per inviare, aggiungere o eliminare serve la parola scritta, non un vocale.",
  "unintelligible voice note"=>"Non ho capito il vocale. Me lo ripeti o me lo scrivi?",
  _=>"Non ci sono riuscito. Riprova con altre parole."
 }}
+/// The answer for the group. Returns what to tell the owner when it did not go.
+async fn say_in_group(s:&Arc<App>,j:&SelfJob,reply:&str)->Option<&'static str>{
+ match crate::group::say(s,j.origin(),&j.id,reply,j.media_kind.is_empty()).await{Ok(true)=>None,Ok(false)=>Some("Non so se la mia risposta è arrivata nel gruppo: controlla lì prima di richiedermela."),Err(_)=>Some("Non sono riuscito a scrivere nel gruppo.")}
+}
 pub async fn run_self(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<SelfJob>){
- while let Some(j)=rx.recv().await{
-  if !owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-crate::live_queue::FRESH_MS||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
-  // Only process a real, already materialized owner message in the exact self chat.
-  let mut found=false;for _ in 0..20{if let Ok(v)=s.store.context(&j.id,Some(&j.chat),0,0){let m=&v["message"];let media_ok=if j.media_kind.is_empty(){m["media_type"]==""&&j.media_marker.is_none()}else{let actual=m["media_type"].as_str().unwrap_or("");let kind_ok=actual==j.media_kind||(j.media_kind=="audio"&&matches!(actual,"voice"|"ptt"));kind_ok&&j.media_marker.as_ref().is_some_and(|marker|s.store.descriptor(&j.chat,&j.id).is_ok_and(|d|d.self_marker()==*marker))};if m["is_from_me"]==true&&m["content"]==j.text&&media_ok{found=true;break}}tokio::time::sleep(std::time::Duration::from_millis(100)).await;}
-  let only_when_called=settings(&s.store)["only_when_called"]==true;
+ while let Some(mut j)=rx.recv().await{
+  if j.group.is_none()&&!owner_chat(&s.client,&j.chat)||j.timestamp_ms<now()-crate::live_queue::FRESH_MS||j.timestamp_ms>now()+5000||!s.writes||!s.connected.load(Ordering::Acquire){continue}
+  // Only process a real, already materialized owner message in the exact self chat or group.
+  let mut found=false;for _ in 0..20{if let Ok(v)=s.store.context(&j.id,Some(j.origin()),0,0){let m=&v["message"];let media_ok=if j.media_kind.is_empty(){m["media_type"]==""&&j.media_marker.is_none()}else{let actual=m["media_type"].as_str().unwrap_or("");let kind_ok=actual==j.media_kind||(j.media_kind=="audio"&&matches!(actual,"voice"|"ptt"));kind_ok&&j.media_marker.as_ref().is_some_and(|marker|s.store.descriptor(j.origin(),&j.id).is_ok_and(|d|d.self_marker()==*marker))};if m["is_from_me"]==true&&m["content"]==j.text&&media_ok{found=true;break}}tokio::time::sleep(std::time::Duration::from_millis(100)).await;}
+  // In a group the message is here only because it calls Ghost by name.
+  let only_when_called=j.group.is_none()&&settings(&s.store)["only_when_called"]==true;
   if !found||only_when_called&&!addressed(&s.store,&j).unwrap_or(false)||!s.store.claim_self(&j).unwrap_or(false){continue}
-  let _=s.store.dash_save("companion_chat",&json!(j.chat));
-  let reply=match respond(&s,&j,only_when_called).await{Ok(Some(x))=>x,Ok(None)=>continue,Err(e)=>failure(&e.to_string()).into()};
+  if j.group.is_some(){let Some(own)=crate::companion::own_chat(&s)else{continue};j.chat=own;}else{let _=s.store.dash_save("companion_chat",&json!(j.chat));}
+  let answer=respond(&s,&j,only_when_called).await;
+  let(reply,shared)=match answer{Ok(Some(Reply::Owner(x)))=>(x,false),Ok(Some(Reply::Group(x)))=>(x,true),Ok(None)=>continue,Err(e)=>(failure(&e.to_string()).into(),false)};
   if !owner_chat(&s.client,&j.chat){continue}
   // A global pause blocks all outbound messages, including the acknowledgment.
   // Persist the word and expose the state in the dashboard. "riprendi" remains
   // receivable while paused, but no other outbound gate is bypassed.
   if s.store.pause().unwrap_or(true){continue}
+  if j.group.is_some(){
+   // The answer does not appear where the owner wrote, so the phone gets a notice as well.
+   let text=if shared{match say_in_group(&s,&j,&reply).await{Some(problem)=>problem.to_owned(),None=>continue}}else{reply};
+   let _=crate::companion::say(&s,&j.chat,&text,&[]).await;continue
+  }
   let id=crate::store::fingerprint("self_response",&json!({"chat":j.chat,"id":j.id}));
   let mut text=String::from(crate::command_engine::PREFIX);for ch in reply.chars(){if text.len()+ch.len_utf8()>4800{break}text.push(ch)}
   if let Ok(result)=crate::send(axum::extract::State(s.clone()),axum::Json(crate::Send{request_id:id,recipient:j.chat.clone(),text:text.clone(),mentioned_jids:None,quoted_message_id:None})).await{if result.0["state"]=="accepted"{let _=s.store.self_preview_accepted(&j.chat,&text);}}
  }
 }
 #[cfg(test)]mod tests{use super::*;
+#[test]fn a_repeating_reminder_notifies_each_time_and_can_be_edited(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let tz=chrono_tz::Europe::Rome;
+let first=chrono::Utc::now()-chrono::Duration::minutes(1);let (repeat,at)=crate::proactive::repeating("FREQ=DAILY",first.fixed_offset(),tz).unwrap();
+let r=s.save_record("work",None,json!({"title":"Pillola","owner":"me","state":"open","remind_at":at.to_rfc3339(),"repeat":repeat})).unwrap();let id=r["record_id"].as_str().unwrap();
+assert_eq!(s.reminder_tick().unwrap(),1);s.next_reminders().unwrap();assert_eq!(s.reminder_tick().unwrap(),0);
+let next=|s:&Store|chrono::DateTime::parse_from_rfc3339(s.record("work",id).unwrap()["data"]["remind_at"].as_str().unwrap()).unwrap();
+assert!(next(&s)>chrono::Utc::now()&&next(&s)<=chrono::Utc::now()+chrono::Duration::hours(25));
+let same=next(&s).to_utc().format("%Y-%m-%dT%H:%M:00.000Z").to_string();
+let v=save_work(&s,&json!({"record_id":id,"changes":{"title":"Pillola blu","due_at":null,"remind_at":same}})).unwrap();assert_eq!((v["data"]["title"].as_str(),v["data"]["repeat"]["from"].clone()),(Some("Pillola blu"),r["data"]["repeat"]["from"].clone()));
+let v=save_work(&s,&json!({"record_id":id,"changes":{"remind_at":"2099-01-01T07:30:00Z"}})).unwrap();assert_eq!(v["data"]["repeat"]["from"],"2099-01-01T08:30:00");
+assert!(save_work(&s,&json!({"record_id":id,"changes":{"remind_at":null}})).unwrap()["data"]["repeat"].is_null());}
+#[test]fn a_moved_event_keeps_its_length_and_elimina_means_the_last_thing_shown(){
+let e=|from:&str,to:&str,all_day:bool|crate::calendar::Kept::sample(from,to,all_day);let n=chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z").unwrap().timestamp_millis();
+let (a,b)=new_time(&json!({"at":"2027-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n).unwrap();assert_eq!(span(a,b,false,chrono_tz::Europe::Rome),"sabato 09/01/2027 dalle 16:00 alle 17:30");
+let (a,b)=new_time(&json!({"at":"2027-03-28T10:00:00+02:00"}),&e("2027-01-07T23:00:00Z","2027-01-08T23:00:00Z",true),n).unwrap();assert_eq!(span(a,b,true,chrono_tz::Europe::Rome),"domenica 28/03/2027, tutto il giorno");
+assert!(new_time(&json!({"at":"2020-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n).is_err());
+let s=Store::open(std::path::Path::new(":memory:")).unwrap();let r=s.save_record("memory",None,json!({"text":"Preferisce il treno"})).unwrap();let me="123@lid";
+s.stage_self_event(me,"change","delete:1","anteprima").unwrap();assert!(waits_for(&s,me,"delete").unwrap()&&!waits_for(&s,me,"move").unwrap());
+stage_forget(&s,me,r["record_id"].as_str().unwrap(),"").unwrap();assert!(!waits_for(&s,me,"delete").unwrap()&&s.pending_self_forget(me).unwrap().is_some());
+s.drop_self_preview(me,"forget").unwrap();assert!(s.pending_self_forget(me).unwrap().is_none());}
 #[test]fn reminders_emit_once(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let at=(chrono::Utc::now()-chrono::Duration::minutes(1)).to_rfc3339();s.save_record("work",None,json!({"title":"fixture reminder","owner":"me","state":"open","remind_at":at})).unwrap();assert_eq!(s.reminder_tick().unwrap(),1);assert_eq!(s.reminder_tick().unwrap(),0);s.companion_notice("Luca aspetta una risposta").unwrap();assert_eq!(s.records("notification",None,None,100).unwrap().len(),2);}
 #[test]fn configuration_is_explicit(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();assert!(configure(&s,&json!({"reminders_enabled":true})).is_err());assert!(configure(&s,&json!({"confirmed_by_user":true,"digest_hour":25})).is_err());assert_eq!(configure(&s,&json!({"confirmed_by_user":true,"digest_hour":9})).unwrap()["settings"]["digest_hour"],9);}
 }
@@ -338,16 +485,16 @@ pub async fn run_self(s:Arc<App>,mut rx:tokio::sync::mpsc::Receiver<SelfJob>){
 }
 
 #[cfg(test)]mod self_media_tests{use super::*;#[test]fn audio_never_confirms(){for x in ["invia"," Invia. ","Ghost, elimina","Bea, elimina","aggiungi","[UNINTELLIGIBLE]",""]{assert!(spoken_text(x).is_err());}assert_eq!(spoken_text("Dille che arrivo domani").unwrap(),"Dille che arrivo domani");}
-fn typed(text:&str)->SelfJob{SelfJob{chat:"123@lid".into(),id:"a".into(),text:text.into(),media_kind:"".into(),media_marker:None,quoted:None,timestamp_ms:now()+1000}}
+fn typed(text:&str)->SelfJob{SelfJob{chat:"123@lid".into(),group:None,id:"a".into(),text:text.into(),media_kind:"".into(),media_marker:None,quoted:None,timestamp_ms:now()+1000}}
 #[test]fn when_called_only_the_name_or_a_pending_confirmation_counts(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();assert_eq!(settings(&s)["only_when_called"],false);assert_eq!(configure(&s,&json!({"confirmed_by_user":true,"only_when_called":true})).unwrap()["settings"]["only_when_called"],true);
 for x in ["chi mi aspetta?","invia","elimina","fermati"]{assert!(!addressed(&s,&typed(x)).unwrap(),"{x}");}for x in ["Ghost chi mi aspetta?","ciao @Ghost","/ghost fermati","Bea chi mi aspetta?","ciao @Bea","/bea fermati"]{assert!(addressed(&s,&typed(x)).unwrap(),"{x}");}
 s.set_self_focus("123@lid","456@lid").unwrap();assert!(!addressed(&s,&typed("invia")).unwrap());s.stage_self_draft("123@lid","456@lid","draft-a","fp","anteprima").unwrap();assert!(addressed(&s,&typed("Invia!")).unwrap());assert!(!addressed(&s,&typed("ok")).unwrap());}
 #[test]fn an_event_is_added_only_after_it_was_shown_as_it_is(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();
 let r=s.save_record("meeting",None,json!({"title":"Dentista","start":"2099-01-08T15:00:00+01:00","end":"2099-01-08T16:00:00+01:00","state":"proposed"})).unwrap();let item=event_item(&r);
-assert!(!addressed(&s,&typed("aggiungi")).unwrap());s.stage_self_event("123@lid",&item,"anteprima").unwrap();assert!(addressed(&s,&typed("aggiungi")).unwrap());
-assert!(!s.take_self_event("123@lid",&item,now()+1000).unwrap());s.self_preview_accepted("123@lid","Ghost — anteprima").unwrap();
-assert!(!s.take_self_event("123@lid","altro:1",now()+1000).unwrap()&&!s.take_self_event("123@lid",&item,now()-1000).unwrap());
-assert!(s.take_self_event("123@lid",&item,now()+1000).unwrap()&&s.pending_self_event("123@lid").unwrap().is_none());}
+assert!(!addressed(&s,&typed("aggiungi")).unwrap());s.stage_self_event("123@lid","event",&item,"anteprima").unwrap();assert!(addressed(&s,&typed("aggiungi")).unwrap());
+assert!(!s.take_self_event("123@lid","event",&item,now()+1000).unwrap());s.self_preview_accepted("123@lid","Ghost — anteprima").unwrap();
+assert!(!s.take_self_event("123@lid","event","altro:1",now()+1000).unwrap()&&!s.take_self_event("123@lid","event",&item,now()-1000).unwrap());
+assert!(s.take_self_event("123@lid","event",&item,now()+1000).unwrap()&&s.pending_self_event("123@lid","event").unwrap().is_none());}
 #[test]fn an_event_needs_a_title_and_a_future_time(){let t=now();let at=chrono::DateTime::from_timestamp_millis(t+86_400_000).unwrap().to_rfc3339();
 let (title,a,b)=event_times(&json!({"text":" Dentista ","at":at}),t).unwrap();assert_eq!((title.as_str(),(b-a).num_minutes()),("Dentista",60));
 assert_eq!(event_times(&json!({"text":"Corso","at":at,"hours":1.5}),t).map(|(_,a,b)|(b-a).num_minutes()).unwrap(),90);

@@ -72,9 +72,9 @@ function draftRow(x){
 }
 const LOOP_KIND={unanswered:"Aspetta una tua risposta",silent:"Non ti ha risposto",owed:"Ti deve qualcosa",promise:"Hai detto che lo farai",due:"In scadenza",late:"Scaduto",reminder:"Promemoria",mail:"Email da leggere",birthday:"Compleanno",quiet:"Non vi sentite da un po’",conflict:"Da sistemare in calendario"};
 // A thing to do: the circle closes it, the title opens it.
-function taskRow({title,who,meta,late,done,open,extra=[]}){
+function taskRow({title,who,meta,late,done,open,extra=[],closes="Fatto"}){
   const el=node("div",null,"task"),check=action("",done),text=node("div",null,"task-text"),more=node("div",null,"task-more");
-  check.className="task-check";check.title="Fatto";check.setAttribute("aria-label","Fatto: "+title);
+  check.className="task-check";check.title=closes;check.setAttribute("aria-label",closes+": "+title);
   if(open){const b=action(title,open);b.className="link";text.append(b)}else text.append(node("strong",title));
   text.append(node("small",[who,meta].filter(Boolean).join(" · "),late?"warn":""));
   more.append(...extra);el.append(check,text,more);return el;
@@ -89,8 +89,8 @@ function loopRow(x){
 function workRow(w){
   const at=v=>fmt(new Date(v)/1000),d=w.data||{},proposed=d.state==="proposed";
   const update=async state=>{await call("organizer_work_save",{record_id:w.record_id,changes:{state}});if(editingWork===w.record_id)resetWorkEditor();await refreshToday()};
-  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Ghost l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&"Promemoria "+at(d.remind_at)].filter(Boolean).join(" · "),
-    late:!!d.due_at&&new Date(d.due_at)<new Date(),done:()=>update("done"),open:()=>editWork(w),
+  const el=taskRow({title:d.title||"Impegno",meta:[{waiting:"In attesa",snoozed:"Rinviato",proposed:"Ghost l’ha sentito in chat"}[d.state],d.due_at&&"Entro "+at(d.due_at),d.remind_at&&(d.repeat?"Si ripete, prossimo ":"Promemoria ")+at(d.remind_at)].filter(Boolean).join(" · "),
+    late:!!d.due_at&&new Date(d.due_at)<new Date(),closes:d.repeat?"Non ripetere più":"Fatto",done:async()=>{await update("done");if(d.repeat)notice("Non te lo ricordo più.")},open:()=>editWork(w),
     extra:proposed?[action("Tieni",()=>update("open")),action("Scarta",()=>update("skip"))]:[]});
   return el;
 }
@@ -208,6 +208,7 @@ async function loadFeed(more=false){
   }finally{feedBusy=false}
 }
 function renderFeed(){
+  paintCorrection();
   $("learn-filter").replaceChildren(...Object.entries(FILTERS).map(([key,name])=>{const b=node("button",name,feedFilter===key?"active":"");b.type="button";b.setAttribute("aria-pressed",String(feedFilter===key));b.onclick=()=>{feedFilter=key;teaching=null;renderFeed()};return b}));
   const list=feed.filter(feedShows);
   $("learn-feed").replaceChildren(...(list.length?list.map(feedRow):[node("p",feed.length?"Niente in questo elenco.":"Qui compare ogni messaggio che Ghost scrive o decide di non scrivere.","muted")]));
@@ -229,13 +230,12 @@ function feedRow(x){
 const talks=new Map();
 function paintTalk(x,box){
   const c=talks.get(decisionKey(x))||x.context,spot=node("div",null,"spot"),rows=[];
-  const words=m=>(m.media&&MEDIA[m.media]?MEDIA[m.media]+(m.text?": ":""):"")+(m.text||(m.media&&!MEDIA[m.media]?"Allegato":""));
-  const line=m=>{const mine=m.who!=="contact",el=bubble(words(m),mine?"mine":"theirs");el.append(node("small",[{bea:"Ghost",asked:"Ghost, su tua richiesta",owner:"Tu"}[m.who],fmt(m.at_ms/1000)].filter(Boolean).join(" · ")));return el};
+  const line=m=>{const mine=m.who!=="contact",el=bubble(messageWords(m),mine?"mine":"theirs");el.append(node("small",[{bea:"Ghost",asked:"Ghost, su tua richiesta",owner:"Tu"}[m.who],fmt(m.at_ms/1000)].filter(Boolean).join(" · ")));return el};
   const more=(name,side)=>{const b=action(name,async()=>{
     const d=await call("decision_context",{jid:x.jid,mid:x.mid,before:c.before.length+(side==="before"?10:0),after:c.after.length+(side==="after"?10:0)});
     talks.set(decisionKey(x),d);paintTalk(x,box);
   });b.className="quiet";return b};
-  const target=[x.incoming||x.media?bubble(words({text:x.incoming,media:x.media}),"theirs"):node("p","Messaggio non disponibile","muted who")];
+  const target=[x.incoming||x.media?bubble(messageWords({text:x.incoming,media:x.media}),"theirs"):node("p","Messaggio non disponibile","muted who")];
   const did=x.bea?[node("small",wrote(x)?"Ghost ha risposto":"Ghost proponeva","who"),bubble(x.bea,"mine")]:[node("p",[wrote(x)?"":"Ghost non ha risposto",decisionReason(x.reason)].filter(Boolean).join(" · "),"muted who")];
   if(c){
     // Messages that arrived before Ghost's answer stay in front of it.

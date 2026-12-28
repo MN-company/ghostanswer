@@ -32,13 +32,17 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 
 ## What it does
 
-- **Replies.** Each chat has a level: Ghost only observes, proposes a draft, or replies by itself, and in those chats it may also write first. It stops when you step in.
+- **Replies.** Each chat has a level: Ghost only observes, proposes a draft, or replies by itself. Before writing first to somebody it asks you, unless you trust it with that person. It stops when you step in.
 - **Memory.** It learns facts from your conversations and keeps the message each one came from. A fact learned in one chat is not used in another.
 - **Corrections.** When you rewrite or delete what it sent, it learns why, and shows you the lesson so you can refuse it.
-- **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, and does what you ask it there.
+- **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, sets reminders and does what you ask it there.
+- **Groups.** Call it with `@Ghost` in any group. It can also answer when somebody mentions you, only in the groups you choose.
+- **Chat page.** Read and write your chats from the dashboard, see why Ghost answered, and correct it on the spot.
 - **Calls, voice notes, photos and documents.** It can answer or place calls, and understand what people send you.
-- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. You choose what Ghost may tell, where and to whom.
+- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. It adds, moves or deletes an appointment only after you say so. You choose what Ghost may tell, where and to whom.
 - **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
+- **Claude.** Write "chiedi a Claude di..." and your own Claude Code routine does the job and answers in the same chat.
+- **API.** A small one for n8n, Zapier or your scripts, with a [short guide](https://ghostanswer.vercel.app/docs/api/).
 - **MCP.** 95 tools for ChatGPT, Claude or any MCP client, at `/mcp` on your own address.
 
 ## How it is made

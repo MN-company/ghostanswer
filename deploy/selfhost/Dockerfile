@@ -3,8 +3,12 @@
 FROM rust:1.100.0-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libopus-dev libssl-dev libsqlite3-dev pkg-config cmake clang && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# Dependencies first, in a layer of their own: an update compiles only GhostAnswer.
+COPY native/Cargo.toml native/Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --locked --release && rm -rf src target/release/build/ghostanswer-native target/release/ghostanswer-native
 COPY native/ ./
-RUN cargo build --locked --release && install -D -m 0755 target/release/ghostanswer-native /out/ghostanswer-native
+# Source timestamps can be older than the placeholder above: touch them so the app is always rebuilt.
+RUN find src -type f -exec touch {} + && cargo build --locked --release && install -D -m 0755 target/release/ghostanswer-native /out/ghostanswer-native
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends ca-certificates gosu ffmpeg libopus0 libssl3t64 && rm -rf /var/lib/apt/lists/* && useradd -u 10001 -U -M copilot && install -d -o copilot -g copilot -m 0700 /data/v12

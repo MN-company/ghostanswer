@@ -38,9 +38,12 @@ tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 tempfile = "3"
 webauthn-authenticator-rs = { version = "=0.5.5", default-features = false, features = ["softpasskey"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "off"
+codegen-units = 16
 strip = "symbols"
 # Guardian catches panics in repeatable local tasks.
 panic = "unwind"

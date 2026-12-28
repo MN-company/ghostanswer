@@ -116,7 +116,8 @@ impl Store{
         let mut c=self.read()?;
         Ok(sql_query("SELECT COUNT(*) AS n FROM live_group_targets t JOIN group_directory g ON g.jid=t.chat JOIN live_jobs q ON q.chat=t.chat AND q.id=t.id AND q.timestamp_ms=t.timestamp_ms WHERE t.chat=? AND t.id=? AND t.timestamp_ms=? AND q.state='claimed'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).bind::<BigInt,_>(j.timestamp_ms).get_result::<Count>(&mut *c)?.n==1)
     }
-    pub(crate) fn group_quote_is_owner(&self,chat:&str,id:&str)->Result<bool>{let mut c=self.read()?;Ok(sql_query("SELECT COUNT(*) AS n FROM messages WHERE chat=? AND id=? AND own=1").bind::<Text,_>(chat).bind::<Text,_>(id).get_result::<Count>(&mut *c)?.n==1)}
+    /// Answering a message signed by Ghost is talking to Ghost, not to the owner.
+    pub(crate) fn group_quote_is_owner(&self,chat:&str,id:&str)->Result<bool>{let mut c=self.read()?;Ok(sql_query("SELECT COUNT(*) AS n FROM messages WHERE chat=? AND id=? AND own=1 AND substr(text,1,8)<>?").bind::<Text,_>(chat).bind::<Text,_>(id).bind::<Text,_>(crate::command_engine::PREFIX).get_result::<Count>(&mut *c)?.n==1)}
     fn enqueue_verified(&self,j:&Job,directed_group:bool)->Result<bool>{
         if directed_group!=crate::autopilot::group_chat(&j.chat)||(!directed_group&&!crate::autopilot::private_chat(&j.chat)){return Ok(false)}
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
@@ -134,7 +135,8 @@ impl Store{
             let pending=sql_query("SELECT COUNT(*) AS n FROM live_jobs").get_result::<Count>(c)?.n;
             if pending>=2048{let changed=decision(c,&j.chat,&j.id,"blocked_before_dispatch","persistent_queue_full",t)?;return Ok((false,changed))}
             // Automatic replies leave when the owner would have answered; drafts are prepared at once.
-            let delay=if !directed_group&&crate::assistant::policy(c,&j.chat)?["mode"]=="automatic"{crate::rhythm::reply_delay(c,&j.chat,&j.id,t)?}else{0};
+            let policy=crate::assistant::policy(c,&j.chat)?;
+            let delay=if policy["mode"]=="automatic"&&(!directed_group||crate::group::alone(&policy)){crate::rhythm::reply_delay(c,&j.chat,&j.id,t)?}else{0};
             let n=sql_query("INSERT OR IGNORE INTO live_jobs(chat,id,timestamp_ms,queued_ms,delay_ms) VALUES(?,?,?,?,?)").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).bind::<BigInt,_>(j.timestamp_ms).bind::<BigInt,_>(t).bind::<BigInt,_>(delay).execute(c)?;
             if n==1&&directed_group{sql_query("INSERT OR REPLACE INTO live_group_targets(chat,id,timestamp_ms) VALUES(?,?,?)").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).bind::<BigInt,_>(j.timestamp_ms).execute(c)?;}
             Ok((n==1,false))
@@ -511,6 +513,9 @@ mod guardian_finalization_tests {
 }
 
 #[cfg(test)]mod group_queue_tests{use super::*;
+#[test]fn answering_what_ghost_signed_is_not_calling_the_owner(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();
+ for (id,text) in [("mio","ci sono"),("suo","Ghost — alle nove")]{st.ingest(crate::store::Message{chat:"123@g.us".into(),id:id.into(),sender:"1@lid".into(),timestamp:now().to_string(),own:1,text:text.into()}).unwrap();}
+ assert!(st.group_quote_is_owner("123@g.us","mio").unwrap()&&!st.group_quote_is_owner("123@g.us","suo").unwrap());}
 #[test]fn group_queue_requires_verified_ingress_and_durable_exact_target(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let t=now();let j=Job{chat:"123@g.us".into(),id:"a".into(),timestamp_ms:t};assert!(!st.enqueue_live(&j).unwrap());assert!(!st.enqueue_group_live(&j).unwrap());{let mut c=st.0.lock().unwrap();sql_query("INSERT INTO group_directory(jid,subject) VALUES('123@g.us','fixture')").execute(&mut *c).unwrap();sql_query("INSERT INTO conversation_policies(chat,payload) VALUES(?,?)").bind::<Text,_>(&j.chat).bind::<Text,_>(json!({"mode":"automatic","scope":crate::autopilot::GROUP_SCOPE,"allow_freeform":true,"confirmed_by_user":true,"paused":false,"activated_ms":t-1000}).to_string()).execute(&mut *c).unwrap();}assert!(st.enqueue_group_live(&j).unwrap());assert!(!st.group_target_verified(&j).unwrap());{let mut c=st.0.lock().unwrap();sql_query("UPDATE live_jobs SET queued_ms=queued_ms-16000").execute(&mut *c).unwrap();}assert_eq!(st.queue_claim(&HashSet::new(),1,true).unwrap().len(),1);assert!(st.group_target_verified(&j).unwrap());st.queue_finish(&j).unwrap();assert!(!st.group_target_verified(&j).unwrap());}}
 
 #[cfg(test)]mod v17_debounce_tests{use super::*;#[test]fn only_standalone_full_questions_accelerate(){assert_eq!(quiet_delay("a che ora ci vediamo domani?",1,""),5000);assert_eq!(quiet_delay("a che ora ci vediamo domani?",2,""),DEBOUNCE_MS);assert_eq!(quiet_delay("a che ora ci vediamo domani?",1,"audio"),DEBOUNCE_MS);assert_eq!(quiet_delay("ma quindi",1,""),DEBOUNCE_MS);assert_eq!(quiet_delay("qual è il tuo password di accesso?",1,""),DEBOUNCE_MS);assert_eq!(quiet_delay("a che ora ci vediamo domani?",0,""),DEBOUNCE_MS);}}

@@ -49,35 +49,26 @@ pub(crate) fn validate_webp(data:&[u8])->Result<()>{
 fn fingerprint(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
 impl Row{
     fn public(&self)->Result<Value>{
-        Ok(json!({"kind":"sticker","record_id":self.id,"data":serde_json::from_str::<Value>(&self.metadata)?,"indexed":self.model==semantic::MODEL&&self.vector.is_some(),"updated_ms":self.updated_ms,"automatic_send":false,"autopilot_library_approved":global_ids().contains(&self.id)}))
+        Ok(json!({"kind":"sticker","record_id":self.id,"data":serde_json::from_str::<Value>(&self.metadata)?,"indexed":self.model==semantic::MODEL&&self.vector.is_some(),"updated_ms":self.updated_ms,"automatic_send":false}))
     }
 }
-// Explicit deployment-side snapshot of owner-approved sticker hashes.
-// Empty or malformed configuration never grants automatic dispatch.
-// New imports are NOT automatically included in the snapshot.
-fn global_ids()->Vec<String>{
-    let Ok(raw)=std::env::var("V15_AUTO_STICKER_IDS")else{return vec![]};
-    if raw.len()>6500{return vec![]}
-    let mut ids=raw.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>();
-    if ids.len()>100||ids.iter().any(|id|id.len()!=64||!id.bytes().all(|b|b.is_ascii_hexdigit())){return vec![]}
-    ids.sort();ids.dedup();ids
-}
-fn auto_permitted(meta:&Value,chat:&str,id:&str,p:&Value,global:&[String])->bool{
+// A sticker the owner approved may go to every chat that answers alone, unless the owner
+// narrowed it: to some chats on the sticker, or to some stickers on the chat.
+fn auto_permitted(meta:&Value,chat:&str,id:&str,p:&Value)->bool{
     if !crate::autopilot::private_chat(chat)||p["mode"]!="automatic"||p["confirmed_by_user"]!=true
         ||p["allow_freeform"]!=true||p["paused"]!=false||p["legacy_review_required"]==true
         ||p["stickers_enabled"]==false||meta["confirmed_by_user"]!=true{return false}
     if meta["auto_denied_chat_jids"].as_array().is_some_and(|a|a.iter().any(|x|x.as_str()==Some(chat))){return false}
     let ids=p["approved_sticker_ids"].as_array();
-    let explicit=ids.is_some_and(|a|a.iter().any(|x|x.as_str()==Some(id)));
-    if ids.is_some_and(|a|!a.is_empty())&&!explicit{return false}
+    if ids.is_some_and(|a|!a.is_empty()&&!a.iter().any(|x|x.as_str()==Some(id))){return false}
     let Some(grants)=meta["allowed_chat_jids"].as_array()else{return false};
     if !grants.is_empty()&&!allowed(meta,Some(chat)){return false}
-    (explicit&&allowed(meta,Some(chat)))||global.iter().any(|x|x==id)
+    true
 }
 impl Store{
-    fn auto_rank_rows(&self,chat:&str,p:&Value,global:&[String])->Result<Vec<Row>>{
+    fn auto_rank_rows(&self,chat:&str,p:&Value)->Result<Vec<Row>>{
         let chat=exact_jid(chat)?;
-        Ok(self.sticker_rows()?.into_iter().filter(|r|serde_json::from_str::<Value>(&r.metadata).is_ok_and(|m|auto_permitted(&m,&chat,&r.id,p,global))).collect())
+        Ok(self.sticker_rows()?.into_iter().filter(|r|serde_json::from_str::<Value>(&r.metadata).is_ok_and(|m|auto_permitted(&m,&chat,&r.id,p))).collect())
     }
     fn sticker_rows(&self)->Result<Vec<Row>>{
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
@@ -97,19 +88,19 @@ impl Store{
         Ok(self.sticker_rows()?.into_iter().filter(|r|ids.iter().any(|id|id.as_str()==Some(r.id.as_str()))&&serde_json::from_str::<Value>(&r.metadata).is_ok_and(|d|d["confirmed_by_user"]==true&&allowed(&d,Some(&chat)))).collect())
     }
     pub(crate) fn sticker_for_send(&self,id:&str,chat:&str)->Result<Vec<u8>>{
-        self.sticker_for_dispatch(id,chat,None,&[])
+        self.sticker_for_dispatch(id,chat,None)
     }
     pub(crate) fn sticker_for_auto_send(&self,id:&str,chat:&str,p:&Value)->Result<Vec<u8>>{
-        self.sticker_for_dispatch(id,chat,Some(p),&global_ids())
+        self.sticker_for_dispatch(id,chat,Some(p))
     }
-    fn sticker_for_dispatch(&self,id:&str,chat:&str,p:Option<&Value>,global:&[String])->Result<Vec<u8>>{
+    fn sticker_for_dispatch(&self,id:&str,chat:&str,p:Option<&Value>)->Result<Vec<u8>>{
         ensure!(id.len()==64&&id.bytes().all(|b|b.is_ascii_hexdigit()),"invalid sticker id");
         let chat=exact_jid(chat)?;
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         #[derive(QueryableByName)]struct SendRow{#[diesel(sql_type=Text)]metadata:String,#[diesel(sql_type=Binary)]data:Vec<u8>}
         let row=sql_query("SELECT metadata,data FROM sticker_library WHERE id=?").bind::<Text,_>(id).get_result::<SendRow>(&mut *c)?;
         let meta:Value=serde_json::from_str(&row.metadata)?;
-        ensure!(if let Some(p)=p{auto_permitted(&meta,&chat,id,p,global)}else{meta["confirmed_by_user"]==true&&allowed(&meta,Some(&chat))},"sticker not approved");
+        ensure!(if let Some(p)=p{auto_permitted(&meta,&chat,id,p)}else{meta["confirmed_by_user"]==true&&allowed(&meta,Some(&chat))},"sticker not approved");
         ensure!(fingerprint(&row.data)==id,"sticker integrity mismatch");
         validate_webp(&row.data)?;Ok(row.data)
     }
@@ -240,7 +231,7 @@ fn rank_approved(rows:Vec<Row>,q:&str,vector:Option<&[f32]>)->Vec<Value>{
     ranked.into_iter().take(if crate::gemini_decisions::enabled(){32}else{12}).map(|(_,r)|r).collect()
 }
 pub async fn auto_candidates(s:&App,chat:&str,p:&Value,q:&str)->Result<Vec<Value>>{
-    let rows=s.store.auto_rank_rows(chat,p,&global_ids())?;
+    let rows=s.store.auto_rank_rows(chat,p)?;
     if rows.is_empty(){return Ok(vec![])}
     // Direct Decisions can inspect up to 32 approved candidates without a separate
     // embedding call. Larger libraries retain semantic ranking.
@@ -250,7 +241,7 @@ pub async fn auto_candidates(s:&App,chat:&str,p:&Value,q:&str)->Result<Vec<Value
         if let Ok(Ok((v,_)))=tokio::time::timeout(Duration::from_secs(2),semantic::query_cached(&s.store,q,"sticker_query")).await{query=Some(v);}
     }
     // A grant can change while embedding; fetch the current approved rows again.
-    Ok(rank_approved(s.store.auto_rank_rows(chat,p,&global_ids())?,q,query.as_deref()))
+    Ok(rank_approved(s.store.auto_rank_rows(chat,p)?,q,query.as_deref()))
 }
 pub async fn search(s:&App,a:&Value)->Result<Value>{
     let q=a["query"].as_str().unwrap_or("").trim();ensure!(q.len()<=256,"query limit");
@@ -307,26 +298,26 @@ pub async fn search(s:&App,a:&Value)->Result<Value>{
 }
 
 #[cfg(test)]mod global_sticker_tests{use super::*;
-#[test]fn owner_snapshot_is_shared_only_with_eligible_private_autopilot(){
+#[test]fn approved_stickers_reach_every_eligible_private_chat_unless_narrowed(){
  let st=Store::open(std::path::Path::new(":memory:")).unwrap();
  let m=metadata(&json!({"description":"fixture joke","confirmed_by_user":true})).unwrap();
  let mut a=b"RIFF".to_vec();a.extend(12u32.to_le_bytes());a.extend(b"WEBPVP8L");a.extend([0u8;4]);
  let id=st.register_sticker(&a,&m).unwrap();let mut b=a.clone();b[19]=1;
- let later=st.register_sticker(&b,&m).unwrap();let global=vec![id.clone()];
+ let later=st.register_sticker(&b,&m).unwrap();
  let p=json!({"mode":"automatic","confirmed_by_user":true,"allow_freeform":true,"paused":false});
- assert_eq!(st.auto_rank_rows("123@lid",&p,&global).unwrap().len(),1);
- assert_eq!(st.sticker_for_dispatch(&id,"123@lid",Some(&p),&global).unwrap(),a);
- assert!(st.sticker_for_dispatch(&later,"123@lid",Some(&p),&global).is_err());
+ assert_eq!(st.auto_rank_rows("123@lid",&p).unwrap().len(),2);
+ assert_eq!(st.sticker_for_dispatch(&id,"123@lid",Some(&p)).unwrap(),a);
+ assert!(st.sticker_for_dispatch(&later,"123@lid",Some(&p)).is_ok());
  assert!(st.sticker_for_send(&id,"123@lid").is_err());
- assert!(st.auto_rank_rows("123@g.us",&p,&global).unwrap().is_empty());
+ assert!(st.auto_rank_rows("123@g.us",&p).unwrap().is_empty());
  for (k,v) in [("mode",json!("draft")),("allow_freeform",json!(false)),("paused",json!(true)),("confirmed_by_user",json!(false)),("stickers_enabled",json!(false)),("legacy_review_required",json!(true))]{
- let mut denied=p.clone();denied[k]=v;assert!(st.auto_rank_rows("123@lid",&denied,&global).unwrap().is_empty());}
- let mut narrow=p.clone();narrow["approved_sticker_ids"]=json!([later]);assert!(st.auto_rank_rows("123@lid",&narrow,&global).unwrap().is_empty());
+ let mut denied=p.clone();denied[k]=v;assert!(st.auto_rank_rows("123@lid",&denied).unwrap().is_empty());}
+ let mut narrow=p.clone();narrow["approved_sticker_ids"]=json!([later]);assert_eq!(st.auto_rank_rows("123@lid",&narrow).unwrap().len(),1);assert!(st.sticker_for_dispatch(&id,"123@lid",Some(&narrow)).is_err());
  st.authorize_sticker(&id,"123@lid",false).unwrap();
- assert!(st.sticker_for_dispatch(&id,"123@lid",Some(&p),&global).is_err());
- assert!(st.auto_rank_rows("123@lid",&p,&global).unwrap().is_empty());
+ assert!(st.sticker_for_dispatch(&id,"123@lid",Some(&p)).is_err());
+ assert_eq!(st.auto_rank_rows("123@lid",&p).unwrap().len(),1);
  st.authorize_sticker(&id,"123@lid",true).unwrap();
- assert!(st.sticker_for_dispatch(&id,"123@lid",Some(&p),&global).is_ok());
- assert!(st.sticker_for_dispatch(&id,"456@lid",Some(&p),&global).is_err());
- st.forget_sticker(&id).unwrap();assert!(st.auto_rank_rows("123@lid",&p,&global).unwrap().is_empty());
+ assert!(st.sticker_for_dispatch(&id,"123@lid",Some(&p)).is_ok());
+ assert!(st.sticker_for_dispatch(&id,"456@lid",Some(&p)).is_err());
+ st.forget_sticker(&id).unwrap();assert_eq!(st.auto_rank_rows("123@lid",&p).unwrap().len(),1);
 }}

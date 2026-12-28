@@ -82,26 +82,30 @@ fn validate(questions:&Value,response:&Value)->Result<()>{
  Ok(())
 }
 pub async fn evaluate(st:&Store,kind:&str,input:&Value,questions:Value,timeout:Duration)->Result<Value>{
- evaluate_inner(st,kind,input,questions,timeout,false,None).await
+ evaluate_inner(st,kind,MODEL,input,questions,timeout,false,None).await
 }
-async fn evaluate_inner(st:&Store,kind:&str,input:&Value,questions:Value,timeout:Duration,recovery:bool,image:Option<&Value>)->Result<Value>{
+/// Another Decision model, for a comparison on past messages.
+pub async fn evaluate_with(st:&Store,kind:&str,model:&str,input:&Value,questions:Value,timeout:Duration)->Result<Value>{
+ evaluate_inner(st,kind,model,input,questions,timeout,false,None).await
+}
+async fn evaluate_inner(st:&Store,kind:&str,model:&str,input:&Value,questions:Value,timeout:Duration,recovery:bool,image:Option<&Value>)->Result<Value>{
  ensure!(configured()&&(enabled()||kind=="decision_startup_probe"||recovery),"provider_configuration");
  let input=input.to_string();
  ensure!(input.len()<=100_000&&questions.as_object().is_some_and(|q|!q.is_empty()&&q.len()<=64),"provider_configuration");
  let input=if let Some(block)=image{ensure!(block["type"]=="image"&&matches!(block["mime_type"].as_str(),Some("image/png"|"image/jpeg"|"image/webp"))&&block["data"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=2_666_668),"provider_configuration");json!([{"type":"text","text":input},block])}else{json!(input)};
  let key=crate::credentials::var("GEMINI_API_KEY").context("provider_configuration")?;
  ensure!(timeout>=Duration::from_secs(1),"provider_timeout");
- let permit=if recovery{crate::provider_circuit::Permit::acquire_recovery(MODEL)?}else{crate::provider_circuit::Permit::acquire(MODEL)?};
- let attempt=st.provider_reserve_model(kind,Some(MODEL),1).context("provider_budget")?;
+ let permit=if recovery{crate::provider_circuit::Permit::acquire_recovery(model)?}else{crate::provider_circuit::Permit::acquire(model)?};
+ let attempt=st.provider_reserve_model(kind,Some(model),1).context("provider_budget")?;
  let day=chrono::Utc::now().format("%Y-%m-%d").to_string();
  meter(st,&day,kind,1,questions.as_object().map_or(0,|q|q.len()) as i64,0,0,1)?;
  CALLS.fetch_add(1,Ordering::Relaxed);
  let mut reported:Option<u64>=None;
  let started=std::time::Instant::now();let mut metered=false;
  let result:Result<Value>=async{
-  let response=crate::provider_http::client()?.post(URL).header("x-goog-api-key",key).timeout(timeout.min(Duration::from_secs(8))).json(&json!({"model":MODEL,"input":input,"questions":questions})).send().await.map_err(|e|anyhow::anyhow!(crate::provider_http::request_reason(&e)))?;
+  let response=crate::provider_http::client()?.post(URL).header("x-goog-api-key",key).timeout(timeout.min(Duration::from_secs(8))).json(&json!({"model":model,"input":input,"questions":questions})).send().await.map_err(|e|anyhow::anyhow!(crate::provider_http::request_reason(&e)))?;
   let value=crate::provider_http::bounded_json(response).await?;
-  crate::provider_budget::record(st,MODEL,kind,Some(&value),started.elapsed().as_millis() as u64);metered=true;
+  crate::provider_budget::record(st,model,kind,Some(&value),started.elapsed().as_millis() as u64);metered=true;
   reported=value["usage"]["total_input_tokens"].as_u64();
   if let Some(n)=reported{INPUT_TOKENS.fetch_add(n,Ordering::Relaxed);}
   validate(&questions,&value)?;
@@ -109,7 +113,7 @@ async fn evaluate_inner(st:&Store,kind:&str,input:&Value,questions:Value,timeout
   VALID.fetch_add(1,Ordering::Relaxed);
   Ok(value["answers"].clone())
  }.await;
- if !metered{crate::provider_budget::record(st,MODEL,kind,None,started.elapsed().as_millis() as u64);}
+ if !metered{crate::provider_budget::record(st,model,kind,None,started.elapsed().as_millis() as u64);}
  permit.finish(match &result{Ok(_)=>crate::provider_circuit::Outcome::Success,Err(e)=>crate::provider_circuit::classify(&e.to_string())});
  let _=meter(st,&day,kind,0,0,if result.is_ok(){1}else{0},reported.unwrap_or(0).min(i64::MAX as u64) as i64,if reported.is_some(){-1}else{0});
  crate::cost_ledger::settle(st,&attempt,reported.map(crate::cost_ledger::decision_cost))?;
@@ -126,19 +130,19 @@ pub async fn qualify_startup(st:&Store){
  if !configured(){return}
  // One synthetic request, no account data, no dispatch; retain V15 routing if not qualified.
  let questions=probe_questions();
- let outcome=evaluate_inner(st,"decision_startup_probe",&json!("A red apple is red."),questions,Duration::from_secs(8),false,None).await;
+ let outcome=evaluate_inner(st,"decision_startup_probe",MODEL,&json!("A red apple is red."),questions,Duration::from_secs(8),false,None).await;
  let ok=outcome.is_ok_and(|a|probe_passed(&a));
  QUALIFIED.store(ok,Ordering::Release);
  println!("v16_decision_startup_probe qualified={ok}");
  if ok&&crate::config::allowed("V17_DIRECT_MEDIA"){
   let img=json!({"type":"image","mime_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg==","resolution":"low"});
-  let r=evaluate_inner(st,"decision_media_probe",&json!("Identify the dominant color of the synthetic image."),json!({"color":choice("What color is the image?",json!({"red":"Red","blue":"Blue"}))}),Duration::from_secs(8),false,Some(&img)).await;
+  let r=evaluate_inner(st,"decision_media_probe",MODEL,&json!("Identify the dominant color of the synthetic image."),json!({"color":choice("What color is the image?",json!({"red":"Red","blue":"Blue"}))}),Duration::from_secs(8),false,Some(&img)).await;
   let pass=r.is_ok_and(|v|winner(&v["color"])==Some("red"));MEDIA_QUALIFIED.store(pass,Ordering::Release);println!("v17_decision_media_probe qualified={pass}");
  }
 }
 pub async fn recovery_probe(st:&Store)->Result<Value>{
  let start=std::time::Instant::now();
- let a=evaluate_inner(st,"guardian_provider_probe",&json!("A red apple is red."),probe_questions(),Duration::from_secs(8),true,None).await?;
+ let a=evaluate_inner(st,"guardian_provider_probe",MODEL,&json!("A red apple is red."),probe_questions(),Duration::from_secs(8),true,None).await?;
  ensure!(probe_passed(&a),"provider_invalid_decision");
  QUALIFIED.store(true,Ordering::Release);
  Ok(json!({"ok":true,"model":MODEL,"role":"decision","synthetic":true,"latency_ms":start.elapsed().as_millis() as u64}))
@@ -180,7 +184,7 @@ pub async fn route(st:&Store,evidence:&Value,criteria:Value,stickers:&[Value],re
  for (i,r) in reactions.iter().take(32).enumerate(){visual.insert(format!("r{i}"),json!(format!("Reaction candidate {}",r)));}
  if visual.len()>1{questions["visual"]=choice("Which exact approved sticker or reaction is the most natural standalone response, if any?",Value::Object(visual));}
  if image.is_some(){ensure!(direct_media_enabled(),"provider_configuration");}
- evaluate_inner(st,"autopilot",evidence,questions,timeout,false,image).await
+ evaluate_inner(st,"autopilot",MODEL,evidence,questions,timeout,false,image).await
 }
 #[cfg(test)]mod tests{
  use super::*;

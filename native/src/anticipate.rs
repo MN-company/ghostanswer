@@ -46,7 +46,7 @@ fn falls_on((m, d): (u32, u32), day: NaiveDate) -> bool {
     (day.month(), day.day()) == (m, d) || (m, d) == (2, 29) && (day.month(), day.day()) == (2, 28) && !day.leap_year()
 }
 /// Every address of the same person.
-fn identities(st: &Store, chat: &str) -> Vec<String> {
+pub(crate) fn identities(st: &Store, chat: &str) -> Vec<String> {
     let mut ids = vec![chat.to_owned()];
     if let Ok(Some(p)) = st.known_person(chat) {
         ids.extend(p["verified_identities"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|j| *j != chat).map(str::to_owned));

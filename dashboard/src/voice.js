@@ -26,9 +26,9 @@ function resetVoice(){
   for(const id of ["voice-candidates","voice-history","voice-connections","voice-usage"])$(id).replaceChildren();
   $("voice-pair-status").textContent="";voiceNotice("");
 }
-// Five places in the floating bar; search, memory and settings open over them and lead back.
-const PAGES={today:"GhostAnswer",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Ghost",settings:"Impostazioni"};
-const TABS=["today","learn","people","voice","plugins"];
+// Six places in the floating bar; search, memory and settings open over them and lead back.
+const PAGES={today:"GhostAnswer",chat:"Chat",learn:"Impara",people:"Persone",voice:"Chiamate",plugins:"Plugin",search:"Cerca",memory:"Cosa sa Ghost",settings:"Impostazioni"};
+const TABS=["today","chat","learn","people","voice","plugins"];
 let view="today",trail=[];
 function showPage(name,settingsArea=null,back=false){
   const next=PAGES[name]?name:"today";
@@ -36,15 +36,17 @@ function showPage(name,settingsArea=null,back=false){
   if(!["people","memory"].includes(next)&&selected)leavePerson();
   for(const n of Object.keys(PAGES))$(n+"-page").hidden=n!==next;
   // Ghost's own page and the list of people open with their own heading.
-  $("page-head").hidden=next==="today"||next==="people";$("panel-title").textContent=PAGES[next];$("panel-close").hidden=TABS.includes(next);
+  $("page-head").hidden=["today","chat","people"].includes(next);$("panel-title").textContent=PAGES[next];$("panel-close").hidden=TABS.includes(next);
   for(const n of TABS){const active=next===n;$("nav-"+n).classList.toggle("active",active);$("nav-"+n).setAttribute("aria-pressed",String(active))}
-  showPerson();
+  showPerson();if(next!=="chat")endCorrection();showChat();
+  if(next==="chat")refreshChat().catch(e=>notice(e.message));
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));
   if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential();apiSecret=""}
   if(next==="learn")loadFeed().catch(e=>notice(e.message));
 }
 function closePanel(){
   if(view==="people"&&selected)leavePerson();
+  else if(view==="chat"&&chat)leaveChat();
   else if(!TABS.includes(view))showPage(trail.at(-1)||"today",null,true);
 }
 $("panel-close").onclick=closePanel;$("person-back").onclick=()=>leavePerson();

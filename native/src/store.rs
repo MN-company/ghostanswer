@@ -153,6 +153,7 @@ impl Store {
         sql_query("CREATE TABLE IF NOT EXISTS saved_contacts(jid TEXT PRIMARY KEY,name TEXT NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS sticker_library(id TEXT PRIMARY KEY,data BLOB NOT NULL,metadata TEXT NOT NULL,model TEXT NOT NULL,vector BLOB,updated_ms INTEGER NOT NULL)").execute(&mut c)?;
         crate::people::init(&mut c)?;
+        crate::disappearing::init(&mut c)?;
         crate::dashboard::session_table(&mut c)?;
         crate::assistant::apply_media_default(&mut c,crate::assistant::media_default(),chrono::Utc::now().timestamp_millis())?;
         crate::assistant::apply_learning_defaults(&mut c,crate::config::allowed("V14_LEARNING_DEFAULT"),chrono::Utc::now().timestamp_millis())?;

@@ -15,7 +15,7 @@ const PER_DAY: usize = 2;
 const AFTER_REFUSAL: i64 = 6 * HOUR;
 pub(crate) const NAME: &str = "CLAUDE_GUARDIAN";
 const REPEATED: &str = "restarts_repeated";
-const API: &str = "https://api.anthropic.com";
+pub(crate) const API: &str = "https://api.anthropic.com";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Call { pub reason: String, pub at: i64, pub refused: bool }
@@ -66,16 +66,16 @@ pub(crate) fn routine(raw: &str) -> anyhow::Result<String> {
     ensure!((10..=80).contains(&id.len()), "invalid routine");
     Ok(id.into())
 }
-/// Ok also when the answer got lost on the way back: calling again could open a second session.
-async fn post(base: &str, routine: &str, token: &str, text: &str) -> anyhow::Result<()> {
+/// The link to the session. Ok also when the answer got lost on the way back: calling again could open a second session.
+pub(crate) async fn post(base: &str, routine: &str, token: &str, text: &str) -> anyhow::Result<Option<String>> {
     let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(30)).build()?;
     let sent = client.post(format!("{base}/v1/claude_code/routines/{routine}/fire")).bearer_auth(token)
         .header("anthropic-version", "2023-06-01").header("anthropic-beta", "experimental-cc-routine-2026-04-01").json(&json!({"text":text})).send().await;
     match sent {
-        Ok(r) if r.status().is_success() => Ok(()),
+        Ok(r) if r.status().is_success() => Ok(r.json::<Value>().await.ok().and_then(|v| v["claude_code_session_url"].as_str().filter(|u| u.starts_with("https://claude.ai/") && u.len() <= 200).map(str::to_owned))),
         Ok(r) => anyhow::bail!("refused with {}", r.status().as_u16()),
         Err(e) if e.is_connect() || e.is_builder() => anyhow::bail!("not reachable"),
-        Err(_) => Ok(()),
+        Err(_) => Ok(None),
     }
 }
 /// A real call, so that "Collegato" means it works.
@@ -150,12 +150,12 @@ mod tests {
     async fn sends_the_request_claude_documents() {
         use axum::{Router, http::{HeaderMap, StatusCode}, routing::post as route, extract::Path, Json};
         let app = Router::new().route("/v1/claude_code/routines/{id}/fire", route(|Path(id): Path<String>, h: HeaderMap, Json(b): Json<Value>| async move {
-            if id == "trig_01ABCdef234" && h["authorization"] == "Bearer fixture" && h.contains_key("anthropic-version") && b["text"] == "hello" { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
+            if id == "trig_01ABCdef234" && h["authorization"] == "Bearer fixture" && h.contains_key("anthropic-version") && b["text"] == "hello" { (StatusCode::OK, Json(json!({"claude_code_session_url":"https://claude.ai/code/session_1"}))) } else { (StatusCode::UNAUTHORIZED, Json(Value::Null)) }
         }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await });
-        assert!(post(&base, "trig_01ABCdef234", "fixture", "hello").await.is_ok());
+        assert_eq!(post(&base, "trig_01ABCdef234", "fixture", "hello").await.unwrap().unwrap(), "https://claude.ai/code/session_1");
         assert!(post(&base, "trig_01ABCdef234", "wrong", "hello").await.is_err());
         assert!(post("http://127.0.0.1:1", "trig_01ABCdef234", "fixture", "hello").await.is_err());
     }

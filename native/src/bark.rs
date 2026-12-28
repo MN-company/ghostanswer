@@ -8,7 +8,7 @@ use reqwest::Client;
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection};
 use diesel::sql_types::{Text,BigInt};
 /// The owner's own dashboard: a notification must never open somebody else's.
-fn root()->String{std::env::var("DASHBOARD_ORIGIN").ok().and_then(|v|v.split(',').map(str::trim).find(|x|!x.is_empty()).map(|x|format!("{}/",x.trim_end_matches('/')))).unwrap_or_default()}
+pub(crate) fn root()->String{std::env::var("DASHBOARD_ORIGIN").ok().and_then(|v|v.split(',').map(str::trim).find(|x|!x.is_empty()).map(|x|format!("{}/",x.trim_end_matches('/')))).unwrap_or_default()}
 const MEMORY_NOTICE_MS:i64=6*60*60_000;
 pub(crate) fn key()->Option<String>{crate::credentials::var(crate::credentials::BARK).ok().filter(|k|valid_key(k))}
 fn valid_key(k:&str)->bool{(8..=256).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}

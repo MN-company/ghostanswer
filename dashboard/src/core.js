@@ -31,7 +31,7 @@ let selected, state, today, generation = 0, refreshing=false;
 let noticeTimer=0;
 function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; clearTimeout(noticeTimer); if(text)noticeTimer=setTimeout(()=>{$("notice").hidden=true},4000+text.length*60); }
 function clearSession() {
-  generation++;authenticated=false;resetKnowledge();resetPerson();resetBoard();showAllContacts=false;today=null;resetV18Costs();resetV18Connections();favorites=[];
+  generation++;authenticated=false;resetKnowledge();resetPerson();resetBoard();resetChat();showAllContacts=false;today=null;resetV18Costs();resetV18Connections();favorites=[];
   stopEvents();editingProposal=null;resetVoice();resetWorkEditor();organizerDirty=false;
   for(const id of ["today-work","open-loop-list","today-proposals","today-call-list","today-integrations","learn-feed","ghost-stats","person-draft","plugins-list","v20-operations-list","contacts","results","issues","events","history-results","system-metrics","native-notice-list","today-status","today-alert","lessons-trend","lessons"])$(id).replaceChildren();
   for(const id of ["name","history-query","before"])$(id).value="";

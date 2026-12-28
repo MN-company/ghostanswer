@@ -97,20 +97,28 @@ impl Store{
   let mut c=self.read()?;Ok(sql_query("SELECT purpose AS kind,item AS id,'' AS revision FROM v18_self_preview WHERE self_chat=? AND digest=? AND expires_ms>?").bind::<Text,_>(self_chat).bind::<Text,_>(digest(text)).bind::<BigInt,_>(now()).load::<Forget>(&mut *c)?.pop().map(|r|r.kind))
  }
 }
-/// An appointment shown to the owner, waiting for "aggiungi". `item` is the saved
-/// record with its revision, so what is added is exactly what was shown.
+/// An appointment shown to the owner: an "event" waits for "aggiungi" (`item` is the saved
+/// record with its revision), a "change" for "sposta" or "elimina" (`item` is the plan), so
+/// what is done is exactly what was shown.
 impl Store{
- pub(crate) fn stage_self_event(&self,self_chat:&str,item:&str,preview:&str)->Result<()>{
-  ensure!(!item.is_empty()&&!preview.is_empty(),"event preview required");stage_preview(&mut *self.0.lock()?,self_chat,"event",item,preview)
+ pub(crate) fn stage_self_event(&self,self_chat:&str,purpose:&str,item:&str,preview:&str)->Result<()>{
+  ensure!(!item.is_empty()&&!preview.is_empty(),"event preview required");stage_preview(&mut *self.0.lock()?,self_chat,purpose,item,preview)
  }
- pub(crate) fn pending_self_event(&self,self_chat:&str)->Result<Option<String>>{
+ pub(crate) fn pending_self_event(&self,self_chat:&str,purpose:&str)->Result<Option<String>>{
   #[derive(QueryableByName)]struct Item{#[diesel(sql_type=Text)]item:String}
-  let mut c=self.read()?;Ok(sql_query("SELECT item FROM v18_self_preview WHERE self_chat=? AND purpose='event' AND expires_ms>?").bind::<Text,_>(self_chat).bind::<BigInt,_>(now()).load::<Item>(&mut *c)?.pop().map(|r|r.item))
+  let mut c=self.read()?;Ok(sql_query("SELECT item FROM v18_self_preview WHERE self_chat=? AND purpose=? AND expires_ms>?").bind::<Text,_>(self_chat).bind::<Text,_>(purpose).bind::<BigInt,_>(now()).load::<Item>(&mut *c)?.pop().map(|r|r.item))
  }
- pub(crate) fn take_self_event(&self,self_chat:&str,item:&str,confirm_at:i64)->Result<bool>{
+ pub(crate) fn take_self_event(&self,self_chat:&str,purpose:&str,item:&str,confirm_at:i64)->Result<bool>{
   let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
-   if !preview_confirmed(c,self_chat,"event",item,confirm_at)?{return Ok(false)}
-   delete_preview(c,self_chat,"event")?;Ok(true)
+   if !preview_confirmed(c,self_chat,purpose,item,confirm_at)?{return Ok(false)}
+   delete_preview(c,self_chat,purpose)?;Ok(true)
+  })
+ }
+ /// "elimina" answers only the last thing shown: a memory or an appointment, never both.
+ pub(crate) fn drop_self_preview(&self,self_chat:&str,purpose:&str)->Result<()>{
+  let mut c=self.0.lock()?;c.transaction::<_,anyhow::Error,_>(|c|{
+   if purpose=="forget"{sql_query("DELETE FROM v18_self_forget WHERE self_chat=?").bind::<Text,_>(self_chat).execute(c)?;}
+   delete_preview(c,self_chat,purpose)
   })
  }
 }

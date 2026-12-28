@@ -44,6 +44,18 @@
 <aside class="col-side"><section id="lessons-panel" hidden><h2>Cosa ha imparato</h2><p id="lessons-trend" class="muted"></p><div id="lessons"></div><button type="button" id="lessons-more" class="quiet">Mostra tutte</button></section><section><h2>Cosa sa di te e degli altri</h2><p class="muted">Fatti raccolti dalle chat, da confermare o correggere.</p><button id="learn-memory" type="button">Apri la memoria</button></section></aside>
 </div>
 
+<div id="chat-page" class="page people chat" hidden>
+<aside class="people-list" aria-label="Chat">
+<form id="chat-find" role="search"><label class="sr" for="chat-query">Cerca una chat</label><input id="chat-query" type="search" placeholder="Cerca una chat" maxlength="100" autocomplete="off"></form>
+<div id="chat-list"></div><button id="chat-more" class="quiet" type="button" hidden>Mostra altre</button>
+</aside>
+<div class="person-pane"><p id="chat-empty" class="muted">Scegli una chat per leggere e scrivere.</p><section id="chat-open" hidden aria-labelledby="chat-title">
+<div class="person-head"><button id="chat-back" type="button" class="quiet back" aria-label="Torna alle chat"></button><span id="chat-avatar" class="avatar" aria-hidden="true"></span><div><h2 id="chat-title"></h2><p id="chat-level" class="muted" role="status"></p></div><button id="chat-person" type="button">Scheda</button></div>
+<div id="chat-messages" class="chat-messages" role="log" aria-label="Messaggi" tabindex="0"></div>
+<p id="chat-closed" class="muted" role="status" hidden></p>
+<form id="chat-form" class="chat-form"><label class="sr" for="chat-text">Scrivi un messaggio</label><textarea id="chat-text" rows="1" placeholder="Scrivi un messaggio"></textarea><button id="chat-send" type="submit" class="primary" disabled>Invia</button></form>
+</section></div>
+</div>
 <div id="people-page" class="page people" hidden>
 <aside class="people-list" aria-label="Persone">
 <form id="find" role="search"><label class="sr" for="name">Cerca una persona o un gruppo</label><input id="name" type="search" placeholder="Cerca una persona" maxlength="100" autocomplete="off"></form>
@@ -53,8 +65,8 @@
 </aside>
 <div class="person-pane"><p id="person-empty" class="muted">Scegli una persona per decidere quanto può fare Ghost.</p><section id="person-page" hidden>
 <section id="details" hidden aria-labelledby="detail-title">
-<button id="person-back" type="button" class="quiet back">Persone</button><div class="person-head"><span id="person-avatar" class="avatar" aria-hidden="true"></span><div><h2 id="detail-title"></h2><p id="chat-state" class="muted" role="status"></p></div></div><div class="actions person-actions"><button id="person-call" type="button">Fai chiamare Ghost</button><button id="person-favorite" type="button">Aggiungi ai preferiti</button></div>
-<section class="person-section"><h3 id="level-title">Quanto può fare Ghost qui</h3><div id="level-options" class="levels" role="group" aria-labelledby="level-title"></div><p id="level-note" class="muted" role="status"></p>
+<button id="person-back" type="button" class="quiet back">Persone</button><div class="person-head"><span id="person-avatar" class="avatar" aria-hidden="true"></span><div><h2 id="detail-title"></h2><p id="chat-state" class="muted" role="status"></p></div></div><div class="actions person-actions"><button id="person-chat" type="button">Apri la chat</button><button id="person-call" type="button">Fai chiamare Ghost</button><button id="person-favorite" type="button">Aggiungi ai preferiti</button></div>
+<section class="person-section"><h3 id="level-title">Quanto può fare Ghost qui</h3><div id="level-options" class="levels" role="group" aria-labelledby="level-title"></div><p id="level-note" class="muted" role="status"></p><div class="lines" id="first-lines" hidden><label class="line"><span>Può scrivere per primo senza chiedermi<small>Solo se vi siete scritti entrambi nelle ultime 3 settimane. In tutti gli altri casi Ghost ti propone il messaggio e aspetta il tuo «invia».</small></span><input type="checkbox" id="writes-first"></label></div><div class="lines" id="group-open-lines" hidden><label class="line"><span>Tutti possono chiamare Ghost<small>Chi scrive @Ghost o @Bea riceve la risposta nel gruppo. Prima Ghost controlla che la domanda sia sicura, e usa solo i messaggi del gruppo e il web.</small></span><input type="checkbox" id="group-open"></label><p id="group-open-note" class="muted" role="status"></p></div>
 <div id="level-confirm" class="level-confirm" hidden><p id="level-question"></p><div class="actions"><button id="level-yes" type="button" class="primary">Sì, rispondi per me</button><button id="level-no" type="button">Annulla</button></div></div></section>
 <section class="person-section" id="person-draft" hidden></section>
 <section class="person-section" id="person-recent"><h3>Ultimi messaggi</h3><div id="person-messages" class="thread"></div></section>
@@ -146,6 +158,7 @@
 
 <nav class="dock" aria-label="Navigazione principale">
 <button type="button" class="app-tab active" id="nav-today" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z"/></svg><span>Ghost</span></button>
+<button type="button" class="app-tab" id="nav-chat" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 17h-8l-5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 5z"/></svg><span>Chat</span></button>
 <button type="button" class="app-tab" id="nav-learn" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h6a2 2 0 0 1 2 2V20a2 2 0 0 0-2-2H4zM20 5.5h-6a2 2 0 0 0-2 2V20a2 2 0 0 1 2-2h6z"/></svg><span>Impara</span></button>
 <button type="button" class="app-tab" id="nav-people" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 19.5a6 6 0 0 1 12 0M16 5.4a3.5 3.5 0 0 1 0 6.2M18 14.6a6 6 0 0 1 3 4.9"/></svg><span>Persone</span></button>
 <button type="button" class="app-tab" id="nav-voice" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7.5V12l3 2"/><circle cx="12" cy="12" r="8"/></svg><span>Chiamate</span></button>

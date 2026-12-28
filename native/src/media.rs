@@ -48,7 +48,7 @@ impl Downloadable for Descriptor{
     fn app_info(&self)->MediaType{match self.kind.as_str(){"image"=>MediaType::Image,"video"=>MediaType::Video,"audio"=>MediaType::Audio,"sticker"=>MediaType::Sticker,_=>MediaType::Document}}
 }
 pub fn descriptor(msg:&wa::Message)->Option<Descriptor>{
-    if msg.is_view_once()||msg.is_ephemeral(){return None}
+    if msg.is_view_once(){return None}
     let b=msg.get_base_message();
     if let Some(d)=b.image_message.as_option(){Descriptor::from(d,"image")}
     else if let Some(d)=b.video_message.as_option(){Descriptor::from(d,"video")}
@@ -196,7 +196,7 @@ async fn send_sticker(s:Arc<App>,a:Value,id:String,recipient:Jid,sticker_id:&str
         let mut m=wa::message::StickerMessage::default();
         m.url=Some(u.url);m.direct_path=Some(u.direct_path);m.media_key=Some(u.media_key.to_vec().into());m.file_sha256=Some(u.file_sha256.to_vec().into());m.file_enc_sha256=Some(u.file_enc_sha256.to_vec().into());m.file_length=Some(u.file_length);m.mimetype=Some("image/webp".into());m.width=Some(width);m.height=Some(height);m.is_animated=Some(animated);
         let mut msg=wa::Message::default();msg.sticker_message=MessageField::some(m);
-        match tokio::time::timeout(Duration::from_secs(25),s.client.send_message(recipient,msg)).await{
+        match tokio::time::timeout(Duration::from_secs(25),crate::disappearing::send(&s.store,&s.client,recipient,msg)).await{
             Ok(Ok(sent))=>{let remote=sent.message_id.to_string();s.store.finish(&id,"accepted",&remote)?;Ok(json!({"state":"accepted","message_id":remote,"kind":"sticker","delivery_verified":false}))},
             _=>{s.store.finish(&id,"unknown_no_retry","")?;Ok(json!({"state":"unknown_no_retry","retry_unknown":false}))}
         }
@@ -238,7 +238,7 @@ async fn send(s:Arc<App>,a:Value,voice:bool)->Result<Value>{
                 MediaType::Audio=>{let mut m=wa::message::AudioMessage::default();fields!(m);m.ptt=Some(voice);msg.audio_message=MessageField::some(m);}
                 _=>{let mut m=wa::message::DocumentMessage::default();fields!(m);m.file_name=Some(name);msg.document_message=MessageField::some(m);}
             }
-            let sent=s.client.send_message(recipient,msg).await?;
+            let sent=crate::disappearing::send(&s.store,&s.client,recipient,msg).await?;
             Ok::<_,anyhow::Error>(sent.message_id.to_string())
         }).await;
         match r{Ok(Ok(remote))=>{s.store.finish(&id,"accepted",&remote)?;Ok(json!({"state":"accepted","message_id":remote,"delivery_verified":false}))},_=>{s.store.finish(&id,"unknown_no_retry","")?;Ok(json!({"state":"unknown_no_retry","retry_unknown":false}))}}
