@@ -4,9 +4,15 @@
 
 - **Osserva:** GhostAnswer reads and learns, and never writes.
 - **Propone:** Ghost prepares a reply and waits for you.
-- **Risponde:** Ghost replies by itself. It may also write first when there is a reason, for example after a long silence, and never twice without an answer.
+- **Risponde:** Ghost replies by itself.
 
 You choose the level in the dashboard, chat by chat. If you write in a chat yourself, Ghost leaves it to you. The switch at the top of the dashboard pauses everything at once.
+
+## When Ghost writes first
+
+At level **Risponde**, Ghost may suggest a first message when there is a reason, for example an open question. It shows you the text in your chat with yourself and sends it only after you write "invia". Without an answer, the proposal expires after 12 hours.
+
+On a person's page you can turn on **Può scrivere per primo senza chiedermi**. Ghost then writes first to that person by itself, only if you both wrote in the last three weeks, and never twice without an answer. In every other case it still asks you.
 
 ## How a reply is made
 

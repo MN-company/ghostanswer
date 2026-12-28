@@ -91,7 +91,7 @@ impl Store {
             .map(|r| json!({"title":r["data"]["title"],"due_at":r["data"]["due_at"]})).collect::<Vec<_>>();
         Ok(json!({"jid":chat,"name":self.memory_contact_name(chat)?,"group":group,"level":level(&p,group),
             "levels":["osserva","propone","risponde"],
-            "fixed_replies":p["mode"]=="automatic"&&p["allow_freeform"]!=true,"open_to_group":p[crate::group::OPEN]==true,"questions_checked":crate::gemini_decisions::enabled(),"instructions":instructions(&p),"revision":crate::assistant::hash(&p),"memories":memories,"work":work}))
+            "fixed_replies":p["mode"]=="automatic"&&p["allow_freeform"]!=true,"open_to_group":p[crate::group::OPEN]==true,"writes_first":p[crate::outreach::ALONE]==true,"questions_checked":crate::gemini_decisions::enabled(),"instructions":instructions(&p),"revision":crate::assistant::hash(&p),"memories":memories,"work":work}))
     }
     /// The replies Ghost has ready and nobody has answered yet, newest first.
     pub fn waiting_replies(&self) -> Result<Vec<Value>> {

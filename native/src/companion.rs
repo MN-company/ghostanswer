@@ -2,7 +2,7 @@
 //! and messages Ghost starts when something is worth saying. The model decides what
 //! is useful; this file decides what may happen. A contact is never written to
 //! from here: a draft waits for the owner to type "invia". Writing first to people
-//! the owner has already authorised is in outreach.rs.
+//! is in outreach.rs.
 use crate::{App, organizer::{SelfJob, owner_chat}, store::Store};
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, Timelike};
@@ -211,6 +211,7 @@ fn here(st: &Store, chat: &str, tz: chrono_tz::Tz) -> Result<Value> {
     Ok(json!({"level":crate::contact_profile::level(&p, crate::autopilot::group_chat(chat)),
         "level_meaning":"risponde: answers alone (in a group only when somebody calls the owner); propone: asks the owner first; osserva: never answers",
         "paused":p["paused"] == true,"expired":expired(&p),"silent_until":(held > chrono::Utc::now().timestamp_millis()).then(|| local(held, tz)),
+        "writes_first":if p[crate::outreach::ALONE] == true { "alone, if both wrote in the last three weeks; otherwise asks the owner" } else { "asks the owner first" },
         "members_may_ask":p[crate::group::OPEN] == true,
         "last_decision":if last.is_null() { Value::Null } else { json!({"when":local(last["updated_ms"].as_i64().unwrap_or(0),tz),"outcome":last["state"],"reason":last["reason"],"delivered":last["delivery_verified"]}) }}))
 }

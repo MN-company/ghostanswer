@@ -1,6 +1,8 @@
 //! Ghost writing first to a contact. Only chats the owner put on "risponde", only
 //! when the last exchange is over, and never twice without an answer. The model
-//! judges whether there is a reason; this file decides whether it may be sent.
+//! judges whether there is a reason; this file decides what happens then: the owner
+//! is asked, and only somebody the owner trusted by name, and still talks to, is
+//! written to without asking.
 use crate::{App, rhythm::Row, store::Store};
 use anyhow::{Result, ensure};
 use chrono::Timelike;
@@ -14,6 +16,10 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 /// Until then it is still the same conversation, and answering is autopilot's job.
 const OVER: i64 = 20 * HOUR;
+/// Longer than this without both writing, and a message out of nowhere needs the owner's yes.
+const IN_TOUCH: i64 = 21 * DAY;
+/// Set by the owner for one person: Ghost may write first without asking.
+pub const ALONE: &str = "writes_first";
 
 #[derive(QueryableByName)]
 struct Grant { #[diesel(sql_type=Text)] chat: String, #[diesel(sql_type=Text)] payload: String }
@@ -67,6 +73,38 @@ fn moment(rows: &[Row], now: chrono::DateTime<chrono_tz::Tz>) -> Option<String> 
     let usual = gaps.get(gaps.len() / 2).map_or("unknown".to_owned(), |g| format!("every {g} days"));
     Some(format!("LAST EXCHANGE: {:.1} days ago, last word from {}. They usually write to each other {usual}.", silence as f64 / DAY as f64, if last.own != 0 { "TU" } else { "LORO" }))
 }
+/// Both wrote lately, the owner by hand: what Ghost sent is not the owner keeping in touch.
+fn in_touch(rows: &[Row], now: i64) -> bool {
+    let lately = |own: bool| rows.iter().any(|r| (r.own != 0) == own && r.auto == 0 && r.ms <= now && now - r.ms <= IN_TOUCH);
+    lately(true) && lately(false)
+}
+fn alone(st: &Store, chat: &str, p: &Value, now: i64) -> Result<bool> {
+    if p[ALONE] != true || !grants_first_message(chat, p) { return Ok(false) }
+    let mut c = st.read()?;
+    Ok(in_touch(&crate::rhythm::recent(&mut c, chat, "")?, now))
+}
+/// The question to the owner, with how long it has been when that is the point.
+fn question(rows: &[Row], now: i64) -> String {
+    if in_touch(rows, now) { return "Vorrei scrivere io adesso, senza aspettare: ti sta bene?".into() }
+    let last = |own: bool| rows.iter().rev().find(|r| (r.own != 0) == own && r.auto == 0).map(|r| r.ms);
+    match last(true).zip(last(false)) {
+        Some((a, b)) => format!("Non vi scrivete da {} giorni. Vorrei scrivere io: ti sta bene?", (now - a.min(b)) / DAY),
+        None => "Non vi scrivete da molto. Vorrei scrivere io: ti sta bene?".into(),
+    }
+}
+/// Ghost has already raised this person with the owner: the answer is the owner's. A draft
+/// still waits for "invia", or the owner was told about this chat in the last hours.
+fn raised(st: &Store, own: &str, chat: &str, now: i64) -> Result<bool> {
+    let ids = crate::anticipate::identities(st, chat);
+    let focus = st.self_focus(own)?.and_then(|f| f["draft_id"].as_str().map(str::to_owned));
+    let drafts = st.side_drafts(own)?.into_iter().map(|(id, _)| id).chain(focus).filter(|id| !id.is_empty());
+    for id in drafts {
+        if st.draft_status(&id, false).is_ok_and(|d| d["status"] == "pending" && ids.iter().any(|i| d["chat_jid"] == i.as_str())) { return Ok(true) }
+    }
+    let mut c = st.read()?;
+    Ok(sql_query("SELECT COUNT(*) AS n FROM open_loop_notes WHERE chat IN (SELECT value FROM json_each(?)) AND state<>'held' AND at_ms>?")
+        .bind::<Text, _>(json!(ids).to_string()).bind::<BigInt, _>(now - crate::self_context::DRAFT_TTL).get_result::<Count>(&mut *c)?.n > 0)
+}
 /// The owner still has something to decide in this chat.
 fn left_to_owner(st: &Store, chat: &str, ctx: &Value) -> Result<bool> {
     if crate::brain::asks_if_bot(ctx) { return Ok(true) }
@@ -100,11 +138,13 @@ fn permitted(s: &App, chat: &str, p: &Value) -> Result<()> {
     ensure!(s.store.policy(chat)? == *p && grants_first_message(chat, p)
         && crate::policy_window::allows(&p["active_window"], now), "policy changed");
     ensure!(s.store.owner_hold(chat)? <= now, "owner active");
+    if let Some(own) = crate::companion::own_chat(s) { ensure!(!raised(&s.store, &own, chat, now)?, "waiting for the owner"); }
     Ok(())
 }
 async fn deliver(s: &Arc<App>, chat: &str, p: &Value, fp: &Value, memory: &[Value], text: &str) -> Result<bool> {
     let ready = || -> Result<()> {
         permitted(s, chat, p)?;
+        ensure!(alone(&s.store, chat, p, chrono::Utc::now().timestamp_millis())?, "owner not asked");
         ensure!(s.store.context_matches(chat, fp)? && crate::context_engine::grants_current(&s.store, chat, memory), "stale context");
         Ok(())
     };
@@ -153,10 +193,11 @@ pub async fn turn(s: &Arc<App>) -> Result<bool> {
             // Free: the archive alone said no.
             "not_now" => continue,
             "wait" => later(out["hours"].as_f64().unwrap_or(24.0))?,
-            "write" => {
+            "write" if alone(&s.store, &chat, &p, chrono::Utc::now().timestamp_millis())? => {
                 later(24.0)?;
                 // Something changed meanwhile: not a fault, just no longer the moment.
                 let sent = match deliver(s, &chat, &p, &fp, &memory, text).await { Ok(v) => v, Err(_) => { later(1.0)?; false } };
+                eprintln!("v20_first outcome={}", if sent { "sent" } else { "stopped" });
                 if sent { if let Some(own) = crate::companion::own_chat(s) {
                     let _ = crate::companion::say(s, &own, &format!("Ho scritto io a {}: «{text}»", s.store.memory_contact_name(&chat)?), &[]).await;
                 } }
@@ -164,7 +205,12 @@ pub async fn turn(s: &Arc<App>) -> Result<bool> {
             }
             _ => {
                 later(72.0)?;
-                crate::companion::ask_owner(s, &chat, "", "", &json!({"question":"Vorrei scrivere io adesso, senza aspettare: ti sta bene?","draft":text}), fp.as_str().unwrap_or("")).await?;
+                // While the model was thinking the owner may have written, or been asked already.
+                if permitted(s, &chat, &p).is_err() || !s.store.context_matches(&chat, &fp)? { later(1.0)?; return Ok(false) }
+                let question = { let mut c = s.store.read()?; question(&crate::rhythm::recent(&mut c, &chat, "")?, chrono::Utc::now().timestamp_millis()) };
+                let asked = crate::companion::ask_owner(s, &chat, "", "", &json!({"question":question,"draft":text}), fp.as_str().unwrap_or("")).await?.is_some();
+                eprintln!("v20_first outcome={}", if asked { "asked" } else { "not_delivered" });
+                if !asked { later(1.0)?; }
             }
         }
         return Ok(true)
@@ -207,6 +253,55 @@ mod tests {
         let g = grants(&st).unwrap();
         assert_eq!((g["risponde"].as_i64(), g["propone"].as_i64(), g["automatic_suspended"].as_i64()), (Some(1), Some(1), Some(2)));
         assert!(!g.to_string().contains("@lid"));
+    }
+    #[test]
+    fn without_the_owners_word_or_recent_messages_ghost_asks() {
+        let st = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let (chat, now) = ("1@lid", chrono::Utc::now().timestamp_millis());
+        let write = |id: &str, own: i32, days: i64| { st.ingest(crate::store::Message { chat: chat.into(), id: id.into(), sender: chat.into(), timestamp: (now - days * DAY).to_string(), own, text: "ciao".into() }).unwrap(); };
+        let rev = || crate::assistant::hash(&st.policy(chat).unwrap());
+        let free = || { let p = st.policy(chat).unwrap(); alone(&st, chat, &p, now).unwrap() };
+        st.set_person_level(chat, "risponde", &rev()).unwrap();
+        write("a", 1, 2); write("b", 0, 1);
+        // Answering alone is not writing first alone.
+        assert!(!free());
+        st.save_person_settings(chat, &json!({ALONE:true}), &rev()).unwrap();
+        assert!(free());
+        // Only for a person, only with the owner's consent, and gone with the level.
+        assert!(st.change_policy_checked("9@g.us", &json!({ALONE:true,"confirmed_by_user":true}), None).is_err());
+        assert!(st.change_policy_checked("9@lid", &json!({ALONE:true}), None).is_err());
+        st.set_person_level(chat, "propone", &rev()).unwrap();
+        assert_eq!(st.set_person_level(chat, "risponde", &rev()).unwrap()[ALONE], false);
+        assert!(!free());
+    }
+    #[test]
+    fn in_touch_means_both_wrote_by_hand_in_three_weeks() {
+        let now = noon().timestamp_millis();
+        let r = |days: i64, own: i32, auto: i32| Row { ms: now - days * DAY, own, auto };
+        assert!(in_touch(&[r(21, 1, 0), r(3, 0, 0)], now));
+        for rows in [vec![], vec![r(22, 1, 0), r(3, 0, 0)], vec![r(3, 1, 0), r(22, 0, 0)], vec![r(40, 1, 0), r(2, 1, 1), r(1, 0, 0)]] { assert!(!in_touch(&rows, now)) }
+        assert!(question(&[r(40, 1, 0), r(30, 0, 0)], now).contains("da 40 giorni"));
+        assert!(!question(&[r(2, 1, 0), r(1, 0, 0)], now).contains("giorni"));
+    }
+    #[test]
+    fn what_the_owner_was_asked_is_not_sent_meanwhile() {
+        let st = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let (own, now) = ("9@lid", chrono::Utc::now().timestamp_millis());
+        let raised = |chat: &str| raised(&st, own, chat, now).unwrap();
+        assert!(!raised("1@lid"));
+        // The draft in front of the owner, and one waiting beside it.
+        for (chat, side) in [("1@lid", false), ("2@lid", true)] {
+            let id = st.prepare_for(chat, "", "", "ciao", "", crate::self_context::DRAFT_TTL).unwrap()["draft_id"].as_str().unwrap().to_owned();
+            if side { st.stage_side_draft(own, &id, "fp", "side").unwrap(); st.self_preview_accepted(own, "Ghost — side").unwrap(); }
+            else { st.set_self_focus(own, chat).unwrap(); st.stage_self_draft(own, chat, &id, "fp", "main").unwrap(); }
+            assert!(raised(chat), "{chat}"); assert!(!raised("3@lid"));
+            st.draft_status(&id, true).unwrap(); assert!(!raised(chat), "{chat}");
+        }
+        // Only told about, without a draft.
+        crate::proactive::note(&st, "silent:4@lid:a", "4@lid", "told", "", now - HOUR, 0).unwrap();
+        crate::proactive::note(&st, "silent:5@lid:a", "5@lid", "told", "", now - 13 * HOUR, 0).unwrap();
+        crate::proactive::note(&st, &key("6@lid"), "6@lid", "held", "", now, 0).unwrap();
+        assert!(raised("4@lid") && !raised("5@lid") && !raised("6@lid"));
     }
     #[test]
     fn a_considered_chat_waits_and_leaves_no_feedback() {

@@ -248,10 +248,11 @@ function renderPerson(v,fill){
     b.onclick=()=>{
       if(key===v.level&&!v.fixed_replies)return;
       if(key!=="risponde")return manage(b,()=>saveLevel(key));
-      $("level-question").textContent=v.group?"Quando ti chiamano in causa, Ghost scriverà nel gruppo "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?":"Ghost scriverà a "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
+      $("level-question").textContent=v.group?"Quando ti chiamano in causa, Ghost scriverà nel gruppo "+selected.name+" al posto tuo, senza chiedere ogni volta. Confermi?":"Quando "+selected.name+" ti scrive, Ghost risponderà al posto tuo, senza chiedere ogni volta. Confermi?";$("level-confirm").hidden=false;$("level-yes").focus();
     };return b;
   }));
   $("level-note").textContent=v.group?(v.level==="risponde"&&v.questions_checked===false?"Il controllo delle risposte non è attivo, quindi Ghost per ora chiede sempre a te: verifica la chiave Gemini nella pagina Plugin.":"Vale per quando gli altri ti menzionano o rispondono a un tuo messaggio. Se scrivi tu @Ghost o @Bea, risponde a qualunque livello."):v.fixed_replies&&v.level==="risponde"?"Oggi usa solo le frasi che hai approvato. Premi di nuovo Risponde per lasciarlo scrivere liberamente.":"";
+  $("first-lines").hidden=v.group||v.level!=="risponde"||v.fixed_replies;$("writes-first").checked=v.writes_first===true;
   $("group-open-lines").hidden=!v.group;$("group-open").checked=v.open_to_group===true;
   $("group-open-note").textContent=v.open_to_group&&v.questions_checked===false?"Il controllo delle domande non è attivo, quindi Ghost per ora non risponde agli altri: verifica la chiave Gemini nella pagina Plugin.":"";
   if(fill)$("scope").value=v.instructions;$("person-save").disabled=false;
@@ -274,6 +275,7 @@ async function savePersonSettings(changes){
   if(selected===mine){renderPerson(v,"scope" in changes);fillPolicy(mine,p);notice("Salvato per "+mine.name+".")}
 }
 $("group-open").onchange=e=>manage(e.target,async()=>{const on=e.target.checked;try{await savePersonSettings({open_to_group:on})}catch(x){e.target.checked=!on;throw x}});
+$("writes-first").onchange=e=>manage(e.target,async()=>{const on=e.target.checked;try{await savePersonSettings({writes_first:on})}catch(x){e.target.checked=!on;throw x}});
 submit("person-form",()=>savePersonSettings({scope:$("scope").value.trim()}));
 $("person-memory").onclick=()=>manage($("person-memory"),async()=>{const c=selected;if(!c)return;showPage("memory");$("memory-state").value="all";memoryPage=0;memoryGroup={key:c.jid,name:c.name};await loadMemory()});
 $("person-call").onclick=()=>manage($("person-call"),async()=>{const c=selected;if(!c)return;await openCall({chat_jid:c.jid,name:c.name})});

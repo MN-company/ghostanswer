@@ -195,7 +195,7 @@ impl Store{
             for(k,v)in changes{match k.as_str(){
                 "mode"=>ensure!(matches!(v.as_str(),Some("on_request"|"draft"|"automatic")),"invalid mode"),
                 "scope"=>ensure!(v.as_str().is_some_and(|s|s.len()<=2000),"invalid scope"),
-                "paused"|"allow_freeform"|"confirmed_by_user"|"media_enabled"|"learn_memory"|"learn_persona"|"organize_commitments"|"group_calendar"|"stickers_enabled"|crate::group::OPEN|crate::group::ALONE=>ensure!(v.is_boolean(),"invalid boolean"),
+                "paused"|"allow_freeform"|"confirmed_by_user"|"media_enabled"|"learn_memory"|"learn_persona"|"organize_commitments"|"group_calendar"|"stickers_enabled"|crate::outreach::ALONE|crate::group::OPEN|crate::group::ALONE=>ensure!(v.is_boolean(),"invalid boolean"),
                 "stop_phrases"=>ensure!(crate::stop_signals::valid(v),"invalid stop phrases"),
                 "active_window"=>ensure!(super::policy_window::valid(v),"invalid recurring window"),
                 "expires_at"=>{if !v.is_null(){ensure!(chrono::DateTime::parse_from_rfc3339(v.as_str().context("invalid expiry")?)?.timestamp_millis()>now(),"expired policy");}},
@@ -211,6 +211,8 @@ impl Store{
                 #[derive(QueryableByName)]struct Membership{#[diesel(sql_type=BigInt)]n:i64}
                 ensure!(sql_query("SELECT COUNT(*) AS n FROM group_directory WHERE jid=?").bind::<Text,_>(j).get_result::<Membership>(c)?.n==1,"group membership not verified");
             }
+            if p[crate::outreach::ALONE]==true&&prior[crate::outreach::ALONE]!=true{ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j),"explicit consent to write first required");}
+            if p[crate::outreach::ALONE]==true&&(p["mode"]!="automatic"||p["allow_freeform"]!=true){p[crate::outreach::ALONE]=json!(false);}
             if p[crate::group::ALONE]==true&&p["mode"]!="automatic"{p[crate::group::ALONE]=json!(false);}
             if p[crate::group::ALONE]==true&&prior[crate::group::ALONE]!=true{ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::group_chat(j),"explicit group consent required");}
             if ["learn_memory","learn_persona","organize_commitments","group_calendar"].iter().any(|k|p[*k]==true&&prior[*k]!=true){

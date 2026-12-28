@@ -32,7 +32,7 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 
 ## What it does
 
-- **Replies.** Each chat has a level: Ghost only observes, proposes a draft, or replies by itself, and in those chats it may also write first. It stops when you step in.
+- **Replies.** Each chat has a level: Ghost only observes, proposes a draft, or replies by itself. Before writing first to somebody it asks you, unless you trust it with that person. It stops when you step in.
 - **Memory.** It learns facts from your conversations and keeps the message each one came from. A fact learned in one chat is not used in another.
 - **Corrections.** When you rewrite or delete what it sent, it learns why, and shows you the lesson so you can refuse it.
 - **Initiative.** In your chat with yourself it points out open questions, promises and deadlines, sets reminders and does what you ask it there.
