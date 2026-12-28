@@ -32,26 +32,31 @@ const copy = {
       apartH: 'Quello che sa di Marta non arriva a Marco.', apartP: 'Un fatto imparato in una chat non viene usato in un’altra.',
     },
     remember: {
-      h2: 'Non dimentica.', intro: 'Scrivigli su WhatsApp, nella chat con te stesso. Ti dice chi aspetta una risposta, cosa hai promesso e cosa sta per scadere.',
+      h2: 'Non dimentica.', intro: 'Scrivigli su WhatsApp, nella chat con te stesso. Ti dice chi aspetta una risposta, cosa hai promesso e cosa sta per scadere. Segnala i compleanni e imposta promemoria, anche “ogni lunedì alle 9”.',
       ask: 'cosa ho lasciato in sospeso?', you: 'Tu', scene: 'Esempio di conversazione con GhostAnswer',
       items: [['Luca aspetta una risposta', 'da ieri. Vuole il numero dell’idraulico.'], ['Hai promesso', 'a Nadia le foto del mare.'], ['Scade venerdì', 'l’iscrizione al corso di nuoto.']],
       then: 'prepara la risposta per Luca', reply: 'Pronta. Dimmi tu se mandarla.',
     },
+    group: {
+      h2: 'Nei gruppi, quando lo chiami.', intro: 'Scrivi @Ghost e chiedi. Risponde lì, usando solo i messaggi di quel gruppo e il web.', more: 'Se vuoi, risponde anche quando qualcuno ti menziona. Lo decidi gruppo per gruppo.',
+      scene: 'Esempio di gruppo con GhostAnswer', nadia: 'Nadia', first: 'Io porto la torta', luca: 'Luca', second: 'Bibite prese. Il pane?', ask: '@Ghost chi porta cosa sabato?', reply: 'Ghost — Nadia la torta, Luca le bibite. Per il pane non si è offerto nessuno.',
+      rows: [['Passagli un compito per Claude.', 'Scrivi “chiedi a Claude di...” e la risposta torna su WhatsApp. Serve un tuo abbonamento Claude.', '/docs/connections-it/', 'Come si prepara'], ['Leggi e scrivi dalla dashboard.', 'Nella pagina Chat i suoi messaggi hanno un altro colore, dicono perché ha risposto e si correggono sul posto.', '/docs/how-it-works-it/', 'Come funziona'], ['Collegalo ad altri programmi.', 'Un’API per n8n, Zapier, Make e i tuoi script, e un server MCP per ChatGPT e Claude.', '/docs/api-it/', 'Guida all’API']],
+    },
     also: {
       h2: 'Non solo messaggi scritti.',
       lines: [['Telefona', 'per te o risponde a chi ti chiama, e si presenta come assistente AI.'], ['Ascolta', 'i vocali.'], ['Guarda', 'le foto.'], ['Legge', 'i documenti.'], ['Controlla', 'sul calendario quando sei libero, e sposta gli impegni dopo il tuo ok.'], ['Consulta', 'Gmail in sola lettura: non può inviare né cancellare niente.']],
-      note: 'Le chiamate richiedono una chiave Gemini, e all’inizio non risponde al telefono. Calendario e posta li colleghi solo se vuoi.', link: 'Come si collegano',
+      note: 'Le chiamate richiedono una chiave Gemini, e all’inizio non risponde al telefono. Calendario e posta li colleghi solo se vuoi, e gli impegni si spostano solo su iCloud.', link: 'Come si collegano', href: '/docs/connections-it/',
     },
     control5: {
       h2: 'Il controllo è tuo.', switchLabel: 'GhostAnswer attivo', on: 'Attivo', off: 'In pausa', switchNote: 'Un interruttore ferma tutto, in ogni chat.',
-      points: [['Parte senza poter inviare.', 'Finché non accendi gli invii, legge e prepara soltanto. Poi scegli tu, chat per chat.'], ['I dati stanno da te.', 'Messaggi, ricordi e impostazioni sono in un database sul tuo computer.'], ['Se scrivi tu, si ferma.', 'Appena rispondi in una chat, la lascia a te.']],
+      points: [['Parte senza poter inviare.', 'Finché non accendi gli invii, legge e prepara soltanto. Poi scegli tu, chat per chat.'], ['I dati stanno da te.', 'Messaggi, ricordi e impostazioni sono in un database sul tuo computer.'], ['Prima di scrivere per primo, chiede.', 'Ti mostra il messaggio e aspetta il tuo ok. Può farlo da solo soltanto con chi scegli tu, se vi siete scritti nelle ultime tre settimane.'], ['Se scrivi tu, si ferma.', 'Appena rispondi in una chat, la lascia a te.']],
       limitsH: 'Prima di installarlo',
       limits: [
         'GhostAnswer si collega a WhatsApp con un client non ufficiale. **Il tuo account potrebbe subire restrizioni.**',
         'Per rispondere usa l’AI: **i testi necessari, le foto e i vocali vanno ai fornitori AI che configuri tu.**',
         'È un progetto personale in sviluppo attivo, quindi può avere difetti. Non è affiliato a WhatsApp o a Meta.',
       ],
-      link: 'Leggi sicurezza e limiti',
+      link: 'Leggi sicurezza e limiti', href: '/docs/security-it/',
     },
     setup: {
       h2: 'Installa.', needs: 'Servono Docker, Git e Python 3.10 o successivo, su Linux o macOS.',
@@ -93,26 +98,31 @@ const copy = {
       apartH: 'What it knows about Marta never reaches Marco.', apartP: 'A fact learned in one chat is not used in another.',
     },
     remember: {
-      h2: 'It doesn’t forget.', intro: 'Write to it on WhatsApp, in your chat with yourself. It tells you who is waiting for an answer, what you promised and what is due.',
+      h2: 'It doesn’t forget.', intro: 'Write to it on WhatsApp, in your chat with yourself. It tells you who is waiting for an answer, what you promised and what is due. It points out birthdays and sets reminders, even “every Monday at 9”.',
       ask: 'what have I left hanging?', you: 'You', scene: 'Example conversation with GhostAnswer',
       items: [['Luca is waiting', 'since yesterday. He wants the plumber’s number.'], ['You promised', 'Nadia the beach photos.'], ['Due on Friday:', 'signing up for the swimming course.']],
       then: 'prepare the reply to Luca', reply: 'Ready. Tell me if I should send it.',
     },
+    group: {
+      h2: 'In groups, when you call it.', intro: 'Write @Ghost and ask. It answers there, using only that group’s messages and the web.', more: 'If you want, it also answers when somebody mentions you. You decide group by group.',
+      scene: 'Example group with GhostAnswer', nadia: 'Nadia', first: 'I’m bringing the cake', luca: 'Luca', second: 'Got the drinks. Bread?', ask: '@Ghost who brings what on Saturday?', reply: 'Ghost — Nadia the cake, Luca the drinks. Nobody has offered to bring bread.',
+      rows: [['Give it a job for Claude.', 'Write “ask Claude to...” and the answer comes back to WhatsApp. It needs your own Claude subscription.', '/docs/connections/', 'How to set it up'], ['Read and write from the dashboard.', 'On the Chat page its messages have another colour, say why it answered, and can be corrected on the spot.', '/docs/how-it-works/', 'How it works'], ['Connect it to other programs.', 'An API for n8n, Zapier, Make and your own scripts, and an MCP server for ChatGPT and Claude.', '/docs/api/', 'API guide']],
+    },
     also: {
       h2: 'Not just written messages.',
       lines: [['It calls', 'for you or answers your phone, and introduces itself as an AI assistant.'], ['It listens', 'to voice notes.'], ['It looks', 'at photos.'], ['It reads', 'documents.'], ['It checks', 'your calendar to see when you’re free, and moves appointments after your OK.'], ['It consults', 'Gmail, read only: it can’t send or delete anything.']],
-      note: 'Calls need a Gemini key, and at first it doesn’t answer the phone. You connect calendar and mail only if you want to.', link: 'How to connect them',
+      note: 'Calls need a Gemini key, and at first it doesn’t answer the phone. You connect calendar and mail only if you want to, and appointments can be moved only on iCloud.', link: 'How to connect them', href: '/docs/connections/',
     },
     control5: {
       h2: 'You’re in control.', switchLabel: 'GhostAnswer active', on: 'Active', off: 'Paused', switchNote: 'One switch stops everything, in every chat.',
-      points: [['It starts unable to send.', 'Until you turn sending on, it only reads and prepares. Then you choose, chat by chat.'], ['Your data stays with you.', 'Messages, memories and settings are in a database on your computer.'], ['If you write, it stops.', 'As soon as you reply in a chat, it leaves it to you.']],
+      points: [['It starts unable to send.', 'Until you turn sending on, it only reads and prepares. Then you choose, chat by chat.'], ['Your data stays with you.', 'Messages, memories and settings are in a database on your computer.'], ['Before writing first, it asks.', 'It shows you the message and waits for your OK. It can do it alone only with people you choose, if you both wrote in the last three weeks.'], ['If you write, it stops.', 'As soon as you reply in a chat, it leaves it to you.']],
       limitsH: 'Before you install it',
       limits: [
         'GhostAnswer connects to WhatsApp through an unofficial client. **Your account could be restricted.**',
         'It uses AI to reply: **the texts it needs, photos and voice notes go to the AI providers you configure.**',
         'It is a personal project in active development, so it can have defects. It is not affiliated with WhatsApp or Meta.',
       ],
-      link: 'Read security and limits',
+      link: 'Read security and limits', href: '/docs/security/',
     },
     setup: {
       h2: 'Install it.', needs: 'You need Docker, Git and Python 3.10 or later, on Linux or macOS.',
@@ -189,11 +199,25 @@ const remember = ({remember: t}) => `
   </div>
 </div></section>`;
 
+const group = ({group: t}) => `
+<section class="group"><div class="shell">
+  <div class="group-grid">
+    <div class="remember-text"><h2>${t.h2}</h2><div><p>${t.intro}</p><p>${t.more}</p></div></div>
+    <div class="group-chat" role="group" aria-label="${t.scene}">
+      <p class="who">${t.nadia}</p><p class="bubble friend">${t.first}</p>
+      <p class="who">${t.luca}</p><p class="bubble friend">${t.second}</p>
+      <p class="bubble mine">${t.ask}</p>
+      <p class="bubble mine from-ghost">${t.reply}</p>
+    </div>
+  </div>
+  ${t.rows.map(([head, text, link, label]) => `<div class="apart"><h3>${head}</h3><p>${text} <a href="${link}">${label}</a></p></div>`).join('')}
+</div></section>`;
+
 const also = ({also: t}) => `
 <section class="also"><div class="shell">
   <h2>${t.h2}</h2>
   <p class="also-lines">${t.lines.map(([verb, rest]) => `<span><strong>${verb}</strong> ${rest}</span>`).join(' ')}</p>
-  <p class="also-note">${t.note} <a href="/docs/connections/">${t.link}</a></p>
+  <p class="also-note">${t.note} <a href="${t.href}">${t.link}</a></p>
 </div></section>`;
 
 const control = ({control5: t}) => `
@@ -208,7 +232,7 @@ const control = ({control5: t}) => `
     </div></div>
     <div class="control-text"><h2>${t.h2}</h2>${t.points.map(([head, rest]) => `<p><strong>${head}</strong> ${rest}</p>`).join('')}</div>
   </div>
-  <div class="shell limits"><h3>${t.limitsH}</h3><div>${t.limits.map(p => `<p>${strong(p)}</p>`).join('')}<p><a href="/docs/security/">${t.link}</a></p></div></div>
+  <div class="shell limits"><h3>${t.limitsH}</h3><div>${t.limits.map(p => `<p>${strong(p)}</p>`).join('')}<p><a href="${t.href}">${t.link}</a></p></div></div>
 </section>`;
 
 const setup = (t, {repo, base}) => {
@@ -226,7 +250,7 @@ const setup = (t, {repo, base}) => {
 const footer = (t, {version}) => `
 <footer class="site-foot"><div class="shell">
   <div>${brand(t)}<p>${t.footer}</p></div>
-  <nav aria-label="${t.footerNav}"><a href="${t.guide}">${t.guideLabel}</a><a href="/docs/security/">${t.security}</a><a href="/llms.txt">${t.asText}</a><a href="${t.other}" lang="${t.otherLang}" hreflang="${t.otherLang}">${t.otherLabel}</a></nav>
+  <nav aria-label="${t.footerNav}"><a href="${t.guide}">${t.guideLabel}</a><a href="${t.control5.href}">${t.security}</a><a href="/llms.txt">${t.asText}</a><a href="${t.other}" lang="${t.otherLang}" hreflang="${t.otherLang}">${t.otherLabel}</a></nav>
   <p>v${version}</p>
 </div></footer>`;
 
@@ -240,7 +264,7 @@ export function landing(lang, site) {
 <link rel="canonical" href="${site.base}${t.path}"><link rel="alternate" hreflang="it" href="${site.base}/"><link rel="alternate" hreflang="en" href="${site.base}/en/"><link rel="alternate" hreflang="x-default" href="${site.base}/">
 <link rel="icon" href="/mark.svg" type="image/svg+xml"><link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/styles.css"><link rel="describedby" href="/llms.txt" type="text/plain"></head>
 <body class="landing"><a class="skip" href="#main">${t.skip}</a>${header(t, site.repo)}
-<main id="main">${hero(t)}${site.hasVideo ? video(t, site) : ''}${learn(t)}${remember(t)}${also(t)}${control(t)}${setup(t, site)}</main>${footer(t, site)}
+<main id="main">${hero(t)}${site.hasVideo ? video(t, site) : ''}${learn(t)}${remember(t)}${group(t)}${also(t)}${control(t)}${setup(t, site)}</main>${footer(t, site)}
 <script src="/site.js" defer></script></body></html>
 `;
 }

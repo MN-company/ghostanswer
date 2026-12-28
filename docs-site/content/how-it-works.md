@@ -44,7 +44,9 @@ Ghost turns messages into short facts and keeps a link to the message each came 
 
 Write to Ghost in your WhatsApp chat with yourself, in plain words. It tells you who is waiting for an answer, what you promised and what is due. It can search, remember, prepare a message, and set reminders that repeat, such as "every Monday at 9".
 
-Ghost also speaks first there, for example about a birthday, two appointments at the same time, or a message that WhatsApp shows only on your phone, often a verification code.
+Ghost also speaks first there, for example about a birthday, two appointments at the same time, somebody you have not heard from for longer than usual, or a message that WhatsApp shows only on your phone, often a verification code. In the settings you can choose an hour for a summary of the day.
+
+To be left alone in that chat, turn on **Rispondi solo se ti chiamo**: Ghost then answers only when you start with "Ghost" or write `@Ghost`. For bigger jobs, you can [hand them to Claude](/docs/connections/).
 
 ## The Chat page
 

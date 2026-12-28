@@ -11,6 +11,7 @@ GhostAnswer connects as a linked device through an unofficial implementation. It
 ## Ghost's part
 
 - Nothing is sent until you allow it, in general and for each chat.
+- Before writing first to somebody it asks you, except for people you chose.
 - Permissions are checked by code right before each send. Words in a message, a mail or a document never grant them.
 - Keys are encrypted, sessions can be revoked, reset links work once.
 - Documents and media are opened without network access.

@@ -4,8 +4,8 @@ Everything is in the dashboard, in the **Plugin** page. Keys are checked before 
 
 - **OpenRouter:** replies, photos, voice notes, search and memory.
 - **Gemini:** calls, and some checks on automatic replies.
-- **iCloud calendar:** your Apple ID and an app-specific password. GhostAnswer sees when you are free.
-- **Google calendar and Gmail:** see below.
+- **iCloud:** your Apple ID and an app-specific password. Ghost reads your calendar and can change it with your OK. It can also take people's names from your address book.
+- **Google:** Gmail, read only, and when you are free on your calendar. It cannot change that calendar. See below.
 - **Bark:** notifications on iPhone.
 - **Resend:** an email with a link when you forget the password.
 - **Claude:** optional. The guardian can call a Claude Code routine of yours when its own repairs are not enough; it sends codes, durations and counts, never names or messages. You can also hand it a job: see below.
@@ -13,7 +13,9 @@ Everything is in the dashboard, in the **Plugin** page. Keys are checked before 
 
 ## What each plugin may do
 
-For the calendar and Gmail you choose where Ghost may use them: with you, in chats, on calls, and with whom. At first the calendar tells people only whether you are free, and mail is for you alone. Ghost adds, moves or deletes an appointment only if you allow it, and each time only after you write "aggiungi", "sposta" or "elimina". It leaves alone repeating events and those with guests.
+For the calendar and Gmail you choose where Ghost may use them: with you, in chats, on calls, and with whom. At first the calendar tells people only whether you are free, and mail is for you alone. On the iCloud calendar Ghost adds, moves or deletes an appointment only if you allow it, and each time only after you write "aggiungi", "sposta" or "elimina". It leaves alone repeating events and those with guests.
+
+Web search is on, for you and on calls. Ghost searches public information, without private names or data.
 
 ## Google calendar and Gmail
 

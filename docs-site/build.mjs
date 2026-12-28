@@ -7,8 +7,8 @@ import {landing} from './landing.mjs';
 import {ghost,mark} from './ghost.mjs';
 const catalog=sourceCatalog();
 const version=catalog.version,base='https://ghostanswer.vercel.app',repo='https://github.com/MN-company/ghostanswer';
-const nav=[['quickstart','Install','Start here'],['quickstart-it','Installare (italiano)','Start here'],['how-it-works','How it works','Start here'],['connections','Connections','Use it'],['mcp','ChatGPT, Claude and MCP','Use it'],['tools','Tool explorer','Use it'],['api','API for other programs','Use it'],['operations','Keep it running','Look after it'],['security','Security and limits','Look after it']];
-const groups=['Start here','Use it','Look after it'];
+const nav=[['quickstart','Install','Start here'],['quickstart-it','Installare','In italiano'],['how-it-works','How it works','Start here'],['connections','Connections','Use it'],['mcp','ChatGPT, Claude and MCP','Use it'],['tools','Tool explorer','Use it'],['api','API for other programs','Use it'],['operations','Keep it running','Look after it'],['security','Security and limits','Look after it'],['how-it-works-it','Come funziona','In italiano'],['connections-it','Collegamenti','In italiano'],['mcp-it','ChatGPT, Claude e MCP','In italiano'],['api-it','API per altri programmi','In italiano'],['operations-it','Tenerlo in funzione','In italiano'],['security-it','Sicurezza e limiti','In italiano']];
+const groups=['Start here','Use it','Look after it','In italiano'];
 const docs=Object.fromEntries(nav.filter(([s])=>s!=='tools').map(([s])=>[s,fs.readFileSync(path.join(root,'content',s+'.md'),'utf8')]));
 if(catalog.version!==version||catalog.tools.length!==95||catalog.compact_names.length!==23||new Set(catalog.tools.map(t=>t.name)).size!==95)throw Error('Invalid reference catalog');
 const compact=new Set(catalog.compact_names),tools=new Map(catalog.tools.map(t=>[t.name,t]));
@@ -37,10 +37,16 @@ function markdown(s){
   flush();close();if(code)throw Error('Unclosed code block');return {html,headings};
 }
 function write(file,content){const p=path.join(out,file);fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,content);}
+const words={
+  en:{toc:'On this page',skip:'Skip to content',guide:'Guide',lang:'it',language:'Italiano',browse:'Browse the guide',all:'Everything as text',machines:'This page for machines',independent:'Independent project, not affiliated with WhatsApp or Meta.',security:'Security',operations:'Operations'},
+  it:{toc:'In questa pagina',skip:'Vai al contenuto',guide:'Guida',lang:'en',language:'English',browse:'Sfoglia la guida',all:'Tutto come testo',machines:'Questa pagina per le macchine',independent:'Progetto indipendente, non affiliato a WhatsApp o a Meta.',security:'Sicurezza',operations:'Manutenzione'},
+};
 function page(title,body,slug,headings=[]){
-  const italian=slug==='quickstart-it',home=italian?'/':'/en/';
-  const sidebar=groups.map(group=>'<div class="nav-group"><p>'+group+'</p>'+nav.filter(x=>x[2]===group).map(([id,label])=>'<a '+(slug===id?'aria-current="page" ':'')+(id==='quickstart-it'?'lang="it" ':'')+'href="'+href(id)+'">'+esc(label)+'</a>').join('')+'</div>').join('');
-  const toc=headings.length?'<nav class="toc" aria-label="On this page"><p>On this page</p>'+headings.map(([id,label])=>'<a href="#'+id+'">'+esc(label)+'</a>').join('')+'</nav>':'';
+  const italian=slug.endsWith('-it'),home=italian?'/':'/en/',t=words[italian?'it':'en'];
+  // The same page in the other language; the generated pages exist only in English.
+  const twin=italian?slug.slice(0,-3):slug+'-it',other=href(docs[twin]?twin:'quickstart-it'),security=href(italian?'security-it':'security'),operations=href(italian?'operations-it':'operations');
+  const sidebar=groups.filter(g=>(g==='In italiano')===italian).map(group=>'<div class="nav-group"><p>'+group+'</p>'+nav.filter(x=>x[2]===group).map(([id,label])=>'<a '+(slug===id?'aria-current="page" ':'')+'href="'+href(id)+'">'+esc(label)+'</a>').join('')+'</div>').join('');
+  const toc=headings.length?'<nav class="toc" aria-label="'+t.toc+'"><p>'+t.toc+'</p>'+headings.map(([id,label])=>'<a href="#'+id+'">'+esc(label)+'</a>').join('')+'</nav>':'';
   const canonical=base+(slug==='index'?'/docs/':href(slug));
   const source=slug==='tools'?'/tools.json':slug==='index'?'/llms.txt':'/docs/'+slug+'.md';
   const markdownFile=slug==='index'?'/docs/quickstart.md':'/docs/'+slug+'.md';
@@ -49,13 +55,13 @@ function page(title,body,slug,headings=[]){
 <html lang="${italian?'it':'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#2F4BFF">
 <title>${esc(title)} | GhostAnswer</title><meta name="description" content="GhostAnswer is a self-hosted personal assistant for WhatsApp. Replies in your style, memory, reminders, calls and MCP.">
 <link rel="canonical" href="${canonical}"><link rel="icon" href="/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><link rel="describedby" href="/llms.txt" type="text/plain"><link rel="alternate" type="text/markdown" href="${markdownFile}"></head>
-<body class="reading"><a class="skip" href="#main">Skip to content</a>
-<header class="site-head"><nav class="shell" aria-label="Main">${brand}<div class="site-links"><a href="/docs/">Guide</a><a class="wide-only" href="${repo}">GitHub</a><a href="/docs/quickstart-it/" lang="it">Italiano</a></div></nav></header>
+<body class="reading"><a class="skip" href="#main">${t.skip}</a>
+<header class="site-head"><nav class="shell" aria-label="Main">${brand}<div class="site-links"><a href="${italian?href('quickstart-it'):'/docs/'}">${t.guide}</a><a class="wide-only" href="${repo}">GitHub</a><a href="${other}" lang="${t.lang}" hreflang="${t.lang}">${t.language}</a></div></nav></header>
 <main id="main"><div class="docs-layout shell">
-<aside class="docs-nav" aria-label="Documentation"><details class="docs-disclosure" open><summary>Browse the guide</summary><nav aria-label="Sections">${sidebar}</nav><a class="all-text" href="/llms-full.txt">Everything as text</a></details></aside>
-<article>${body}<p class="doc-foot"><a href="${source}">This page for machines</a></p></article>${toc}
+<aside class="docs-nav" aria-label="${t.guide}"><details class="docs-disclosure" open><summary>${t.browse}</summary><nav aria-label="Sections">${sidebar}</nav><a class="all-text" href="/llms-full.txt">${t.all}</a></details></aside>
+<article>${body}<p class="doc-foot"><a href="${source}">${t.machines}</a></p></article>${toc}
 </div></main>
-<footer class="site-foot"><div class="shell"><div>${brand}<p>Independent project, not affiliated with WhatsApp or Meta.</p></div><nav aria-label="Footer"><a href="/docs/security/">Security</a><a href="/docs/operations/">Operations</a><a href="${repo}">GitHub</a><a href="/llms.txt">llms.txt</a></nav><p>v${version}</p></div></footer>
+<footer class="site-foot"><div class="shell"><div>${brand}<p>${t.independent}</p></div><nav aria-label="Footer"><a href="${security}">${t.security}</a><a href="${operations}">${t.operations}</a><a href="${repo}">GitHub</a><a href="/llms.txt">llms.txt</a></nav><p>v${version}</p></div></footer>
 <script src="/site.js" defer></script></body></html>
 `;
 }

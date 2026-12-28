@@ -35,7 +35,7 @@ All'inizio Ghost legge e prepara soltanto. Quando vuoi:
 ./ghostanswer sending on
 ~~~
 
-Da quel momento scrive solo nelle chat che autorizzi dalla dashboard.
+Da quel momento scrive solo nelle chat che autorizzi dalla dashboard. Leggi [come funziona](/docs/how-it-works-it/).
 
 ## Comandi utili
 
