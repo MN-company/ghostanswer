@@ -22,6 +22,11 @@ for (const file of walk(dist).filter(f => f.endsWith('.html'))) {
   }
 }
 
+// Each guide is in English and in Italian, and the Italian landing page leads to Italian pages.
+const guides = fs.readdirSync(path.join(root, 'content'));
+for (const file of guides.filter(f => !f.endsWith('-it.md'))) assert.ok(guides.includes(file.replace('.md', '-it.md')), 'Not in Italian: ' + file);
+assert.deepEqual([...read('index.html').matchAll(/href="(\/docs\/[^"]*)"/g)].map(m => m[1]).filter(l => !l.endsWith('-it/') && l !== '/docs/tools/'), []);
+
 // Every command in the guide and on the public page exists, and the earlier name of the command still runs them.
 const landings = ['index.html', 'en/index.html'].map(read);
 const help = execFileSync('python3', [path.join(root, '../ghostanswer'), '--help'], {encoding: 'utf8'});

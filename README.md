@@ -39,7 +39,7 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 - **Groups.** Call it with `@Ghost` in any group. It can also answer when somebody mentions you, only in the groups you choose.
 - **Chat page.** Read and write your chats from the dashboard, see why Ghost answered, and correct it on the spot.
 - **Calls, voice notes, photos and documents.** It can answer or place calls, and understand what people send you.
-- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. It adds, moves or deletes an appointment only after you say so. You choose what Ghost may tell, where and to whom.
+- **Calendar and mail.** iCloud or Google calendar, and Gmail read only. On iCloud it adds, moves or deletes an appointment only after you say so. You choose what Ghost may tell, where and to whom.
 - **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
 - **Claude.** Write "chiedi a Claude di..." and your own Claude Code routine does the job and answers in the same chat.
 - **API.** A small one for n8n, Zapier or your scripts, with a [short guide](https://ghostanswer.vercel.app/docs/api/).

@@ -25,4 +25,4 @@ Ghost makes verified local snapshots. For encrypted copies elsewhere, set `V12_B
 
 ## On a platform such as Railway
 
-Build `deploy/selfhost/Dockerfile`, mount a volume at `/data/v12`, and set the variables that `./ghostanswer install` writes in `.env`. Serve `dashboard/` from an HTTPS address that forwards `/api/operator` and `/api/events` to the backend paths `/operator` and `/operator/events`; put that address in `DASHBOARD_ORIGIN`. `./ghostanswer code setup` and `./ghostanswer code reset` print the codes for the first login and for a new password.
+Build `deploy/selfhost/Dockerfile`, mount a volume at `/data/v12`, and set the variables that `./ghostanswer install` writes in `.env`. Serve `dashboard/` from an HTTPS address that forwards `/api/operator` and `/api/events` to the backend paths `/operator` and `/operator/events`, and `/api/v1` unchanged; put that address in `DASHBOARD_ORIGIN`. `./ghostanswer code setup` and `./ghostanswer code reset` print the codes for the first login and for a new password.

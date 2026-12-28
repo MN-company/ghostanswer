@@ -159,6 +159,17 @@ h3{font-weight:750;font-size:clamp(1.6rem,2.7vw,2.3rem);letter-spacing:-.035em;l
 mark{padding:.02em .22em .06em;margin-left:-.22em;background:var(--amber);color:var(--ink);font-weight:750;border-radius:.2em;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .ghost-line{margin-top:14px;background:var(--white);color:var(--ink);border-bottom-left-radius:.25em}
 
+/* Groups, and what it works with */
+.group{padding-block:clamp(72px,8.5vw,124px)}
+.group-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:56px clamp(40px,7vw,110px)}
+.group-grid .remember-text p+p{margin-top:14px}
+.group-chat{display:grid;align-content:start;justify-items:start;font-size:1.2rem}
+.group-chat .who{margin:0 0 6px;font-size:1rem;font-weight:600}
+.group-chat .friend{margin-bottom:16px}
+.group-chat .mine{justify-self:end;margin-top:8px;background:var(--blue);color:var(--white)}
+.group-chat .from-ghost{max-width:24em;background:var(--pale);color:var(--ink)}
+.group .apart+.apart{margin-top:32px}
+
 /* Everything else it understands */
 .also{background:var(--pale);padding-block:clamp(72px,8.5vw,124px)}
 .also h2{font-size:clamp(1.6rem,2.7vw,2.3rem);letter-spacing:-.035em;line-height:1.1}
@@ -270,7 +281,7 @@ article pre{overflow-x:auto;padding:22px 24px;border-radius:6px;background:var(-
   .dial{max-width:none;padding-block:56px 26px}
   .dial-caption{min-height:0}
   .scene{min-height:830px;max-width:640px;margin-inline:auto}
-  .learn-head,.remember-grid,.memory,.apart,.control-split,.limits,.agent{grid-template-columns:minmax(0,1fr)}
+  .learn-head,.remember-grid,.group-grid,.memory,.apart,.control-split,.limits,.agent{grid-template-columns:minmax(0,1fr)}
   .limits{gap:24px}
   .limits>div{padding-left:0}
   .control-text{padding-left:var(--gutter)}
