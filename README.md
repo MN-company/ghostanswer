@@ -43,6 +43,7 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 - **Self-repair.** A guardian restarts what stops, and tells you only when something lasts or needs you.
 - **Claude.** Write "chiedi a Claude di..." and your own Claude Code routine does the job and answers in the same chat.
 - **API.** A small one for n8n, Zapier or your scripts, with a [short guide](https://ghostanswer.vercel.app/docs/api/).
+- **Plugins.** Add one from the community, or [write your own](https://ghostanswer.vercel.app/docs/plugins/) in JavaScript.
 - **MCP.** 95 tools for ChatGPT, Claude or any MCP client, at `/mcp` on your own address.
 
 ## How it is made
@@ -52,6 +53,7 @@ For the AI features, add an [OpenRouter](https://openrouter.ai/settings/keys) ke
 | `native/` | One Rust process: WhatsApp session, SQLite, memory, decisions, voice, MCP |
 | `dashboard/` | The owner's dashboard, static files without a framework |
 | `deploy/selfhost/` | Docker Compose, with automatic HTTPS |
+| `plugins/` | The community's plugins, and the command to write one |
 | `docs-site/` | The website and the guide |
 
 A language model proposes; code decides. Who can receive a message, whether Ghost is paused and whether you have already replied are checked in Rust right before every send, never by a prompt.

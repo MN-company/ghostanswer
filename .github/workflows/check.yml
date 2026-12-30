@@ -2,9 +2,12 @@ name: Check and publish
 # Every change: tests, a real installation, known vulnerabilities, secrets.
 # On main, the image that was just tested is published for ./ghostanswer install and ./ghostanswer update.
 on:
+  # A plugin of the community changes neither Ghost nor its image: plugins.yml checks it.
   pull_request:
+    paths-ignore: ['plugins/community/**']
   push:
     branches: [main]
+    paths-ignore: ['plugins/community/**']
   workflow_dispatch:
 permissions:
   contents: read

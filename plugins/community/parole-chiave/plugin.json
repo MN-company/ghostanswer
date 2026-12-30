@@ -1,0 +1,15 @@
+{
+  "ghost": 1,
+  "id": "parole-chiave",
+  "name": "Parole chiave",
+  "about": "Ti avvisa quando qualcuno scrive una parola che ti interessa.",
+  "version": "1.0.0",
+  "author": "GhostAnswer",
+  "permissions": { "messages": true, "tell": true },
+  "on": ["message"],
+  "settings": [
+    { "key": "words", "label": "Parole", "type": "text", "help": "Separate da una virgola: affitto, biglietti, concerto." },
+    { "key": "groups", "label": "Anche nei gruppi", "type": "boolean", "default": true },
+    { "key": "pause", "label": "Minuti di silenzio dopo un avviso sulla stessa chat", "type": "number", "default": 30 }
+  ]
+}

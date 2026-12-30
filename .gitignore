@@ -21,3 +21,6 @@ private/
 *.tar.gz
 
 /deploy/bin/tunnel-client-amd64
+
+# What a plugin remembers while you try it.
+/plugins/**/*.local.json
