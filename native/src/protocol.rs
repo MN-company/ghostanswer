@@ -44,7 +44,7 @@ impl Store{
         Ok(())
     }
     fn poll(&self,j:&str,id:&str)->Result<(Poll,Vec<Vote>)>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let p=sql_query("SELECT creator,question,options,secret FROM polls WHERE chat=? AND id=?").bind::<Text,_>(j).bind::<Text,_>(id).get_result::<Poll>(&mut *c)?;
         let rows=sql_query("SELECT voter,payload,iv FROM poll_votes WHERE chat=? AND poll_id=? ORDER BY ts,event_id LIMIT 10001").bind::<Text,_>(j).bind::<Text,_>(id).load::<Vote>(&mut *c)?;
         ensure!(rows.len()<=10000,"vote limit exceeded");Ok((p,rows))
@@ -58,7 +58,7 @@ impl Store{
 pub(crate) fn read_state(c:&mut diesel::SqliteConnection,j:&str)->Result<Value>{
     let r=sql_query("SELECT read,evidence_ms,last_message_id,range_ms FROM read_ranges WHERE chat=?").bind::<Text,_>(j).load::<ReadState>(c)?;
     #[derive(QueryableByName)]struct Latest{#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=BigInt)]ms:i64}
-    let latest=sql_query("SELECT id,CAST(timestamp AS INTEGER) AS ms FROM messages WHERE chat=? ORDER BY CAST(timestamp AS INTEGER) DESC,own DESC,rowid DESC LIMIT 1").bind::<Text,_>(j).load::<Latest>(c)?;
+    let latest=sql_query("SELECT id,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) AS ms FROM messages WHERE chat=? ORDER BY (CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) DESC,own DESC,rowid DESC LIMIT 1").bind::<Text,_>(j).load::<Latest>(c)?;
     if let Some(v)=r.first(){
         // Timestamp-only ranges do not prove which same-second message was covered.
         let covers=latest.first().is_some_and(|m|!v.last_message_id.is_empty()&&m.id==v.last_message_id&&v.range_ms>=m.ms&&v.evidence_ms>=m.ms);

@@ -8,7 +8,8 @@ use std::{path::{Path,PathBuf},fs::{self,OpenOptions},io::Write,os::unix::fs::{O
 
 // Heads every backup already uploaded: never change it.
 const MAGIC:&[u8]=b"WACOPILOT-ENC1";
-const MAX:usize=128*1024*1024;
+// A sealed archive passes through memory: this bounds it, months of growth away.
+const MAX:usize=1024*1024*1024;
 const FILES:[&str;2]=["copilot-rust.db","whatsapp-rust.db"];
 const SLOTS:[&str;2]=["v12/snapshot-a.enc","v12/snapshot-b.enc"];
 
@@ -21,7 +22,7 @@ fn read_key(name:&str)->Result<[u8;32]>{
 }
 fn key()->Result<[u8;32]>{if std::env::var_os("V12_BACKUP_KEY_V2").is_some(){read_key("V12_BACKUP_KEY_V2")}else{read_key("V12_BACKUP_KEY")}}
 fn key_generation()->&'static str{if std::env::var_os("V12_BACKUP_KEY_V2").is_some(){"v2"}else{"v1"}}
-fn restore_decrypt(data:Vec<u8>,active:&[u8;32],legacy:Option<&[u8;32]>)->Result<Vec<u8>>{match decrypt(data.clone(),active){Ok(v)=>Ok(v),Err(e)=>match legacy{Some(k)=>decrypt(data,k),None=>Err(e)}}}
+fn restore_decrypt(data:Vec<u8>,active:&[u8;32],legacy:Option<&[u8;32]>)->Result<Vec<u8>>{let Some(old)=legacy else{return decrypt(data,active)};decrypt(data.clone(),active).or_else(|_|decrypt(data,old))}
 fn encrypt(mut plain:Vec<u8>,key:&[u8;32])->Result<Vec<u8>>{
     ensure!(plain.len()<=MAX,"backup size limit");
     let cipher=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM,key).map_err(|_|anyhow::anyhow!("cipher key"))?);
@@ -32,7 +33,7 @@ fn encrypt(mut plain:Vec<u8>,key:&[u8;32])->Result<Vec<u8>>{
 fn decrypt(mut data:Vec<u8>,key:&[u8;32])->Result<Vec<u8>>{
     ensure!(data.starts_with(MAGIC)&&data.len()>=MAGIC.len()+12+16&&data.len()<=MAX+64,"invalid encrypted archive");
     let nonce:[u8;12]=data[MAGIC.len()..MAGIC.len()+12].try_into()?;
-    let mut body=data.split_off(MAGIC.len()+12);
+    data.drain(..MAGIC.len()+12);let mut body=data;
     let cipher=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM,key).map_err(|_|anyhow::anyhow!("cipher key"))?);
     let len=cipher.open_in_place(aead::Nonce::assume_unique_for_key(nonce),aead::Aad::from(MAGIC),&mut body).map_err(|_|anyhow::anyhow!("backup authentication failed"))?.len();
     body.truncate(len);Ok(body)
@@ -100,7 +101,7 @@ fn restore_archive(b:&[u8],dest:&Path)->Result<Value>{
     if result.is_err(){let _=fs::remove_dir_all(dest);}result
 }
 
-struct S3{host:String,region:String,access:String,secret:String,client:reqwest::Client}
+struct S3{host:String,path:String,region:String,access:String,secret:String,client:reqwest::Client}
 fn hmac_bytes(key:&[u8],data:&[u8])->Vec<u8>{hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,key),data).as_ref().to_vec()}
 fn signature(secret:&str,region:&str,date:&str,string_to_sign:&str)->String{
     let k_date=hmac_bytes(format!("AWS4{secret}").as_bytes(),date.as_bytes());
@@ -111,6 +112,13 @@ fn signature(secret:&str,region:&str,date:&str,string_to_sign:&str)->String{
 }
 impl S3{
     fn configured()->bool{std::env::var("V12_BACKUP_S3_BUCKET").is_ok()}
+    fn client()->Result<reqwest::Client>{Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(280)).build()?)}
+    /// The owner's own Cloudflare R2 bucket, saved among the connections.
+    fn r2(account:&str,secret:&str)->Result<Self>{
+        let (address,access)=r2_account(account)?;
+        let (host,bucket)=address.trim_start_matches("https://").split_once('/').context("invalid R2 address")?;
+        Ok(Self{host:host.into(),path:format!("/{bucket}"),region:"auto".into(),access,secret:secret.into(),client:Self::client()?})
+    }
     fn new()->Result<Self>{
         let endpoint=std::env::var("V12_BACKUP_S3_ENDPOINT")?;
         ensure!(endpoint.trim_end_matches('/')=="https://t3.storageapi.dev","unexpected S3 endpoint");
@@ -121,10 +129,10 @@ impl S3{
         let access=std::env::var("V12_BACKUP_S3_ACCESS_KEY")?;
         let secret=std::env::var("V12_BACKUP_S3_SECRET_KEY")?;
         ensure!(!access.is_empty()&&!secret.is_empty()&&access.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid S3 credentials");
-        Ok(Self{host:format!("{bucket}.t3.storageapi.dev"),region,access,secret,client:reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(90)).build()?})
+        Ok(Self{host:format!("{bucket}.t3.storageapi.dev"),path:String::new(),region,access,secret,client:Self::client()?})
     }
-    async fn request(&self,method:&str,slot:usize,body:Vec<u8>)->Result<reqwest::Response>{
-        let path=format!("/{}",SLOTS.get(slot).context("invalid backup slot")?);
+    async fn request(&self,method:&str,key:&str,body:Vec<u8>)->Result<reqwest::Response>{
+        let path=format!("{}/{key}",self.path);
         let date=chrono::Utc::now();let day=date.format("%Y%m%d").to_string();let stamp=date.format("%Y%m%dT%H%M%SZ").to_string();
         let body_hash=hash(&body);let headers="host;x-amz-content-sha256;x-amz-date";
         let canonical=format!("{method}\n{path}\n\nhost:{}\nx-amz-content-sha256:{body_hash}\nx-amz-date:{stamp}\n\n{headers}\n{body_hash}",self.host);
@@ -136,8 +144,15 @@ impl S3{
             .header("Host",&self.host).header("x-amz-content-sha256",&body_hash).header("x-amz-date",stamp).header("Authorization",auth);
         Ok(if method=="PUT"{req.header("Content-Type","application/octet-stream").body(body).send().await?}else{req.send().await?})
     }
-    async fn get(&self,slot:usize)->Result<Option<Vec<u8>>>{
-        let mut r=self.request("GET",slot,Vec::new()).await?;
+    /// Writes an object and reads it back: only the same bytes count as saved.
+    async fn put(&self,key:&str,body:Vec<u8>)->Result<String>{
+        let digest=hash(&body);
+        let r=self.request("PUT",key,body).await?;ensure!(r.status().is_success(),"S3 upload failed");
+        ensure!(hash(&self.get(key).await?.context("uploaded backup missing")?)==digest,"uploaded object hash mismatch");
+        Ok(digest)
+    }
+    async fn get(&self,key:&str)->Result<Option<Vec<u8>>>{
+        let mut r=self.request("GET",key,Vec::new()).await?;
         if r.status()==reqwest::StatusCode::NOT_FOUND{return Ok(None)}
         ensure!(r.status().is_success(),"S3 read failed");
         ensure!(r.content_length().is_none_or(|n|n<=(MAX+64)as u64),"remote size limit");
@@ -169,9 +184,9 @@ pub fn decorate(root:&Path,v:&mut Value){
         v["external_active_key_verified"]=json!(p["key_generation"]==key_generation());
     }
 }
-fn verify_protected(data:&[u8],proof:&Value,active:&[u8;32],legacy:Option<&[u8;32]>)->Result<()>{
-    ensure!(proof["ciphertext_sha256"].as_str()==Some(hash(data).as_str()),"protected remote backup changed");
-    let plain=restore_decrypt(data.to_vec(),active,legacy)?;
+fn verify_protected(data:Vec<u8>,proof:&Value,active:&[u8;32],legacy:Option<&[u8;32]>)->Result<()>{
+    ensure!(proof["ciphertext_sha256"].as_str()==Some(hash(&data).as_str()),"protected remote backup changed");
+    let plain=restore_decrypt(data,active,legacy)?;
     let (meta,_)=unpack(&plain)?;
     ensure!(meta["snapshot"]==proof["snapshot"]&&meta["created_at"]==proof["created_at"],"protected backup proof mismatch");
     Ok(())
@@ -189,8 +204,8 @@ pub async fn sync(root:&Path)->Result<()>{
     // Authenticate the protected recovery point before any subsequent write.
     if let Some(p)=prior.as_ref().filter(|p|p["verified"]==true){
         let protected=p["slot"].as_u64().filter(|n|*n<2).context("invalid protected backup slot")? as usize;
-        let data=s3.get(protected).await?.context("protected remote backup missing; manual recovery required")?;
-        verify_protected(&data,p,&k,legacy.as_ref())?;
+        let data=s3.get(SLOTS[protected]).await?.context("protected remote backup missing; manual recovery required")?;
+        verify_protected(data,p,&k,legacy.as_ref())?;
         if p["snapshot"]==local["snapshot"]&&p["key_generation"]==key_generation(){return Ok(())}
     }
     // If the local proof is absent, inspect both remote slots before choosing
@@ -199,7 +214,7 @@ pub async fn sync(root:&Path)->Result<()>{
         let legacy=if key_generation()=="v2"{read_key("V12_BACKUP_KEY").ok()}else{None};
         let mut stamps=[None,None];
         for i in 0..2{
-            if let Some(data)=s3.get(i).await?{
+            if let Some(data)=s3.get(SLOTS[i]).await?{
                 let plain=restore_decrypt(data,&k,legacy.as_ref())?;
                 let (meta,_)=unpack(&plain)?;
                 stamps[i]=Some(chrono::DateTime::parse_from_rfc3339(meta["created_at"].as_str().context("missing remote backup timestamp")?)?);
@@ -207,22 +222,19 @@ pub async fn sync(root:&Path)->Result<()>{
         }
         match (&stamps[0],&stamps[1]){(None,_)=>0,(_,None)=>1,(Some(a),Some(b))=>if a<=b{0}else{1}}
     };
-    let packed=manifest(root,&local)?;
     // Read the alternate slot before writing. If a previous PUT succeeded but
     // acknowledgement/verification failed, authenticate and adopt that exact snapshot.
-    let remote=s3.get(slot).await?;
     // Never silently overwrite an object whose authenticity cannot be established.
-    if let Some(data)=remote.as_ref(){let plain=restore_decrypt(data.clone(),&k,legacy.as_ref())?;let _=unpack(&plain)?;}
-    let matching=remote.as_ref().and_then(|v|decrypt(v.clone(),&k).ok()).is_some_and(|plain|plain==packed);
-    let (unpacked,digest)=if matching{
-        let downloaded=remote.context("remote backup missing")?;
-        let digest=hash(&downloaded);(decrypt(downloaded,&k)?,digest)
-    }else{
-        let sealed=encrypt(packed,&k)?;let digest=hash(&sealed);
-        let r=s3.request("PUT",slot,sealed).await?;ensure!(r.status().is_success(),"S3 upload failed");
-        let downloaded=s3.get(slot).await?.context("uploaded backup missing")?;
-        ensure!(hash(&downloaded)==digest,"uploaded object hash mismatch");
-        (decrypt(downloaded,&k)?,digest)
+    let remote=match s3.get(SLOTS[slot]).await?{
+        Some(data)=>{let digest=hash(&data);let plain=restore_decrypt(data.clone(),&k,legacy.as_ref())?;let _=unpack(&plain)?;
+            let content=hash(&plain);drop(plain);decrypt(data,&k).is_ok().then_some((digest,content))}
+        None=>None,
+    };
+    let packed=manifest(root,&local)?;
+    let (unpacked,digest)=match remote{
+        Some((digest,content)) if content==hash(&packed)=>(packed,digest),
+        _=>{let digest=s3.put(SLOTS[slot],encrypt(packed,&k)?).await?;
+            (decrypt(s3.get(SLOTS[slot]).await?.context("uploaded backup missing")?,&k)?,digest)}
     };
     let dest=std::env::temp_dir().join(format!("v12-external-drill-{:032x}",rand::random::<u128>()));
     let result=restore_archive(&unpacked,&dest);
@@ -233,6 +245,73 @@ pub async fn sync(root:&Path)->Result<()>{
     fs::File::open(root.join("backups"))?.sync_all()?;
     println!("v13: encrypted off-volume backup restored and verified");
     Ok(())
+}
+// ---- History: older copies, for damage noticed late ----
+/// The connection's name in the vault: saved rows are found by it, never change it.
+pub(crate) const R2:&str="R2_ARCHIVE";
+const HISTORY_MAX_AGE_SECS:i64=26*3600;
+/// What the owner pastes: the bucket's S3 address and the key id, apart by a space.
+pub(crate) fn r2_account(raw:&str)->Result<(String,String)>{
+    let mut parts=raw.split_whitespace();
+    let (Some(address),Some(access),None)=(parts.next(),parts.next(),parts.next())else{bail!("invalid R2 account")};
+    let address=address.trim_end_matches('/');
+    let (host,bucket)=address.strip_prefix("https://").and_then(|a|a.split_once('/')).context("invalid R2 address")?;
+    let account=host.strip_suffix(".r2.cloudflarestorage.com").context("invalid R2 address")?;
+    let account=account.strip_suffix(".eu").unwrap_or(account);
+    ensure!(account.len()==32&&account.bytes().all(|b|b.is_ascii_hexdigit()),"invalid R2 address");
+    ensure!((3..=63).contains(&bucket.len())&&bucket.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'),"invalid bucket");
+    ensure!((8..=128).contains(&access.len())&&access.bytes().all(|b|b.is_ascii_alphanumeric()),"invalid R2 key id");
+    Ok((address.into(),access.into()))
+}
+/// Saving the connection writes and reads a small object: only that proves the key.
+pub(crate) async fn verify_r2(account:&str,secret:&str)->Result<Value>{
+    let s3=S3::r2(account,secret)?;s3.put("history/check.txt",chrono::Utc::now().to_rfc3339().into_bytes()).await?;
+    Ok(json!({"verified":true,"archive_ready":true}))
+}
+/// The history lives on R2 when it is connected, otherwise next to the two rolling copies.
+fn history_place()->Option<(String,&'static str)>{
+    if let Ok((account,_))=crate::credentials::pair(R2){return Some((r2_account(&account).ok()?.0,"Cloudflare"))}
+    S3::configured().then(||(std::env::var("V12_BACKUP_S3_BUCKET").unwrap_or_default(),"Railway"))
+}
+/// One object per weekday, one per week of four, one per month: each is written again when its
+/// turn comes back, so 23 copies cover a year and nothing ever has to be deleted.
+fn history_slots(at:chrono::DateTime<chrono::Utc>)->[(&'static str,String,String);3]{
+    use chrono::Datelike;let week=at.iso_week();
+    [("day",at.format("%Y-%m-%d").to_string(),format!("history/day-{}.enc",at.weekday().number_from_monday())),
+     ("week",format!("{}-W{:02}",week.year(),week.week()),format!("history/week-{}.enc",week.week()%4+1)),
+     ("month",at.format("%Y-%m").to_string(),format!("history/month-{:02}.enc",at.month()))]
+}
+fn history_record(root:&Path)->Value{
+    fs::read(root.join("backups/history.json")).ok().and_then(|raw|serde_json::from_slice(&raw).ok()).unwrap_or(Value::Null)
+}
+/// Where the history is kept and how old its newest copy is; `None` with no place for it.
+pub(crate) fn history_status(root:&Path,now:chrono::DateTime<chrono::Utc>)->Option<Value>{
+    let (place,name)=history_place()?;let saved=history_record(root);
+    let at=if saved["place"]==place.as_str(){saved["at"].as_str().and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok())}else{None};
+    let fresh=at.is_some_and(|t|now.signed_duration_since(t).num_seconds()<HISTORY_MAX_AGE_SECS);
+    Some(json!({"place":name,"at":at.map(|t|t.timestamp()),"fresh":fresh}))
+}
+/// Adds the local snapshot to the history, in the slots whose turn has come. The snapshot passed
+/// its restore drill when it was made, so an upload that reads back identical is as good as it.
+pub async fn keep_history(root:&Path)->Result<()>{
+    let _guard=EXTERNAL_SYNC_LOCK.lock().await;
+    let Some((place,_))=history_place()else{return Ok(())};
+    let local=backup::status(root)?;
+    ensure!(local["verified_copy_present"]==true&&local["application_restore_tested"]==true,"local restore proof required");
+    let at=local["created_at"].as_str().context("missing snapshot time")?;
+    let taken=chrono::DateTime::parse_from_rfc3339(at)?.with_timezone(&chrono::Utc);
+    let mut saved=history_record(root);if saved["place"]!=place.as_str(){saved=json!({"place":place});}
+    let due=history_slots(taken).into_iter().filter(|(kind,turn,_)|saved[*kind]!=turn.as_str()).collect::<Vec<_>>();
+    if due.is_empty(){return Ok(())}
+    let s3=match crate::credentials::pair(R2){Ok((account,secret))=>S3::r2(&account,&secret)?,Err(_)=>S3::new()?};
+    let sealed=encrypt(manifest(root,&local)?,&key()?)?;
+    for (kind,turn,object) in due{
+        s3.put(&object,sealed.clone()).await?;
+        saved[kind]=json!(turn);saved["at"]=json!(at);
+        let tmp=root.join("backups/history.tmp");let _=fs::remove_file(&tmp);
+        write_private(&tmp,&serde_json::to_vec(&saved)?)?;fs::rename(tmp,root.join("backups/history.json"))?;
+    }
+    println!("v20: archive history updated");Ok(())
 }
 fn restore_destination(dest:PathBuf)->Result<PathBuf>{
     ensure!(!dest.exists(),"restore destination must not exist");
@@ -285,7 +364,7 @@ pub async fn restore_latest(dest:PathBuf)->Result<Value>{
     let s3=S3::new()?;let k=key()?;let legacy=if key_generation()=="v2"{read_key("V12_BACKUP_KEY").ok()}else{None};
     let mut candidates=Vec::with_capacity(2);
     for slot in 0..2{
-        if let Ok(Some(v))=s3.get(slot).await{
+        if let Ok(Some(v))=s3.get(SLOTS[slot]).await{
             if let Ok(plain)=restore_decrypt(v,&k,legacy.as_ref()){
                 if let Ok((meta,_))=unpack(&plain){
                     if let Some(t)=meta["created_at"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()){
@@ -327,12 +406,12 @@ mod protected_slot_tests{
         for f in files{b.extend((f.len() as u64).to_be_bytes());b.extend(f);}
         let key=[3u8;32];let sealed=encrypt(b,&key).unwrap();
         let mut proof=json!({"ciphertext_sha256":hash(&sealed),"snapshot":meta["snapshot"],"created_at":meta["created_at"]});
-        assert!(verify_protected(&sealed,&proof,&key,None).is_ok());
+        assert!(verify_protected(sealed.clone(),&proof,&key,None).is_ok());
         let mut corrupt=sealed.clone();let last=corrupt.len()-1;corrupt[last]^=1;
-        assert!(verify_protected(&corrupt,&proof,&key,None).is_err());
+        assert!(verify_protected(corrupt,&proof,&key,None).is_err());
         proof["snapshot"]=json!("snapshot-456");
-        assert!(verify_protected(&sealed,&proof,&key,None).is_err());
-        assert!(verify_protected(&sealed,&proof,&[4u8;32],None).is_err());
+        assert!(verify_protected(sealed.clone(),&proof,&key,None).is_err());
+        assert!(verify_protected(sealed.clone(),&proof,&[4u8;32],None).is_err());
     }
 }
 
@@ -393,5 +472,30 @@ mod independent_restore_tests{
         let root=tempfile::tempdir().unwrap();let dir=root.path().join("backups");fs::create_dir(&dir).unwrap();
         let p=dir.join("external.json");fs::write(&p,vec![b'x';16385]).unwrap();assert!(proof(root.path()).is_none());fs::remove_file(&p).unwrap();
         fs::write(root.path().join("fixture"),b"{}").unwrap();std::os::unix::fs::symlink(root.path().join("fixture"),&p).unwrap();assert!(proof(root.path()).is_none());
+    }
+}
+
+#[cfg(test)]mod history_tests{
+    use super::*;
+    fn at(s:&str)->chrono::DateTime<chrono::Utc>{chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)}
+    #[test]fn the_slots_of_a_year_keep_a_week_a_month_and_a_year(){
+        let mut kept=std::collections::BTreeMap::new();let end=at("2027-12-30T10:00:00Z");
+        for day in (0..400).rev(){let t=end-chrono::Duration::days(day);for (_,_,object) in history_slots(t){
+            // Within its turn an object is written once: the first copy of that day, week or month stays.
+            let turn=history_slots(t).into_iter().find(|s|s.2==object).unwrap().1;
+            if kept.get(&object).is_none_or(|(old,_)|*old!=turn){kept.insert(object,(turn,day));}
+        }}
+        assert_eq!(kept.len(),7+4+12);
+        let ages=kept.values().map(|(_,d)|*d).collect::<Vec<_>>();
+        for limit in 0..7{assert!(ages.contains(&limit),"no copy {limit} days old");}
+        assert!(ages.iter().any(|d|(14..=28).contains(d)));assert!(ages.iter().any(|d|*d>300));
+    }
+    #[test]fn the_r2_account_is_the_buckets_own_address_and_a_key_id(){
+        let a="0123456789abcdef0123456789abcdef";
+        assert_eq!(r2_account(&format!(" https://{a}.r2.cloudflarestorage.com/my-archive/ fixturekeyid ")).unwrap(),(format!("https://{a}.r2.cloudflarestorage.com/my-archive"),"fixturekeyid".into()));
+        assert!(r2_account(&format!("https://{a}.eu.r2.cloudflarestorage.com/my-archive fixturekeyid")).is_ok());
+        for bad in [format!("https://{a}.r2.cloudflarestorage.com fixturekeyid"),format!("http://{a}.r2.cloudflarestorage.com/my-archive fixturekeyid"),
+            format!("https://{a}.r2.cloudflarestorage.com.example.test/my-archive fixturekeyid"),format!("https://{a}.r2.cloudflarestorage.com/my-archive"),
+            format!("https://{a}.r2.cloudflarestorage.com/a/../b fixturekeyid")]{assert!(r2_account(&bad).is_err(),"{bad}");}
     }
 }

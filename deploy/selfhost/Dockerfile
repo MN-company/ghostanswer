@@ -16,8 +16,8 @@ COPY --from=build /out/ghostanswer-native /usr/local/bin/ghostanswer-native
 COPY --chmod=0755 native/entrypoint.sh /usr/local/bin/native-entrypoint
 # The old name keeps the commands people already use.
 RUN ln -s ghostanswer-native /usr/local/bin/wacopilot-native
-# The document and media sandboxes must hold with these exact libraries, as an unprivileged user.
-RUN --network=none for check in document-sandbox-test document-qualification-test media-sandbox-test media-qualification-test; do gosu copilot ghostanswer-native $check || exit 1; done
+# The document, plugin and media sandboxes must hold with these exact libraries, as an unprivileged user.
+RUN --network=none for check in document-sandbox-test document-qualification-test plugin-qualification-test media-sandbox-test media-qualification-test; do gosu copilot ghostanswer-native $check || exit 1; done
 ENV V12_STATE_DIR=/data/v12 V12_ENABLE_WRITES=0 V12_PORT=8092
 EXPOSE 8092
 ENTRYPOINT ["/usr/local/bin/native-entrypoint"]

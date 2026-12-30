@@ -68,7 +68,7 @@ impl Store{
         sql_query("INSERT INTO media_refs(chat,id,payload) VALUES(?,?,?) ON CONFLICT(chat,id) DO NOTHING").bind::<Text,_>(chat).bind::<Text,_>(id).bind::<Text,_>(serde_json::to_string(d)?).execute(&mut *c)?;Ok(())
     }
     pub(crate) fn descriptor(&self,chat:&str,id:&str)->Result<Descriptor>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let row=sql_query("SELECT payload FROM media_refs WHERE chat=? AND id=?").bind::<Text,_>(chat).bind::<Text,_>(id).get_result::<Payload>(&mut *c)?;
         let d:Descriptor=serde_json::from_str(&row.payload)?;
         ensure!(d.length>0&&d.length<=MAX as u64&&d.key.len()==32&&d.enc.len()==32&&d.sha.len()==32&&d.path.starts_with('/')&&!d.path.starts_with("//")&&d.path.len()<=4096&&!d.path.chars().any(|c|c.is_control()||c=='\\'),"invalid media reference");Ok(d)
@@ -87,7 +87,7 @@ impl Store{
     }
     fn load_upload(&self,id:&str)->Result<Upload>{
         let id=id.strip_prefix("upload:").unwrap_or(id);ensure!(id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit()),"only staged upload IDs are allowed");
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(sql_query("SELECT id,filename,data FROM uploads WHERE id=? AND expires_ms>?").bind::<Text,_>(id).bind::<BigInt,_>(chrono::Utc::now().timestamp_millis()).get_result::<Upload>(&mut *c)?)
     }
     fn media_search(&self,a:Value)->Result<Value>{
@@ -97,8 +97,8 @@ impl Store{
         let mut types=Vec::new();if let Some(v)=a["media_types"].as_array(){ensure!(v.len()<=8,"media type limit");for x in v{let k=x.as_str().context("invalid type")?;ensure!(["image","audio","voice","ptt","document","video","sticker","location"].contains(&k),"invalid type");types.push(if matches!(k,"voice"|"ptt"){"audio"}else{k});}}
         let types=if types.is_empty(){None}else{Some(format!(",{},",types.join(",")))};
         let chat=a["chat_jid"].as_str();let q=a["query"].as_str();let file=a["filename"].as_str();let sender=a["sender"].as_str();let from=time("after")?;let to=time("before")?;
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        let rows=sql_query("SELECT m.chat AS chat_jid,m.id,m.sender,m.text AS content,CAST(m.timestamp AS INTEGER) AS ms,x.media_type,x.filename,CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS download_available FROM messages m JOIN message_meta x ON x.chat=m.chat AND x.id=m.id LEFT JOIN media_refs r ON r.chat=m.chat AND r.id=m.id LEFT JOIN media_interpretations a ON a.chat=m.chat AND a.id=m.id WHERE x.media_type<>'' AND (? IS NULL OR m.chat=?) AND (? IS NULL OR instr(lower(m.text),lower(?))>0 OR instr(lower(x.filename),lower(?))>0 OR instr(lower(a.analysis),lower(?))>0) AND (? IS NULL OR instr(lower(x.filename),lower(?))>0) AND (? IS NULL OR m.sender=?) AND (? IS NULL OR instr(?,','||x.media_type||',')>0) AND (? IS NULL OR CAST(m.timestamp AS INTEGER)>?) AND (? IS NULL OR CAST(m.timestamp AS INTEGER)<?) ORDER BY ms DESC,m.id DESC,m.chat DESC LIMIT ? OFFSET ?")
+        let mut c=self.read()?;
+        let rows=sql_query("SELECT m.chat AS chat_jid,m.id,m.sender,m.text AS content,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms,x.media_type,x.filename,CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS download_available FROM messages m JOIN message_meta x ON x.chat=m.chat AND x.id=m.id LEFT JOIN media_refs r ON r.chat=m.chat AND r.id=m.id LEFT JOIN media_interpretations a ON a.chat=m.chat AND a.id=m.id WHERE x.media_type<>'' AND (? IS NULL OR m.chat=?) AND (? IS NULL OR instr(lower(m.text),lower(?))>0 OR instr(lower(x.filename),lower(?))>0 OR instr(lower(a.analysis),lower(?))>0) AND (? IS NULL OR instr(lower(x.filename),lower(?))>0) AND (? IS NULL OR m.sender=?) AND (? IS NULL OR instr(?,','||x.media_type||',')>0) AND (? IS NULL OR (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)>?) AND (? IS NULL OR (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)<?) ORDER BY ms DESC,m.id DESC,m.chat DESC LIMIT ? OFFSET ?")
             .bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(q).bind::<Nullable<Text>,_>(q).bind::<Nullable<Text>,_>(q).bind::<Nullable<Text>,_>(q)
             .bind::<Nullable<Text>,_>(file).bind::<Nullable<Text>,_>(file).bind::<Nullable<Text>,_>(sender).bind::<Nullable<Text>,_>(sender)
             .bind::<Nullable<Text>,_>(&types).bind::<Nullable<Text>,_>(&types).bind::<Nullable<BigInt>,_>(from).bind::<Nullable<BigInt>,_>(from).bind::<Nullable<BigInt>,_>(to).bind::<Nullable<BigInt>,_>(to)

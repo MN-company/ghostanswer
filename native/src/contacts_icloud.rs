@@ -95,9 +95,9 @@ async fn fetch()->Result<(Vec<Value>,usize)>{
     }
     records.sort_by_key(|r|(r["jid"].as_str().unwrap_or("").to_owned(),r["name"].as_str().unwrap_or("").to_owned()));records.dedup();Ok((records,skipped))
 }
-fn table(c:&mut SqliteConnection)->Result<()>{sql_query("CREATE TABLE IF NOT EXISTS icloud_contacts(jid TEXT NOT NULL,name_key TEXT NOT NULL,search_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(jid,name_key))").execute(c)?;sql_query("CREATE INDEX IF NOT EXISTS icloud_contacts_name ON icloud_contacts(name_key)").execute(c)?;Ok(())}
+pub(crate) fn init(c:&mut SqliteConnection)->Result<()>{sql_query("CREATE TABLE IF NOT EXISTS icloud_contacts(jid TEXT NOT NULL,name_key TEXT NOT NULL,search_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(jid,name_key))").execute(c)?;sql_query("CREATE INDEX IF NOT EXISTS icloud_contacts_name ON icloud_contacts(name_key)").execute(c)?;Ok(())}
 fn replace_snapshot(st:&Store,records:&[Value])->Result<()>{
-    let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;table(&mut c)?;
+    let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;
     c.transaction::<(),anyhow::Error,_>(|c|{
         sql_query("DELETE FROM icloud_contacts").execute(c)?;
         for r in records{let j=r["jid"].as_str().context("missing contact number")?;let name=r["name"].as_str().context("missing contact name")?.to_lowercase();
@@ -110,14 +110,14 @@ fn replace_snapshot(st:&Store,records:&[Value])->Result<()>{
 pub fn search(st:&Store,q:Option<&str>)->Result<Vec<Value>>{
     if !configured()||st.dash_setting("icloud_contacts_enabled")?!=true{return Ok(vec![])}
     let q=q.unwrap_or("").trim().to_lowercase();
-    let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;table(&mut c)?;
+    let mut c=st.read()?;
     let rows=sql_query("SELECT payload FROM icloud_contacts WHERE (?='' OR instr(search_key,?)>0) ORDER BY CASE WHEN name_key=? THEN 0 ELSE 1 END,name_key,jid LIMIT 101").bind::<Text,_>(&q).bind::<Text,_>(&q).bind::<Text,_>(&q).load::<ContactRow>(&mut *c)?;
     rows.into_iter().map(|r|Ok(serde_json::from_str(&r.payload)?)).collect()
 }
 /// People of the address book whose birthday is written there.
 pub fn birthdays(st:&Store)->Result<Vec<Value>>{
     if st.dash_setting("icloud_contacts_enabled")?!=true{return Ok(vec![])}
-    let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;table(&mut c)?;
+    let mut c=st.read()?;
     sql_query("SELECT payload FROM icloud_contacts WHERE json_extract(payload,'$.birthday') IS NOT NULL ORDER BY name_key,jid").load::<ContactRow>(&mut *c)?.into_iter().map(|r|Ok(serde_json::from_str(&r.payload)?)).collect()
 }
 pub fn status(st:&Store)->Value{let snapshot=st.dash_setting("icloud_contacts_snapshot").unwrap_or(Value::Null);json!({"configured":configured(),"enabled":st.dash_setting("icloud_contacts_enabled").is_ok_and(|v|v==true),"syncing":RUNNING.load(Ordering::Acquire),"count":snapshot["count"],"last_sync":snapshot["at"],"skipped_cards":snapshot["skipped"],"last_result":st.dash_setting("icloud_contacts_result").unwrap_or(Value::Null),"read_only":true})}

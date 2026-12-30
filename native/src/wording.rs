@@ -24,7 +24,7 @@ Each entry of messages is one WhatsApp message."#;
 
 /// The owner's voice in one chat, as it was before the message being answered.
 #[derive(Default)]
-pub struct Voice { profile: Value, turns: Vec<Turn>, plain: bool }
+pub struct Voice { profile: Value, turns: Vec<Turn> }
 
 pub fn norm(t: &str) -> String { format!(" {} ", t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")) }
 /// `text` comes from `norm`: the archive is counted once, not once per phrase.
@@ -42,10 +42,8 @@ fn capital(t: &str) -> String {
 }
 
 impl Voice {
-    /// `plain` is the way used before whole exchanges: the trial compares the two.
     pub fn of(st: &Store, chat: &str, ctx: &Value) -> Result<Self> {
-        let plain = ctx["wording"] == false;
-        Ok(Self { profile: style_training::profile(st, Some(chat))?, turns: if plain { vec![] } else { style_training::turns(st, chat, ctx)? }, plain })
+        Ok(Self { profile: style_training::profile(st, Some(chat))?, turns: style_training::turns(st, chat, ctx)? })
     }
     fn habits(&self) -> &Value { if self.profile["same_chat"]["samples"].as_u64().unwrap_or(0) >= ENOUGH { &self.profile["same_chat"] } else { &self.profile["global"] } }
     fn samples(&self) -> u64 { self.habits()["samples"].as_u64().unwrap_or(0) }
@@ -69,7 +67,6 @@ impl Voice {
         let mut s = format!("From {n} messages the owner wrote {}: half are under {} characters, {}% start in lower case, {}% end with a full stop, {}% contain an emoji.",
             if self.profile["same_chat"]["samples"].as_u64().unwrap_or(0) >= ENOUGH { "with this person" } else { "in general" },
             h["median_length_bucket_chars"], self.pct("lowercase_start_pct"), h["final_dot_pct"].as_u64().unwrap_or(self.pct("final_punctuation_pct")), self.pct("emoji_pct"));
-        if self.plain { return Some(s) }
         if let Some(most) = self.usual_most() { s += &format!(" A whole answer rarely goes beyond {most} characters.") }
         if let Some(p) = self.split_pct() { s += &format!(" {p}% of the answers are split in more messages.") }
         if let Some(p) = self.asks_back_pct() { s += &format!(" Only {p}% add a question after the answer.") }
@@ -78,15 +75,9 @@ impl Voice {
         Some(s)
     }
     /// What the model reads about the owner's way of writing.
-    pub fn evidence(&self, st: &Store, chat: &str, ctx: &Value) -> Result<String> {
-        let mut e = self.style().map(|l| format!("STYLE: {l}\n")).unwrap_or_default();
-        if self.plain {
-            let pairs = style_training::reply_pairs(st, chat, ctx, 14)?;
-            if !pairs.is_empty() { e += "\nHOW THE OWNER ANSWERED THIS PERSON IN THE PAST (way of writing only):\n" }
-            for x in pairs { e += &format!("- LORO: {} | TU: {}\n", x["past_contact_message"].as_str().unwrap_or(""), x["past_manual_reply"].as_str().unwrap_or("")) }
-            return Ok(e)
-        }
-        Ok(e + &self.examples(ctx["messages"][0]["content"].as_str().unwrap_or("")))
+    pub fn evidence(&self, ctx: &Value) -> String {
+        let e = self.style().map(|l| format!("STYLE: {l}\n")).unwrap_or_default();
+        e + &self.examples(ctx["messages"][0]["content"].as_str().unwrap_or(""))
     }
     /// The owner's real answers here: the latest, then those to similar messages,
     /// which stand closest to the conversation.
@@ -112,11 +103,6 @@ impl Voice {
     pub fn typed(&self, text: &str) -> String {
         let mut t = text.trim().to_owned();
         let known = self.samples() >= ENOUGH;
-        if self.plain {
-            if known && self.pct("lowercase_start_pct") >= 80 { t = crate::reply_quality::lower_opening(&t) }
-            if known && self.pct("final_punctuation_pct") <= 25 { drop_dot(&mut t) }
-            return t
-        }
         // Nobody types these on a phone.
         t = t.replace("**", "").replace(" — ", ", ").replace(" – ", ", ").replace('—', ", ").replace('–', "-").replace('…', "...").replace(['“', '”'], "\"");
         if !known { return t }
@@ -130,7 +116,7 @@ impl Voice {
     /// What does not read like the owner. Empty without enough history to say so.
     fn off(&self, parts: &[String]) -> Vec<String> {
         let mut out = Vec::new();
-        if self.plain || parts.is_empty() { return out }
+        if parts.is_empty() { return out }
         let all = norm(&parts.join(" "));
         if let Some(most) = self.usual_most() { if chars(parts) > (most.max(20) * 5).div_ceil(4) { out.push(format!("It is too long: {} characters, the owner rarely goes beyond {most}.", chars(parts))) } }
         if parts.len() > 1 && self.split_pct().is_some_and(|p| p < 8) { out.push("It is split in more messages: the owner writes one.".into()) }
@@ -148,7 +134,7 @@ impl Voice {
     pub async fn put_right(&self, st: &Store, kind: &str, evidence: &str, parts: Vec<String>, most: usize, left: Duration) -> (Vec<String>, bool) {
         let off = self.off(&parts);
         if off.is_empty() || left < Duration::from_secs(14) { return (parts, false) }
-        let mut config = crate::provider_http::generation_config(false);
+        let mut config = crate::provider_http::generation_config();
         config["responseMimeType"] = json!("application/json");
         config["responseSchema"] = json!({"type":"OBJECT","required":["messages"],"properties":{"messages":{"type":"ARRAY","maxItems":most,"items":{"type":"STRING"}}}});
         let request = json!({"systemInstruction":{"parts":[{"text":FIX}]},"generationConfig":config,"contents":[{"parts":[{"text":format!("{evidence}\nDRAFT: {}\nWHAT IS OFF:\n- {}", json!(parts), off.join("\n- "))}]}]});
@@ -181,22 +167,11 @@ fn same_answer(old: &[String], new: &[String]) -> bool {
     let yes = ["sì", "si", "sisi", "ok", "va bene"];
     numbers(&a) == numbers(&b) && has(&a, &no) == has(&b, &no) && (has(&a, &yes) || !has(&b, &yes)) && b.chars().count() <= a.chars().count() + 10
 }
-/// How far a text is from what the owner wrote in its place, measured without a model:
-/// 0 is the same. Length is the ratio in natural logarithm, the rest is yes or no.
-pub fn distance(owner: &str, text: &str) -> [(&'static str, f64); 6] {
-    let n = |t: &str| t.chars().count().max(1) as f64;
-    let low = |t: &str| t.chars().find(|c| c.is_alphabetic()).is_some_and(char::is_lowercase);
-    let end = |t: &str| t.lines().next_back().unwrap_or("").trim_end().ends_with(['.', '!']);
-    let differ = |a: bool, b: bool| f64::from(u8::from(a != b));
-    [("length", (n(text) / n(owner)).ln().abs()), ("opening", differ(low(owner), low(text))), ("ending", differ(end(owner), end(text))),
-     ("emoji", differ(owner.chars().any(emoji), text.chars().any(emoji))), ("question", differ(owner.contains('?'), text.contains('?'))), ("split", differ(owner.lines().count() > 1, text.lines().count() > 1))]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn turn(at: i64, contact: &str, owner: &[&str]) -> Turn { Turn { at_ms: at, contact: vec![contact.into()], owner: owner.iter().map(|t| t.to_string()).collect(), shown: false } }
-    fn voice(same: Value, global: Value, turns: Vec<Turn>) -> Voice { Voice { profile: json!({"same_chat":same,"global":global}), turns, plain: false } }
+    fn voice(same: Value, global: Value, turns: Vec<Turn>) -> Voice { Voice { profile: json!({"same_chat":same,"global":global}), turns } }
     fn v(parts: &[&str]) -> Vec<String> { parts.iter().map(|t| t.to_string()).collect() }
     #[test]
     fn habits_are_applied_only_with_enough_evidence() {
@@ -237,11 +212,5 @@ mod tests {
         let e = voice(Value::Null, Value::Null, turns).examples("com'era la partita?");
         assert!(e.trim_end().ends_with("- LORO: partita stasera | TU: ci sono / porto la palla"), "{e}");
         assert!(!e.contains("già letto") && e.matches("| TU: ok\n").count() == 2);
-    }
-    #[test]
-    fn distance_is_zero_only_for_the_same_way_of_writing() {
-        assert!(distance("ok dai", "ok dai").iter().all(|(_, d)| *d == 0.0));
-        let d = distance("ok dai", "Certo, va benissimo! 😊\nA che ora?");
-        assert!(d.iter().filter(|(k, _)| *k != "ending").all(|(_, d)| *d > 0.0));
     }
 }

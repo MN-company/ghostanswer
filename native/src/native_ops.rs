@@ -50,7 +50,7 @@ impl Store{
         ensure!((0..=1000).contains(&page),"invalid page");
         #[derive(QueryableByName)]struct Chat{#[diesel(sql_type=Text)]jid:String,#[diesel(sql_type=Text)]name:String,#[diesel(sql_type=BigInt)]last_ms:i64}
         let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        let rows=sql_query("SELECT m.chat AS jid,COALESCE(n.name,m.chat) AS name,MAX(CAST(m.timestamp AS INTEGER)) AS last_ms FROM messages m LEFT JOIN chat_names n ON n.jid=m.chat WHERE m.chat IN (?,?) OR (m.chat LIKE '%@g.us' AND m.sender IN (?,?)) GROUP BY m.chat ORDER BY last_ms DESC LIMIT ? OFFSET ?").bind::<Text,_>(j).bind::<Text,_>(alias).bind::<Text,_>(j).bind::<Text,_>(alias).bind::<BigInt,_>(limit).bind::<BigInt,_>(page*limit).load::<Chat>(&mut *c)?;
+        let rows=sql_query("SELECT m.chat AS jid,COALESCE(n.name,m.chat) AS name,MAX((CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)) AS last_ms FROM messages m LEFT JOIN chat_names n ON n.jid=m.chat WHERE m.chat IN (?,?) OR (m.chat LIKE '%@g.us' AND m.sender IN (?,?)) GROUP BY m.chat ORDER BY last_ms DESC LIMIT ? OFFSET ?").bind::<Text,_>(j).bind::<Text,_>(alias).bind::<Text,_>(j).bind::<Text,_>(alias).bind::<BigInt,_>(limit).bind::<BigInt,_>(page*limit).load::<Chat>(&mut *c)?;
         Ok(rows.into_iter().map(|r|json!({"jid":r.jid,"name":r.name,"last_observed_ms":r.last_ms})).collect())
     }
     fn nickname(&self,action:&str,jid:Option<&str>,name:Option<&str>)->Result<Value>{

@@ -302,7 +302,6 @@ $("history-request").onclick=()=>manage($("history-request"),async()=>{
 });
 
 
-const BRAINS={classic:"Attuale",single:"Nuovo"};
 const brainSays=v=>v.decision==="skip"?"nessuna risposta":v.decision==="needs_owner"?`chiede a te: ${v.question||"cosa rispondo?"}${v.text?` (bozza: «${v.text}»)`:""}`:v.decision==="error"?"non riuscito":v.text||v.decision;
 $("brain-compare").onclick=()=>manage($("brain-compare"),async()=>{
  const c=selected,epoch=generation;if(!c||c.jid.endsWith("@g.us"))throw Error("Seleziona una chat privata.");
@@ -310,15 +309,15 @@ $("brain-compare").onclick=()=>manage($("brain-compare"),async()=>{
  const data=await call("brain_cases",{jid:c.jid,limit:10});
  if(selected!==c||generation!==epoch)return;
  if(!data.cases.length){total.textContent="In questa chat non ci sono ancora abbastanza risposte tue da confrontare.";return}
- const sum={classic:{same:0,like:0,n:0},single:{same:0,like:0,n:0}};let done=0;
+ let same=0,done=0;
  for(const x of data.cases){
   total.textContent=`Confronto ${done+1} di ${data.cases.length}…`;
   const v=await call("brain_compare",{confirmed:true,jid:c.jid,mid:x.mid},90000);
   if(selected!==c||generation!==epoch)return;
   done++;const card=node("article",null,"brain-case");
   card.append(node("p",x.incoming),node("p","Tu: "+(x.owner.join(" / ")||"nessuna risposta"),"muted"));
-  for(const k in BRAINS){const r=v[k];card.append(node("p",BRAINS[k]+": "+brainSays(r)));if(r.outcome==="same")sum[k].same++;if(Number.isFinite(r.likeness)){sum[k].like+=r.likeness;sum[k].n++}}
+  card.append(node("p","Ghost: "+brainSays(v.ghost)));if(v.ghost.outcome==="same")same++;
   root.append(card);
  }
- total.textContent=Object.keys(BRAINS).map(k=>`${BRAINS[k]}: stessa scelta tua in ${sum[k].same} casi su ${done}${sum[k].n?`, somiglianza ${(sum[k].like/sum[k].n).toFixed(1)} su 4`:""}`).join(" · ");
+ total.textContent=`Stessa scelta tua in ${same} casi su ${done}`;
 });

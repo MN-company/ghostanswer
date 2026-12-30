@@ -178,7 +178,7 @@ impl Store{
     }
     pub(crate) fn memory_candidates(&self,chat:Option<&str>)->Result<Vec<Value>>{
         let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        let rows=sql_query(format!("{SELECT} WHERE kind IN ('memory','correction') AND (? IS NULL OR chat=?) AND json_extract(payload,'$.confirmed_by_user')=1 AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id LIMIT 2001"))
+        let rows=sql_query(format!("{SELECT} WHERE kind IN ('memory','correction') AND (? IS NULL OR chat=?) AND json_extract(payload,'$.confirmed_by_user')=1 AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id"))
             .bind::<Nullable<Text>,_>(chat).bind::<Nullable<Text>,_>(chat).load::<Record>(&mut *c)?;
         let mut out=Vec::new();for row in rows.iter(){let v=row.value()?;if current(&v){out.push(v)}}
         Ok(out)
@@ -218,7 +218,7 @@ impl Store{
     pub(crate) fn recipient_memory_candidates(&self,chat:&str)->Result<Vec<Value>>{
         let mut rows=self.memory_candidates(Some(chat))?;
         let mut c=self.read()?;
-        let globals=sql_query(format!("{SELECT} WHERE kind='memory' AND chat<>? AND json_extract(payload,'$.subject')='owner' AND json_extract(payload,'$.owner_global')=1 AND json_extract(payload,'$.shareable')=1 AND json_extract(payload,'$.confirmed_by_user')=1 AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id LIMIT 2001")).bind::<Text,_>(chat).load::<Record>(&mut *c)?;
+        let globals=sql_query(format!("{SELECT} WHERE kind='memory' AND chat<>? AND json_extract(payload,'$.subject')='owner' AND json_extract(payload,'$.owner_global')=1 AND json_extract(payload,'$.shareable')=1 AND json_extract(payload,'$.confirmed_by_user')=1 AND json_extract(payload,'$.status')='active' ORDER BY updated_ms DESC,id")).bind::<Text,_>(chat).load::<Record>(&mut *c)?;
         for row in globals{let v=row.value()?;if current(&v)&&owner_global_eligible(&v["data"]){rows.push(v)}}
         Ok(rows)
     }
@@ -348,12 +348,12 @@ impl Store{
     }
     pub(crate) fn record(&self,k:&str,id:&str)->Result<Value>{let mut c=self.read()?;get(&mut c,k,id)?.context("record missing")?.value()}
     fn history(&self,k:&str,id:&str)->Result<Value>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query("SELECT seq,payload,created_ms FROM record_versions WHERE kind=? AND id=? ORDER BY seq DESC LIMIT 200").bind::<Text,_>(k).bind::<Text,_>(id).load::<Revision>(&mut *c)?;
         let versions=rows.iter().map(|r|Ok(json!({"revision":r.seq,"created_ms":r.created_ms,"data":serde_json::from_str::<Value>(&r.payload)?}))).collect::<Result<Vec<_>>>()?;
         Ok(json!({"versions":versions,"historical_not_current":true,"bounded":true}))
     }
-    fn activity(&self,limit:i32)->Result<Value>{let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;let rows=sql_query("SELECT seq,kind,record_id,state,created_ms FROM activity ORDER BY seq DESC LIMIT ?").bind::<Integer,_>(limit).load::<Activity>(&mut *c)?;Ok(json!({"events":rows.iter().map(|r|json!({"seq":r.seq,"kind":r.kind,"record_id":r.record_id,"state":r.state,"created_ms":r.created_ms})).collect::<Vec<_>>()}))}
+    fn activity(&self,limit:i32)->Result<Value>{let mut c=self.read()?;let rows=sql_query("SELECT seq,kind,record_id,state,created_ms FROM activity ORDER BY seq DESC LIMIT ?").bind::<Integer,_>(limit).load::<Activity>(&mut *c)?;Ok(json!({"events":rows.iter().map(|r|json!({"seq":r.seq,"kind":r.kind,"record_id":r.record_id,"state":r.state,"created_ms":r.created_ms})).collect::<Vec<_>>()}))}
 }
 fn timestamp_or(v:&Value)->i64{timestamp(v).unwrap_or(0)}
 /// Confirmed by the owner and in force: the minimum before a fact may reach a contact.
@@ -367,7 +367,7 @@ pub(crate) fn meeting(v:&Value)->Result<Value>{
     let d=&v["data"];ensure!(d["state"]=="confirmed","meeting not confirmed");
     let id=strarg(v,"record_id",128)?;ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid id");
     // The UID domain keeps the first name, or events already imported would appear twice.
-    let mut lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//GhostAnswer//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),format!("LOCATION:{}",ics_text(d["place"].as_str().unwrap_or(""))),"END:VEVENT".into(),"END:VCALENDAR".into()];lines.retain(|l:&String|l!="LOCATION:");
+    let mut lines=vec!["BEGIN:VCALENDAR".into(),"VERSION:2.0".into(),"PRODID:-//GhostAnswer//Native//EN".into(),"BEGIN:VEVENT".into(),format!("UID:{id}@wacopilot.local"),format!("DTSTAMP:{}",chrono::DateTime::from_timestamp_millis(v["updated_ms"].as_i64().context("missing timestamp")?).context("invalid timestamp")?.format("%Y%m%dT%H%M%SZ")),format!("DTSTART:{}",ics_date(&d["start"])?),format!("DTEND:{}",ics_date(&d["end"])?),format!("SUMMARY:{}",ics_text(strarg(d,"title",512)?)),format!("LOCATION:{}",ics_text(d["place"].as_str().unwrap_or(""))),format!("DESCRIPTION:{}",ics_text(d["note"].as_str().unwrap_or(""))),"END:VEVENT".into(),"END:VCALENDAR".into()];lines.retain(|l:&String|l!="LOCATION:"&&l!="DESCRIPTION:");
     Ok(json!({"ics":lines.iter().map(|s|fold(s)).collect::<Vec<_>>().join("\r\n")+"\r\n","external_event_created":false}))
 }
 pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{

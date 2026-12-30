@@ -32,7 +32,7 @@ const MAX_PENDING:usize=16_000*120;
 /// What the caller said while the network was slow or the session was being replaced.
 const MAX_UPLINK:usize=16_000*4;
 /// How long a call may stay without a provider before it is given up.
-const OUTAGE:Duration=Duration::from_secs(if cfg!(test){6}else{20});
+const OUTAGE:Duration=Duration::from_secs(if cfg!(test){3}else{20});
 
 fn greeting_instruction(inbound:bool)->String{
     if inbound{"Apri in una frase: Ciao, sono Ghost, l’assistente AI; la chiamata può essere trascritta. Dimmi pure. Niente formule da centralino.".into()}
@@ -84,7 +84,7 @@ pub async fn connect(store:&crate::store::Store,objective:&str,config:&Value,dur
 }
 fn refused(e:&anyhow::Error)->bool{e.to_string()=="Gemini setup rejected"}
 fn configuration(e:&anyhow::Error)->bool{matches!(e.to_string().as_str(),"Gemini not configured"|"invalid key"|"Gemini key refused")}
-fn pause(attempt:u32)->Duration{Duration::from_millis([0,300,800,1500,3000][attempt.min(4)as usize])}
+fn pause(attempt:u32)->Duration{Duration::from_millis([0,300,800,1500,3000][attempt.min(4)as usize]/if cfg!(test){10}else{1})}
 async fn first_open(url:&str,mut setup:Value,mut spare:Option<&str>)->Result<(RawSocket,Value)>{
     let mut attempt=0;
     loop{

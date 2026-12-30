@@ -25,13 +25,8 @@ pub fn client()->Result<Client>{
 }
 
 use serde_json::{Value,json};
-pub fn generation_config(structured:bool)->Value{
-    // Thinking tokens count against the output cap. Keep sufficient room
-    // for the actual reply.
-    let mut cfg=json!({"maxOutputTokens":4096});
-    if structured{cfg["responseMimeType"]=json!("application/json");cfg["responseSchema"]=json!({"type":"OBJECT","properties":{"decision":{"type":"STRING","enum":["reply","skip","react","sticker","needs_owner"]},"reply":{"type":"STRING"},"reason":{"type":"STRING","enum":["in_scope","clarification","outside_scope","no_response_needed","sensitive_or_action","uncertain","media_unavailable"]}},"required":["decision","reply","reason"]});}
-    cfg
-}
+/// Thinking tokens count against the output cap: keep room for the actual reply.
+pub fn generation_config()->Value{json!({"maxOutputTokens":4096})}
 pub fn http_reason(code:u16)->&'static str{match code{401|403=>"provider_auth",429=>"provider_rate_limit",400|404|422=>"provider_configuration",500..=599=>"provider_unavailable",_=>"provider_http_error"}}
 pub fn candidate_text(v:&Value)->Result<String>{
     use anyhow::{ensure,bail};
@@ -49,13 +44,14 @@ pub fn candidate_text(v:&Value)->Result<String>{
 // Bound all buffered provider JSON responses, including chunked responses.
 // The limit is for decoded HTTP bytes, not generated tokens or billing.
 pub const JSON_RESPONSE_LIMIT:usize=256_000;
-pub async fn bounded_json(mut r:reqwest::Response)->Result<Value>{
+pub async fn bounded_json(r:reqwest::Response)->Result<Value>{bounded_json_to(r,JSON_RESPONSE_LIMIT).await}
+pub(crate) async fn bounded_json_to(mut r:reqwest::Response,limit:usize)->Result<Value>{
     use anyhow::ensure;
     ensure!(r.status().is_success(),http_reason(r.status().as_u16()));
-    ensure!(r.content_length().is_none_or(|n|n<=JSON_RESPONSE_LIMIT as u64),"provider_response_too_large");
+    ensure!(r.content_length().is_none_or(|n|n<=limit as u64),"provider_response_too_large");
     let mut body=Vec::new();
     while let Some(chunk)=r.chunk().await.map_err(|e|anyhow::anyhow!(request_reason(&e)))?{
-        append_bounded(&mut body,&chunk)?;
+        append_bounded(&mut body,&chunk,limit)?;
     }
     serde_json::from_slice(&body).map_err(|_|anyhow::anyhow!("provider_invalid_json"))
 }
@@ -98,7 +94,7 @@ fn openrouter_body(model:&str,body:&Value)->Result<Value>{
     anyhow::ensure!(!user.is_empty(),"provider_configuration");
     let cfg=&body["generationConfig"];
     // Thinking counts against the cap, so a caller's short cap would cut the answer.
-    let mut out=json!({"model":model,"max_tokens":cfg["maxOutputTokens"].as_u64().unwrap_or(4096).max(4096),"reasoning":{"effort":cfg["effort"].as_str().unwrap_or("low")},"stream":false,"provider":private_hosts()});
+    let mut out=json!({"model":model,"max_tokens":cfg["maxOutputTokens"].as_u64().unwrap_or(4096).max(4096),"reasoning":{"effort":"low"},"stream":false,"provider":private_hosts()});
     out["provider"]["require_parameters"]=json!(true);
     // Only the open model is served in cut-down versions.
     if model==TEXT_MODEL{out["provider"]["quantizations"]=json!(["fp8","mxfp8","fp16","bf16","fp32"]);}
@@ -167,11 +163,6 @@ async fn metered(st:&crate::store::Store,model:&str,kind:&str,request:impl std::
 pub async fn generate(st:&crate::store::Store,model:&str,kind:&str,body:&Value,timeout:Duration)->Result<Value>{
     metered(st,model,kind,send(model,body,timeout)).await
 }
-/// A request of a comparison on past messages. It stays off the circuit breaker, so a slow
-/// candidate cannot close the way to the live answers.
-pub async fn trial(st:&crate::store::Store,model:&str,body:&Value,timeout:Duration)->Result<Value>{
-    counted(st,model,"trial",send(model,body,timeout)).await
-}
 /// What a voice note says, in its own language. Silence is an empty text.
 pub async fn transcribe(st:&crate::store::Store,mime:&str,audio:&str)->Result<String>{
     use anyhow::Context;
@@ -187,17 +178,17 @@ pub async fn embedding(st:&crate::store::Store,kind:&str,body:&Value,timeout:Dur
 pub async fn memory_text(st:&crate::store::Store,model:&str,request:&Value)->Result<String>{
     candidate_text(&generate(st,model,"memory_backfill",request,Duration::from_secs(60)).await?)
 }
-fn append_bounded(body:&mut Vec<u8>,chunk:&[u8])->Result<()>{
-    anyhow::ensure!(body.len().saturating_add(chunk.len())<=JSON_RESPONSE_LIMIT,"provider_response_too_large");
+fn append_bounded(body:&mut Vec<u8>,chunk:&[u8],limit:usize)->Result<()>{
+    anyhow::ensure!(body.len().saturating_add(chunk.len())<=limit,"provider_response_too_large");
     body.extend_from_slice(chunk);Ok(())
 }
 #[cfg(test)]mod bounded_tests{
     use super::*;
     #[test]fn rejects_oversized_chunks_without_extending_buffer(){
         let mut b=vec![0;JSON_RESPONSE_LIMIT-1];
-        append_bounded(&mut b,b"x").unwrap();
+        append_bounded(&mut b,b"x",JSON_RESPONSE_LIMIT).unwrap();
         assert_eq!(b.len(),JSON_RESPONSE_LIMIT);
-        assert!(append_bounded(&mut b,b"x").is_err());
+        assert!(append_bounded(&mut b,b"x",JSON_RESPONSE_LIMIT).is_err());
         assert_eq!(b.len(),JSON_RESPONSE_LIMIT);
     }
 }
@@ -208,7 +199,6 @@ pub fn retryable(reason:&str)->bool{matches!(reason,"provider_timeout"|"provider
     assert_eq!(candidate_text(&json!({"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial"}]}}]})).unwrap_err().to_string(),"provider_output_limit");
     assert_eq!(candidate_text(&json!({"promptFeedback":{"blockReason":"SAFETY"}})).unwrap_err().to_string(),"provider_safety_block");
     assert!(!retryable("provider_auth"));assert!(retryable("provider_output_limit"));
-    assert_eq!(generation_config(true)["responseSchema"]["type"],"OBJECT");
  }
 }
 
@@ -290,12 +280,13 @@ pub async fn refresh_model_catalog(st:&crate::store::Store)->Result<Value>{
 async fn probe_text(st:&crate::store::Store,role:&str,model:&str,kind:&str)->Result<Value>{
     use anyhow::{Context,ensure};
     let structured=matches!(role,"text"|"fallback");
-    let mut cfg=generation_config(structured);cfg["maxOutputTokens"]=json!(1024);
-    let prompt=if structured{"Return exactly a valid decision object: decision reply, reply OK, reason in_scope."}else{"Reply only OK."};
+    let mut cfg=json!({"maxOutputTokens":1024});
+    if structured{cfg["responseMimeType"]=json!("application/json");cfg["responseSchema"]=json!({"type":"OBJECT","required":["decision","reply"],"properties":{"decision":{"type":"STRING","enum":["reply","skip"]},"reply":{"type":"STRING"}}});}
+    let prompt=if structured{"Return exactly a valid decision object: decision reply, reply OK."}else{"Reply only OK."};
     let mut body=json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":cfg});
     if role=="search"{body["webSearch"]=json!(true);body["contents"][0]["parts"][0]["text"]=json!("Search the web to identify the official European Space Agency website. Return a short answer with grounding.");}
     let started=std::time::Instant::now();let v=counted(st,model,kind,send(model,&body,Duration::from_secs(20))).await?;let t=candidate_text(&v)?;
-    if structured{let d:Value=serde_json::from_str(&t).context("provider_invalid_json")?;ensure!(d["decision"]=="reply"&&d["reply"]=="OK"&&d["reason"]=="in_scope","provider_invalid_decision");}
+    if structured{let d:Value=serde_json::from_str(&t).context("provider_invalid_json")?;ensure!(d["decision"]=="reply"&&d["reply"]=="OK","provider_invalid_decision");}
     else if role=="search"{ensure!(v["candidates"][0]["groundingMetadata"]["groundingChunks"].as_array().is_some_and(|a|!a.is_empty()),"provider_grounding_missing");}
     else{ensure!(t.trim().trim_end_matches('.')=="OK","provider_invalid_decision");}
     Ok(json!({"model":model,"role":role,"ok":true,"latency_ms":started.elapsed().as_millis() as u64,"at":chrono::Utc::now().timestamp(),"synthetic":true}))

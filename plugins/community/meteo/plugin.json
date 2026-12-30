@@ -1,0 +1,33 @@
+{
+  "ghost": 1,
+  "id": "meteo",
+  "name": "Meteo",
+  "about": "Le previsioni della tua città, quando le chiedi e ogni mattina.",
+  "version": "1.0.0",
+  "author": "GhostAnswer",
+  "homepage": "https://api.met.no/",
+  "permissions": {
+    "network": { "hosts": ["api.met.no", "geocoding-api.open-meteo.com"] },
+    "tell": true
+  },
+  "schedule": { "at": "07:30" },
+  "settings": [
+    { "key": "city", "label": "Città", "type": "text", "help": "Per esempio Padova." },
+    { "key": "morning", "label": "Messaggio del mattino", "type": "choice", "options": ["Ogni giorno", "Solo se piove", "Mai"], "default": "Solo se piove" }
+  ],
+  "actions": [
+    {
+      "id": "forecast",
+      "name": "Previsioni",
+      "about": "Il tempo dei prossimi giorni, fino a 7, nella città dell'utente o in un'altra",
+      "changes": false,
+      "input": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "description": "Solo se la città non è quella dell'utente" },
+          "days": { "type": "integer", "minimum": 1, "maximum": 7 }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "ghost": 1,
+  "id": "ID",
+  "name": "NAME",
+  "about": "What it does, in one line for its card.",
+  "version": "1.0.0",
+  "author": "",
+  "permissions": {
+    "network": { "hosts": ["api.github.com"] }
+  },
+  "settings": [
+    { "key": "repository", "label": "Repository", "type": "text", "default": "nodejs/node", "help": "Owner and name, with a slash." }
+  ],
+  "actions": [
+    {
+      "id": "latest_release",
+      "name": "Latest release",
+      "about": "Tells the latest release of the repository chosen in the settings, or of another one",
+      "changes": false,
+      "input": {
+        "type": "object",
+        "properties": { "repository": { "type": "string", "description": "owner/name, only if the owner asks for another one" } }
+      }
+    }
+  ]
+}

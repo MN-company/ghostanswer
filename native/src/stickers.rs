@@ -71,11 +71,11 @@ impl Store{
         Ok(self.sticker_rows()?.into_iter().filter(|r|serde_json::from_str::<Value>(&r.metadata).is_ok_and(|m|auto_permitted(&m,&chat,&r.id,p))).collect())
     }
     fn sticker_rows(&self)->Result<Vec<Row>>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(sql_query("SELECT id,metadata,vector,model,updated_ms FROM sticker_library ORDER BY updated_ms DESC,id LIMIT 100").load::<Row>(&mut *c)?)
     }
     pub(crate) fn sticker_bytes(&self,id:&str)->Result<Vec<u8>>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(sql_query("SELECT data FROM sticker_library WHERE id=?").bind::<Text,_>(id).get_result::<Bytes>(&mut *c)?.data)
     }
 
@@ -96,7 +96,7 @@ impl Store{
     fn sticker_for_dispatch(&self,id:&str,chat:&str,p:Option<&Value>)->Result<Vec<u8>>{
         ensure!(id.len()==64&&id.bytes().all(|b|b.is_ascii_hexdigit()),"invalid sticker id");
         let chat=exact_jid(chat)?;
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         #[derive(QueryableByName)]struct SendRow{#[diesel(sql_type=Text)]metadata:String,#[diesel(sql_type=Binary)]data:Vec<u8>}
         let row=sql_query("SELECT metadata,data FROM sticker_library WHERE id=?").bind::<Text,_>(id).get_result::<SendRow>(&mut *c)?;
         let meta:Value=serde_json::from_str(&row.metadata)?;

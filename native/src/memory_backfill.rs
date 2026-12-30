@@ -16,9 +16,7 @@ const PATTERN_GAP_MS:i64=30*60_000;
 pub(crate) fn full_history_provider()->bool{crate::config::allowed("V17_MEMORY_RETROSPECTIVE_PROVIDER")}
 fn history_scope(full:bool)->&'static str{if full{"all_local_owner_authorized_history"}else{"all_local_post_consent"}}
 // Unreviewed memories never stop acquisition: review is optional, consent is not.
-fn backlog_delay_secs()->u64{
- 1
-}
+const BACKLOG_SECS:u64=1;
 const LOOKBACK_MS:i64=i64::MAX; // all locally retained, post-consent authorized history
 const LIVE_WINDOW_MS:i64=5*60_000;
 const SETTLE_MS:i64=30_000;
@@ -143,14 +141,13 @@ fn batch_window_ranked(st:&Store,now:i64,window:i64,full:bool,dense:bool)->Resul
  // Dense backlog turns save request budget; alternating ordinary turns retain fairness.
  let new_limit=if full&&window==LOOKBACK_MS{DENSE_NEW_BATCH}else{NEW_BATCH};
  let rank=if dense{"CASE WHEN h.n>=60 THEN 0 WHEN h.n>=8 THEN 1 ELSE 2 END, COALESCE(s.last_attempt_ms,0), h.n DESC,"}else{"COALESCE(s.last_attempt_ms,0),"};
- let only:Option<&str>=None;
  let heads={
   let mut c=st.read()?;
   // Fair scheduling by last attempt, not by global message age. A busy chat
   // cannot hide hundreds of other chats behind a 512-row global window.
-  sql_query(format!("{eligible_sql}, heads AS (SELECT chat,MIN(source_ms) AS first_ms,COUNT(*) AS n FROM eligible GROUP BY chat) SELECT h.chat,h.first_ms FROM heads h LEFT JOIN memory_gemini_schedule s ON s.chat=h.chat WHERE COALESCE(s.next_attempt_ms,0)<=? AND (? IS NULL OR h.chat=?) ORDER BY {rank} h.first_ms,h.chat LIMIT 4096"))
+  sql_query(format!("{eligible_sql}, heads AS (SELECT chat,MIN(source_ms) AS first_ms,COUNT(*) AS n FROM eligible GROUP BY chat) SELECT h.chat,h.first_ms FROM heads h LEFT JOIN memory_gemini_schedule s ON s.chat=h.chat WHERE COALESCE(s.next_attempt_ms,0)<=? ORDER BY {rank} h.first_ms,h.chat LIMIT 4096"))
    .bind::<BigInt,_>(now.saturating_sub(window).max(0)).bind::<BigInt,_>(now-SETTLE_MS).bind::<BigInt,_>(now)
-   .bind::<diesel::sql_types::Nullable<Text>,_>(only).bind::<diesel::sql_types::Nullable<Text>,_>(only).load::<ChatHead>(&mut *c)?
+   .load::<ChatHead>(&mut *c)?
  };
  let mut selected=Vec::new();let mut chat=None;let mut policy=Value::Null;let mut bytes=0usize;
  for head in heads{
@@ -324,7 +321,7 @@ async fn semantic_review(st:&Store,rows:&[Row],policy:&Value,model:&str,proposal
   let rejected=total-kept.len();return Ok((kept,rejected))
  }
  let prior=crate::memory_consolidation::review_current(st,chat,policy,full_history_provider())?;
- let mut cfg=crate::provider_http::generation_config(false);
+ let mut cfg=crate::provider_http::generation_config();
  cfg["responseMimeType"]=json!("application/json");
  cfg["responseSchema"]=json!({"type":"OBJECT","properties":{"keep":{"type":"ARRAY","items":{"type":"INTEGER"}},"conflict":{"type":"ARRAY","items":{"type":"INTEGER"}}},"required":["keep","conflict"]});
  let request=json!({
@@ -360,7 +357,7 @@ async fn extract(st:&Store,rows:&[Row],policy:&Value)->Result<(Vec<Proposal>,Opt
   let now=chrono::Utc::now().timestamp_millis();
   ensure!(!st.pause()?&&st.policy(chat)?==*policy&&scope_allowed(st,chat,policy)?&&rows.iter().all(|r|permitted(policy,r.source_ms,now)),"memory_policy_changed");
 
-  let mut config=crate::provider_http::generation_config(false);
+  let mut config=crate::provider_http::generation_config();
   config["responseMimeType"]=json!("application/json");
   config["maxOutputTokens"]=json!(if n==0{2048}else{3072});
   config["responseSchema"]=json!({"type":"OBJECT","properties":{"memories":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"sources":{"type":"ARRAY","items":{"type":"INTEGER"}},"text":{"type":"STRING"},"category":{"type":"STRING","enum":["shared_language","communication_pattern","relationship_context","interest","preference","shared_experience","correction","durable_context"]},"evidence_kind":{"type":"STRING","enum":["explicit","pattern"]},"why_useful":{"type":"STRING"}},"required":["sources","text","category","evidence_kind","why_useful"]}}},"required":["memories"]});
@@ -435,7 +432,6 @@ fn commit_mode(st:&Store,rows:&[Row],policy:&Value,proposals:&[Proposal],now:i64
     sql_query("INSERT INTO memory_gemini_outcomes(chat,mid,outcome) VALUES(?,?,?) ON CONFLICT(chat,mid) DO UPDATE SET outcome=excluded.outcome").bind::<Text,_>(chat).bind::<Text,_>(&r.mid).bind::<Text,_>(outcome).execute(c)?;
    }
   }
-  sql_query("DELETE FROM memory_gemini_seen WHERE NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat=memory_gemini_seen.chat AND m.id=memory_gemini_seen.mid)").execute(c)?;
   Ok(made)
  })
 }
@@ -476,8 +472,9 @@ pub async fn preview(s:&crate::App,chat:&str)->Result<Value>{
 fn schedule(st:&Store,chat:&str,state:&str,now:i64,examined:usize,proposed:usize)->Result<()>{
  let mut c=st.0.lock()?;
  let success=state=="evaluated";
+ // The same batch failing again waits twice as long, up to six hours: it is paid each time.
  let cooldown=if success{0}else{15*60_000};
- sql_query("INSERT INTO memory_gemini_schedule(chat,last_attempt_ms,next_attempt_ms,last_state,batches,examined,proposed) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat) DO UPDATE SET last_attempt_ms=excluded.last_attempt_ms,next_attempt_ms=excluded.next_attempt_ms,last_state=excluded.last_state,batches=batches+excluded.batches,examined=examined+excluded.examined,proposed=proposed+excluded.proposed")
+ sql_query("INSERT INTO memory_gemini_schedule(chat,last_attempt_ms,next_attempt_ms,last_state,batches,examined,proposed) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat) DO UPDATE SET last_attempt_ms=excluded.last_attempt_ms,next_attempt_ms=CASE WHEN excluded.last_state<>'evaluated' AND memory_gemini_schedule.last_state=excluded.last_state THEN excluded.last_attempt_ms+MIN(21600000,2*MAX(900000,memory_gemini_schedule.next_attempt_ms-memory_gemini_schedule.last_attempt_ms)) ELSE excluded.next_attempt_ms END,last_state=excluded.last_state,batches=batches+excluded.batches,examined=examined+excluded.examined,proposed=proposed+excluded.proposed")
   .bind::<Text,_>(chat).bind::<BigInt,_>(now).bind::<BigInt,_>(now+cooldown).bind::<Text,_>(state)
   .bind::<BigInt,_>(if success{1}else{0}).bind::<BigInt,_>(examined as i64).bind::<BigInt,_>(proposed as i64).execute(&mut *c)?;
  Ok(())
@@ -491,10 +488,9 @@ pub fn coverage(st:&Store)->Result<Value>{
  let totals=sql_query("SELECT COUNT(*) AS chats,COALESCE(SUM(CASE WHEN batches>0 THEN 1 ELSE 0 END),0) AS processed,COALESCE(SUM(batches),0) AS batches,COALESCE(SUM(proposed),0) AS proposals,COALESCE(SUM(CASE WHEN next_attempt_ms>? THEN 1 ELSE 0 END),0) AS cooldown FROM memory_gemini_schedule")
   .bind::<BigInt,_>(now).get_result::<Totals>(&mut *c)?;
  let seen=sql_query("SELECT COUNT(*) AS n FROM memory_gemini_seen WHERE source_ms>=? AND source_ms<=?").bind::<BigInt,_>(now.saturating_sub(LOOKBACK_MS).max(0)).bind::<BigInt,_>(now).get_result::<Count>(&mut *c)?.n;
- let eligible=sql_query(format!("{eligible_sql} SELECT COUNT(DISTINCT chat) AS n FROM eligible"))
-  .bind::<BigInt,_>(now.saturating_sub(LOOKBACK_MS).max(0)).bind::<BigInt,_>(now-SETTLE_MS).get_result::<Count>(&mut *c)?.n;
- let remaining=sql_query(format!("{eligible_sql} SELECT COUNT(*) AS n FROM eligible"))
-  .bind::<BigInt,_>(now.saturating_sub(LOOKBACK_MS).max(0)).bind::<BigInt,_>(now-SETTLE_MS).get_result::<Count>(&mut *c)?.n;
+ #[derive(QueryableByName)]struct Waiting{#[diesel(sql_type=BigInt)]chats:i64,#[diesel(sql_type=BigInt)]messages:i64}
+ let Waiting{chats:eligible,messages:remaining}=sql_query(format!("{eligible_sql} SELECT COUNT(DISTINCT chat) AS chats,COUNT(*) AS messages FROM eligible"))
+  .bind::<BigInt,_>(now.saturating_sub(LOOKBACK_MS).max(0)).bind::<BigInt,_>(now-SETTLE_MS).get_result::<Waiting>(&mut *c)?;
  #[derive(QueryableByName)]struct Disposition{#[diesel(sql_type=Text)]outcome:String,#[diesel(sql_type=BigInt)]n:i64}
  let classified=sql_query("SELECT COALESCE(o.outcome,'legacy_unclassified') AS outcome,COUNT(*) AS n FROM memory_gemini_seen s LEFT JOIN memory_gemini_outcomes o ON o.chat=s.chat AND o.mid=s.mid GROUP BY COALESCE(o.outcome,'legacy_unclassified')").load::<Disposition>(&mut *c)?.into_iter().map(|r|(r.outcome,r.n)).collect::<std::collections::BTreeMap<_,_>>();
  let available=sql_query("SELECT COUNT(*) AS n FROM messages").get_result::<Count>(&mut *c)?.n;
@@ -503,7 +499,7 @@ pub fn coverage(st:&Store)->Result<Value>{
 }
 fn snapshot(state:&str,examined:usize,submitted:usize,made:usize)->Value{
  let full=full_history_provider();
- json!({"state":state,"examined":examined,"submitted_to_gemini":submitted,"new_review_proposals":made,"batch_limit":BATCH,"historical_fair_new_batch_limit":if full{DENSE_NEW_BATCH}else{NEW_BATCH},"dense_new_batch_limit":DENSE_NEW_BATCH,"dense_total_batch_limit":DENSE_NEW_BATCH+CONTEXT_BATCH,"lookback_days":null,"history_scope":history_scope(full),"daily_request_limit":Value::Null,"backlog_interval_secs":backlog_delay_secs(),"idle_interval_secs":IDLE_SECS,"live_settle_ms":SETTLE_MS,"live_priority_alternates_with_backlog":true,"pending_limit":Value::Null,"pending_per_chat":Value::Null,"fair_round_robin":true,"alternating_dense_backlog_priority":full,"historical_direct_extraction":full,"includes_owner_and_contact":true,"cross_batch_context":true,"max_context_messages":CONTEXT_BATCH,"post_consent_only":!full,"retrospective_provider_opt_in":full,"automatic_confirmation":false,"automatic_sharing":false,"extractor":"gemini_relationship_memory_v2","checked_at":chrono::Utc::now().to_rfc3339()})
+ json!({"state":state,"examined":examined,"submitted_to_gemini":submitted,"new_review_proposals":made,"batch_limit":BATCH,"historical_fair_new_batch_limit":if full{DENSE_NEW_BATCH}else{NEW_BATCH},"dense_new_batch_limit":DENSE_NEW_BATCH,"dense_total_batch_limit":DENSE_NEW_BATCH+CONTEXT_BATCH,"lookback_days":null,"history_scope":history_scope(full),"daily_request_limit":Value::Null,"backlog_interval_secs":BACKLOG_SECS,"idle_interval_secs":IDLE_SECS,"live_settle_ms":SETTLE_MS,"live_priority_alternates_with_backlog":true,"pending_limit":Value::Null,"pending_per_chat":Value::Null,"fair_round_robin":true,"alternating_dense_backlog_priority":full,"historical_direct_extraction":full,"includes_owner_and_contact":true,"cross_batch_context":true,"max_context_messages":CONTEXT_BATCH,"post_consent_only":!full,"retrospective_provider_opt_in":full,"automatic_confirmation":false,"automatic_sharing":false,"extractor":"gemini_relationship_memory_v2","checked_at":chrono::Utc::now().to_rfc3339()})
 }
 async fn cycle(st:&Store,prefer_live:bool)->Result<Value>{
  let now=chrono::Utc::now().timestamp_millis();
@@ -539,6 +535,8 @@ fn batch_allowed(st:&Store)->bool{batch_schedule(st).is_ok_and(|v|crate::policy_
 pub async fn run(s:Arc<crate::App>){
  use crate::guardian::Outcome;
  let mut prefer_live=true;
+ // Counting reads the whole archive: when the backlog runs out, and now and then.
+ let mut counted:Option<(std::time::Instant,Value)>=None;let mut drained=false;
  loop{
   if !s.client_running.load(Ordering::Acquire){return}
   s.guardian.begin("memory_backfill");
@@ -553,14 +551,19 @@ pub async fn run(s:Arc<crate::App>){
   let mut snapshot=snapshot;
   if snapshot["state"]=="evaluated"{prefer_live=!prefer_live;}
   snapshot["activation"]=json!({"backfill_enabled":crate::config::ai(),"provider_enabled":crate::config::ai(),"retrospective_provider_enabled":full_history_provider(),"global_pause":s.store.pause().ok(),"automatic_approval":false});
-  if let Ok(coverage)=coverage(&s.store){snapshot["coverage"]=coverage;}
+  let idle=snapshot["state"]=="no_eligible_input";
+  if counted.as_ref().is_none_or(|(at,_)|at.elapsed()>std::time::Duration::from_secs(600))||idle&&!drained{
+   let st=s.store.clone();
+   if let Ok(Ok(v))=tokio::task::spawn_blocking(move||coverage(&st)).await{counted=Some((std::time::Instant::now(),v));}
+  }
+  drained=idle;
+  if let Some((_,v))=&counted{snapshot["coverage"]=v.clone();}
   snapshot["batch_schedule"]=batch_schedule(&s.store).unwrap_or(Value::Null);
   snapshot["extraction_routing"]=json!({"interactive_fallback":false,"valid_empty_is_terminal":true,"same_model_repair":true});
   // Drain useful historical work continuously, but sequentially; provider
   // errors retain Guardian backoff and the idle worker does not make calls.
   let next=if snapshot["state"]=="evaluated"&&snapshot["examined"].as_u64().unwrap_or(0)>0
-     &&snapshot["coverage"]["chats_with_unprocessed_eligible_text"].as_i64().unwrap_or(0)>0
-     {Some(backlog_delay_secs())}else if snapshot["state"]=="no_eligible_input"{Some(IDLE_SECS)}else{None};
+     {Some(BACKLOG_SECS)}else if snapshot["state"]=="no_eligible_input"{Some(IDLE_SECS)}else{None};
   if let Ok(mut g)=SNAPSHOT.lock(){*g=Some(snapshot);}
   tokio::time::sleep(s.guardian.finish_with_delay("memory_backfill",outcome,next)).await;
  }
@@ -898,3 +901,13 @@ pub async fn run(s:Arc<crate::App>){
 #[cfg(test)]mod v18_free_review_tests{use super::*;#[test]fn contradictions_must_be_supported_retained_candidates(){assert!(review_with_conflicts(&json!({"keep":[0],"conflict":[1]}),2).is_err());assert!(review_with_conflicts(&json!({"keep":[0]}),2).is_err());assert!(review_with_conflicts(&json!({"keep":[0],"conflict":[0,0]}),2).is_err());let(k,c)=review_with_conflicts(&json!({"keep":[0,1],"conflict":[1]}),2).unwrap();assert_eq!(k.len(),2);assert!(c.contains(&1));}}
 
 #[cfg(test)]mod economical_extraction_tests{use super::*;#[test]fn repair_is_limited_to_malformed_evidence_not_normal_provider_failure(){assert!(repairable_extraction("memory_invalid_output"));assert!(repairable_extraction("memory_invalid_evidence"));for code in ["provider_rate_limit","provider_timeout","provider_unavailable","provider_auth","provider_safety_block","provider_circuit_open","valid_empty","semantic_rejection"]{assert!(!repairable_extraction(code),"{code}");}}}
+#[cfg(test)]mod retry_tests{use super::*;
+ #[test]fn a_batch_that_keeps_failing_is_tried_less_and_less(){
+  let st=Store::open(std::path::Path::new(":memory:")).unwrap();
+  let wait=|now:i64|{let mut c=st.0.lock().unwrap();sql_query("SELECT next_attempt_ms AS n FROM memory_gemini_schedule WHERE chat='1@lid'").get_result::<Count>(&mut *c).unwrap().n-now};
+  let minutes=(0..7).map(|i|{let at=1_000_000_000*(i+1);schedule(&st,"1@lid","attempted",at,0,0).unwrap();wait(at)/60_000}).collect::<Vec<_>>();
+  assert_eq!(minutes,[15,30,60,120,240,360,360]);
+  schedule(&st,"1@lid","evaluated",9_000_000_000,1,0).unwrap();assert_eq!(wait(9_000_000_000),0);
+  schedule(&st,"1@lid","attempted",9_100_000_000,0,0).unwrap();assert_eq!(wait(9_100_000_000),900_000);
+ }
+}

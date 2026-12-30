@@ -27,9 +27,9 @@ fn decision(c:&mut SqliteConnection,chat:&str,id:&str,state:&str,reason:&str,t:i
 pub(crate) fn owner_hold_until(c:&mut SqliteConnection,chat:&str,t:i64)->Result<i64>{
     // Own-message echoes may precede the dispatch receipt. Until provenance is
     // resolved we err on the side of waiting, never replying over the owner.
-    let row=sql_query("SELECT COALESCE(MAX(MIN(x.ms,?) + CASE WHEN x.id LIKE 'owner-read-%' THEN ? ELSE ? END),0) AS until_ms FROM (SELECT id,observed_ms AS ms FROM live_owner_activity WHERE chat=? AND observed_ms>? UNION ALL SELECT id,CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END AS ms FROM messages WHERE chat=? AND own=1 AND CAST(timestamp AS INTEGER)>=?) x WHERE x.ms>? AND x.ms<=? AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=x.id AND d.request_id LIKE 'auto-%' AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events e WHERE e.chat=? AND e.remote=x.id AND e.remote<>'')")
+    let row=sql_query("SELECT COALESCE(MAX(MIN(x.ms,?) + CASE WHEN x.id LIKE 'owner-read-%' THEN ? ELSE ? END),0) AS until_ms FROM (SELECT id,observed_ms AS ms FROM live_owner_activity WHERE chat=? AND observed_ms>? UNION ALL SELECT id,CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END AS ms FROM messages WHERE chat=? AND own=1 AND (CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END)>?) x WHERE x.ms>? AND x.ms<=? AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=x.id AND d.request_id LIKE 'auto-%' AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events e WHERE e.chat=? AND e.remote=x.id AND e.remote<>'')")
         .bind::<BigInt,_>(t).bind::<BigInt,_>(OWNER_READ_QUIET_MS).bind::<BigInt,_>(OWNER_QUIET_MS)
-        .bind::<Text,_>(chat).bind::<BigInt,_>(t-OWNER_QUIET_MS).bind::<Text,_>(chat).bind::<BigInt,_>((t-OWNER_QUIET_MS)/1000).bind::<BigInt,_>(t-OWNER_QUIET_MS).bind::<BigInt,_>(t+5000).bind::<Text,_>(chat).get_result::<Hold>(c)?;
+        .bind::<Text,_>(chat).bind::<BigInt,_>(t-OWNER_QUIET_MS).bind::<Text,_>(chat).bind::<BigInt,_>(t-OWNER_QUIET_MS).bind::<BigInt,_>(t-OWNER_QUIET_MS).bind::<BigInt,_>(t+5000).bind::<Text,_>(chat).get_result::<Hold>(c)?;
     let explicit=sql_query("SELECT COALESCE(MAX(until_ms),0) AS until_ms FROM v18_command_hold WHERE chat=? AND until_ms>?").bind::<Text,_>(chat).bind::<BigInt,_>(t).get_result::<Hold>(c)?.until_ms;
     Ok(explicit.max(if row.until_ms>t{row.until_ms}else{0}))
 }
@@ -38,7 +38,6 @@ pub fn init(c:&mut SqliteConnection)->Result<()>{
     sql_query("DELETE FROM v18_command_hold WHERE until_ms<=CAST(unixepoch()*1000 AS INTEGER)").execute(c)?;
     sql_query("CREATE TABLE IF NOT EXISTS live_owner_activity(chat TEXT NOT NULL,id TEXT NOT NULL,observed_ms INTEGER NOT NULL,PRIMARY KEY(chat,id))").execute(c)?;
     sql_query("CREATE INDEX IF NOT EXISTS live_owner_activity_recent ON live_owner_activity(chat,observed_ms DESC)").execute(c)?;
-    sql_query("CREATE INDEX IF NOT EXISTS dispatch_auto_remote ON dispatch(remote_id) WHERE remote_id<>''").execute(c)?;
     sql_query("CREATE TABLE IF NOT EXISTS live_jobs(chat TEXT NOT NULL,id TEXT NOT NULL,timestamp_ms INTEGER NOT NULL,queued_ms INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'queued',PRIMARY KEY(chat,id))").execute(c)?;
     let _=sql_query("ALTER TABLE live_jobs ADD COLUMN delay_ms INTEGER NOT NULL DEFAULT 0").execute(c);
     sql_query("CREATE INDEX IF NOT EXISTS live_jobs_state ON live_jobs(state,queued_ms,chat)").execute(c)?;
@@ -59,7 +58,7 @@ pub(crate) fn dispatch_id(chat:&str,id:&str)->String{use sha2::Digest;format!("a
 /// Safe only before any dispatch: the journal is written before each send, so a
 /// message without a journal entry has certainly not been answered.
 fn back_to_queue(c:&mut SqliteConnection,j:&Job,wait:i64,t:i64)->Result<bool>{
-    if j.timestamp_ms<=t+wait-FRESH_MS||sql_query("SELECT COUNT(*) AS n FROM dispatch WHERE substr(request_id,1,69)=?").bind::<Text,_>(dispatch_id(&j.chat,&j.id)).get_result::<Count>(c)?.n>0{return Ok(false)}
+    if j.timestamp_ms<=t+wait-FRESH_MS||sql_query("SELECT COUNT(*) AS n FROM dispatch WHERE request_id>=?1 AND request_id<?1||'~'").bind::<Text,_>(dispatch_id(&j.chat,&j.id)).get_result::<Count>(c)?.n>0{return Ok(false)}
     if sql_query("SELECT COUNT(*) AS n FROM auto_reply_events WHERE chat=? AND message_id=? AND state<>'processing'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).get_result::<Count>(c)?.n>0{return Ok(false)}
     if sql_query("UPDATE live_jobs SET state='queued',queued_ms=?,delay_ms=? WHERE chat=? AND id=? AND state='claimed'").bind::<BigInt,_>(t).bind::<BigInt,_>(wait).bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?!=1{return Ok(false)}
     sql_query("DELETE FROM auto_reply_events WHERE chat=? AND message_id=? AND state='processing'").bind::<Text,_>(&j.chat).bind::<Text,_>(&j.id).execute(c)?;

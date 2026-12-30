@@ -3,25 +3,12 @@ use crate::store::Store;
 use anyhow::{Result,ensure};
 use serde_json::{Value,json};
 use diesel::{RunQueryDsl,sql_query,QueryableByName,Connection,sql_types::{Text,BigInt}};
-use sha2::{Sha256,Digest};
-use std::future::Future;
-tokio::task_local!{static EVENT_KEY:String;}
-pub async fn event_scope<F:Future>(chat:&str,mid:&str,f:F)->F::Output{
- let key=format!("{:x}",Sha256::digest(format!("{chat}\0{mid}").as_bytes()));
- EVENT_KEY.scope(key,f).await
-}
 #[derive(QueryableByName)]struct Count{#[diesel(sql_type=BigInt)]n:i64}
 pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{
- sql_query("CREATE TABLE IF NOT EXISTS v17_event_budget(event_key TEXT PRIMARY KEY,requests INTEGER NOT NULL,updated_ms INTEGER NOT NULL)").execute(c)?;
  sql_query("CREATE TABLE IF NOT EXISTS v17_provider_meter(day TEXT NOT NULL,model TEXT NOT NULL,kind TEXT NOT NULL,requests INTEGER NOT NULL,known INTEGER NOT NULL,input_tokens INTEGER NOT NULL,output_tokens INTEGER NOT NULL,thinking_tokens INTEGER NOT NULL,cached_tokens INTEGER NOT NULL,latency_ms INTEGER NOT NULL,PRIMARY KEY(day,model,kind))").execute(c)?;
  sql_query("CREATE TABLE IF NOT EXISTS v17_provider_latency(day TEXT NOT NULL,kind TEXT NOT NULL,model TEXT NOT NULL,bucket_ms INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(day,kind,model,bucket_ms))").execute(c)?;
  sql_query("DELETE FROM v17_provider_latency WHERE day<date('now','-30 days')").execute(c)?;
- sql_query("CREATE INDEX IF NOT EXISTS v17_event_budget_expiry ON v17_event_budget(updated_ms)").execute(c)?;
- sql_query("DELETE FROM v17_event_budget WHERE updated_ms<CAST(unixepoch()*1000 AS INTEGER)-604800000").execute(c)?;Ok(())
-}
-fn reserve_event(c:&mut diesel::SqliteConnection,units:i64)->Result<()>{
- let Ok(key)=EVENT_KEY.try_with(Clone::clone)else{return Ok(())};
- sql_query("INSERT INTO v17_event_budget(event_key,requests,updated_ms) VALUES(?,?,CAST(unixepoch()*1000 AS INTEGER)) ON CONFLICT(event_key) DO UPDATE SET requests=requests+excluded.requests,updated_ms=excluded.updated_ms").bind::<Text,_>(key).bind::<BigInt,_>(units).execute(c)?;Ok(())
+ Ok(())
 }
 #[derive(Default,Debug,PartialEq)]struct Tokens{input:i64,output:i64,thinking:i64,cached:i64,known:bool}
 fn tokens(v:&Value)->Tokens{
@@ -55,15 +42,12 @@ fn meter_status(st:&Store)->Result<Value>{
  Ok(json!({"window_days":30,"scope":"observed_http_completions_since_v17","event_request_limit":Value::Null,"billing_verified":false,"by_model_kind":rows.into_iter().map(|r|json!({"model":r.model,"kind":r.kind,"requests":r.requests,"unknown_usage":r.requests-r.known,"input_tokens":r.input_tokens,"output_tokens":r.output_tokens,"thinking_tokens":r.thinking_tokens,"cached_tokens":r.cached_tokens,"mean_latency_ms":r.latency_ms/r.requests.max(1)})).collect::<Vec<_>>()}))
 }
 impl Store{
-    pub fn provider_reserve(&self,kind:&str,units:i64)->Result<()>{self.provider_reserve_tracked(kind,units).map(|_|())}
     pub(crate) fn provider_reserve_tracked(&self,kind:&str,units:i64)->Result<String>{self.provider_reserve_model(kind,None,units)}
     pub(crate) fn provider_reserve_model(&self,kind:&str,model:Option<&str>,units:i64)->Result<String>{
         ensure!((1..=64).contains(&units),"invalid provider units");
         let day=chrono::Utc::now().format("%Y-%m-%d").to_string();let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
         c.transaction::<String,anyhow::Error,_>(|c|{
-            sql_query("DELETE FROM v17_event_budget WHERE updated_ms<CAST(unixepoch()*1000 AS INTEGER)-604800000").execute(c)?;
             let attempt=crate::cost_ledger::admit(c,kind,model)?;
-            reserve_event(c,units)?;
             sql_query("INSERT INTO provider_usage(day,kind,requests) VALUES(?,?,?) ON CONFLICT(day,kind) DO UPDATE SET requests=requests+excluded.requests").bind::<Text,_>(&day).bind::<Text,_>(kind).bind::<BigInt,_>(units).execute(c)?;
             Ok(attempt)
         })
@@ -82,7 +66,6 @@ impl Store{
 }
 #[cfg(test)]mod v17_tests{use super::*;
  #[test]fn usage_distinguishes_thinking_cache_and_unknown(){let t=tokens(&json!({"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":30,"cachedContentTokenCount":5,"totalTokenCount":150}}));assert_eq!(t,Tokens{input:100,output:20,thinking:30,cached:5,known:true});assert!(!tokens(&json!({})).known);}
- #[tokio::test]async fn event_reservation_survives_multiple_stages(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();event_scope("fixture","id",async{let mut c=s.0.lock().unwrap();reserve_event(&mut c,128).unwrap();assert!(reserve_event(&mut c,1).is_ok());}).await;event_scope("fixture","id",async{let mut c=s.0.lock().unwrap();assert!(reserve_event(&mut c,1).is_ok());}).await;event_scope("fixture","new",async{let mut c=s.0.lock().unwrap();assert!(reserve_event(&mut c,1).is_ok());}).await;}
 }
 
 #[cfg(test)]mod v17_latency_tests{use super::*;
@@ -95,7 +78,7 @@ impl Store{
   let st=Store::open(std::path::Path::new(":memory:")).unwrap();
   let day=chrono::Utc::now().format("%Y-%m-%d").to_string();
   {let mut c=st.0.lock().unwrap();sql_query("INSERT INTO provider_usage(day,kind,requests) VALUES(?,'memory_backfill',100000)").bind::<Text,_>(&day).execute(&mut *c).unwrap();}
-  st.provider_reserve("memory_backfill",2).unwrap();st.provider_reserve("autopilot",1).unwrap();
+  st.provider_reserve_tracked("memory_backfill",2).unwrap();st.provider_reserve_tracked("autopilot",1).unwrap();
   let u=st.provider_usage().unwrap();assert_eq!(u["reserved_provider_requests"],100003);assert_eq!(u["daily_limit"],Value::Null);assert_eq!(u["application_request_limits_enabled"],false);
  }
 }

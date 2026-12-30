@@ -26,7 +26,7 @@ impl Notice{
     }
 }
 fn reason_label(r:&str)->&'static str{match r{
-    "provider_auth"=>"Chiave dell'AI non valida","provider_rate_limit"=>"Limite di richieste dell'AI","provider_configuration"=>"Configurazione dell'AI non valida","provider_timeout"=>"L'AI non ha risposto in tempo","provider_transport"=>"Connessione all'AI fallita","provider_output_limit"=>"Risposta dell'AI troncata","provider_empty_output"=>"Risposta dell'AI vuota","provider_invalid_json"|"provider_invalid_decision"=>"Risposta dell'AI non valida","provider_budget"=>"Limite di spesa dell'AI raggiunto","provider_unavailable"=>"AI non disponibile","provider_safety_block"=>"Blocco di sicurezza dell'AI","media_download_failed"=>"Allegato non scaricabile","media_timeout"=>"Allegato: tempo massimo superato","media_provider_failed"=>"Interpretazione allegato fallita","media_permission_disabled"=>"Allegati disattivati","media_provider_disabled"=>"Provider allegati disattivato","media_unsupported_mime"=>"Formato allegato non supportato","media_size_limit"=>"Allegato troppo grande","document_extraction_failed"=>"Documento non leggibile","media_unavailable"=>"Allegato non disponibile","context_changed"=>"Conversazione cambiata","policy_changed"=>"Autorizzazioni cambiate","memory_grant_changed"=>"Autorizzazione memoria cambiata","owner_decision_required"=>"Serve una tua decisione","outside_scope"=>"Fuori ambito autorizzato","routing_safety"=>"Verifica di sicurezza preliminare","route_owner_choice"=>"Classificatore richiede intervento","route_uncertain"=>"Classificazione senza esito","generation_abstained"=>"Generazione senza risposta utilizzabile","visual_selection_unverified"=>"Risposta visiva non verificata","review_support_unverified"=>"Risposta non sufficientemente verificata","review_quality_uncertain"=>"Qualità della risposta incerta","review_quality_low"=>"Risposta non abbastanza pertinente","uncertain"=>"Informazioni insufficienti","ingestion_not_observed"=>"Messaggio non ancora acquisito","persistent_queue_full"=>"Coda temporaneamente piena","action_not_approved"=>"Azione non autorizzata","unsupported_message_type"=>"Tipo di messaggio non supportato",_=>"Controlla il registro di Ghost"
+    "provider_auth"=>"Chiave dell'AI non valida","provider_rate_limit"=>"Limite di richieste dell'AI","provider_configuration"=>"Configurazione dell'AI non valida","provider_timeout"=>"L'AI non ha risposto in tempo","provider_transport"=>"Connessione all'AI fallita","provider_output_limit"=>"Risposta dell'AI troncata","provider_empty_output"=>"Risposta dell'AI vuota","provider_invalid_json"|"provider_invalid_decision"=>"Risposta dell'AI non valida","provider_budget"=>"Limite di spesa dell'AI raggiunto","provider_unavailable"=>"AI non disponibile","provider_safety_block"=>"Blocco di sicurezza dell'AI","media_download_failed"=>"Allegato non scaricabile","media_timeout"=>"Allegato: tempo massimo superato","media_provider_failed"=>"Interpretazione allegato fallita","media_permission_disabled"=>"Allegati disattivati","media_provider_disabled"=>"Provider allegati disattivato","media_unsupported_mime"=>"Formato allegato non supportato","media_size_limit"=>"Allegato troppo grande","document_extraction_failed"=>"Documento non leggibile","media_unavailable"=>"Allegato non disponibile","context_changed"=>"Conversazione cambiata","policy_changed"=>"Autorizzazioni cambiate","memory_grant_changed"=>"Autorizzazione memoria cambiata","owner_decision_required"=>"Serve una tua decisione","outside_scope"=>"Fuori ambito autorizzato","uncertain"=>"Informazioni insufficienti","ingestion_not_observed"=>"Messaggio non ancora acquisito","persistent_queue_full"=>"Coda temporaneamente piena","action_not_approved"=>"Azione non autorizzata","unsupported_message_type"=>"Tipo di messaggio non supportato",_=>"Controlla il registro di Ghost"
 }}
 fn media_label(t:&str)->&'static str{match t{"image"=>"Foto","audio"|"voice"|"ptt"=>"Vocale","video"=>"Video","document"=>"Documento","sticker"=>"Sticker",_=>"Messaggio"}}
 fn auto_notice(name:&str,state:&str,reason:&str,media:&str,incoming:&str,reply:&str,previews:bool)->Notice{
@@ -153,11 +153,7 @@ impl Store{
                 let v:Value=serde_json::from_str(&e.record_id)?;let chat=v["chat"].as_str().context("chat")?;let id=v["id"].as_str().context("message")?;
                 let row={let mut c=self.read()?;sql_query("SELECT e.state,e.reason,e.reply,COALESCE(mm.media_type,'') AS media,COALESCE(m.text,'') AS incoming FROM auto_reply_events e LEFT JOIN messages m ON m.chat=e.chat AND m.id=e.message_id LEFT JOIN message_meta mm ON mm.chat=e.chat AND mm.id=e.message_id WHERE e.chat=? AND e.message_id=?").bind::<Text,_>(chat).bind::<Text,_>(id).load::<AutoRow>(&mut *c)?.pop()};
                 let Some(r)=row else{return Ok(None)};if r.state!=e.state{return Ok(None)}
-                let mut n=auto_notice(&self.bark_name(chat),&r.state,&r.reason,&r.media,&r.incoming,&r.reply,preview);
-                // Reuse the routing judgment, never suppress failure or owner-review notices.
-                if crate::gemini_decisions::enabled()&&r.state=="needs_owner"{
-                    if let Ok(v)=crate::gemini_decisions::attention(self,chat,id){n.urgent=v["interrupt"]==true&&v["priority"]=="high";}
-                }
+                let n=auto_notice(&self.bark_name(chat),&r.state,&r.reason,&r.media,&r.incoming,&r.reply,preview);
                 n
             }
             "bark_call"=>{
@@ -277,8 +273,8 @@ pub async fn run(s:Arc<App>){
     assert!(!b.contains("messaggio sensibile"));
     let hidden=auto_notice("Contatto","accepted","","","messaggio sensibile","risposta sensibile",false).payload("fixture_key");
     assert!(!hidden["body"].as_str().unwrap().contains("sensibile"));
-    let review=auto_notice("Contatto","needs_owner","review_support_unverified","","richiesta verificabile","bozza",true).payload("fixture_key");
-    assert!(review["body"].as_str().unwrap().contains("Risposta non sufficientemente verificata"));
+    let review=auto_notice("Contatto","needs_owner","owner_decision_required","","richiesta verificabile","bozza",true).payload("fixture_key");
+    assert!(review["body"].as_str().unwrap().contains("Serve una tua decisione"));
     assert!(review["body"].as_str().unwrap().contains("richiesta verificabile"));
  }
  #[test]fn a_guardian_incident_reaches_the_phone_in_plain_words(){

@@ -60,7 +60,7 @@ impl Store{
  fn reminder_tick(&self)->Result<usize>{
     let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
     c.transaction::<usize,anyhow::Error,_>(|c|{
-      let rows=sql_query("SELECT id,chat,payload FROM records WHERE kind='work' AND json_extract(payload,'$.state') IN ('open','waiting') AND julianday(json_extract(payload,'$.remind_at'))<=julianday('now') AND NOT EXISTS (SELECT 1 FROM organizer_reminder_seen e WHERE e.work_id=records.id AND e.remind_at=json_extract(records.payload,'$.remind_at')) ORDER BY updated_ms LIMIT 500").load::<Record>(c)?;
+      let rows=sql_query("SELECT id,chat,payload FROM records WHERE kind='work' AND json_extract(payload,'$.state') IN ('open','waiting','snoozed') AND julianday(json_extract(payload,'$.remind_at'))<=julianday('now') AND NOT EXISTS (SELECT 1 FROM organizer_reminder_seen e WHERE e.work_id=records.id AND e.remind_at=json_extract(records.payload,'$.remind_at')) ORDER BY updated_ms LIMIT 500").load::<Record>(c)?;
       let mut emitted=0;
       for r in rows{
         let d:Value=serde_json::from_str(&r.payload)?;let Some(at)=d["remind_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok())else{continue};
@@ -69,7 +69,7 @@ impl Store{
         let id=crate::store::fingerprint("reminder",&json!({"work_id":r.id,"at_ms":at.timestamp_millis()}));
         if d["cancel_on_reply"]==true{
           if let Some(source)=d["source_message_id"].as_str(){
-            let replied=sql_query("SELECT COUNT(*) AS n FROM messages source JOIN messages reply ON reply.chat=source.chat AND reply.own=0 AND CAST(reply.timestamp AS INTEGER)>CAST(source.timestamp AS INTEGER) WHERE source.chat=? AND source.id=? AND source.own<>0").bind::<Text,_>(&r.chat).bind::<Text,_>(source).get_result::<Count>(c)?.n>0;
+            let replied=sql_query("SELECT COUNT(*) AS n FROM messages source JOIN messages reply ON reply.chat=source.chat AND reply.own=0 AND (CASE WHEN CAST(reply.timestamp AS INTEGER)<100000000000 THEN CAST(reply.timestamp AS INTEGER)*1000 ELSE CAST(reply.timestamp AS INTEGER) END)>(CASE WHEN CAST(source.timestamp AS INTEGER)<100000000000 THEN CAST(source.timestamp AS INTEGER)*1000 ELSE CAST(source.timestamp AS INTEGER) END) WHERE source.chat=? AND source.id=? AND source.own<>0").bind::<Text,_>(&r.chat).bind::<Text,_>(source).get_result::<Count>(c)?.n>0;
             if replied{sql_query("INSERT OR IGNORE INTO organizer_events(id,state,created_ms) VALUES(?,'cancelled_by_reply',?)").bind::<Text,_>(&id).bind::<BigInt,_>(now()).execute(c)?;continue}
           }
         }
@@ -211,7 +211,7 @@ pub(crate) fn stage_draft(s:&Arc<App>,self_chat:&str,target:&str,text:&str,fp:&s
 fn spoken_text(content:&str)->Result<String>{
  let spoken=content.split_whitespace().collect::<Vec<_>>().join(" ");
  ensure!(spoken!="[UNINTELLIGIBLE]"&&crate::command_engine::free_text(&spoken),"unintelligible voice note");
- ensure!(!matches!(crate::command_engine::word(&spoken),Some(Word::Send|Word::Delete|Word::Add|Word::Move)),"typed confirmation required");Ok(spoken)
+ ensure!(!matches!(crate::command_engine::word(&spoken),Some(Word::Send|Word::Delete|Word::Add|Word::Move|Word::Confirm)),"typed confirmation required");Ok(spoken)
 }
 /// The whole answer, so that the preview the owner confirms is exactly what was shown.
 pub(crate) fn stage_forget(st:&Store,self_chat:&str,id:&str,lead:&str)->Result<String>{
@@ -223,12 +223,106 @@ pub(crate) fn stage_forget(st:&Store,self_chat:&str,id:&str,lead:&str)->Result<S
  let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim())};
  st.drop_self_preview(self_chat,"change")?;st.stage_self_forget(self_chat,kind,id,&crate::store::fingerprint("memory_forget",&r),&preview)?;Ok(preview)
 }
-/// "Dentista", Thursday at three: shown with what it collides with, saved in the
-/// calendar only after the owner writes "aggiungi".
+const SWITCHED_OFF:&str="Nella pagina Plugin hai scelto di non farmi toccare gli impegni: apri Calendario, cambia «Aggiunge, sposta ed elimina impegni» e richiedimelo.";
+fn day_and_hours(x:chrono::DateTime<chrono_tz::Tz>,y:chrono::DateTime<chrono_tz::Tz>)->String{
+ format!("{} {}{}",crate::companion::weekday(x.date_naive()),x.format("%d/%m/%Y dalle %H:%M"),if x.date_naive()==y.date_naive(){format!(" alle {}",y.format("%H:%M"))}else{format!(" al {}",y.format("%d/%m alle %H:%M"))})
+}
+/// Where Ghost writes, unless the owner names another calendar for that appointment.
+const OWN_CALENDAR:&str="Impegni";
+/// In front of the title of everything Ghost adds, so that the owner tells it at a glance.
+pub(crate) const MARK:&str="👻";
+fn is_own(name:&str)->bool{name.trim().to_lowercase()==OWN_CALENDAR.to_lowercase()}
+/// The calendar the model gave back counts only if the owner really named it.
+fn named<'a>(asked:&'a str,said:&str)->&'a str{if said.to_lowercase().contains(&asked.trim().to_lowercase()){asked}else{""}}
+const TITLE_KEYS:[&str;14]=["text","title","summary","name","event","what","subject","label","content","description","titolo","nome","evento","cosa"];
+const TIME_KEYS:[&str;10]=["at","start","when","datetime","date_time","start_time","starts_at","from","inizio","quando"];
+/// An answer with its fields one level down ("event":{"title":…}) read as if they were on top.
+fn flat(a:&Value)->Value{
+ let mut out=a.clone();
+ for inner in a.as_object().into_iter().flatten().filter_map(|(_,v)|v.as_object()){for (k,v) in inner{if k!="type"&&!v.is_object()&&(out[k].is_null()||out[k]==""||out[k].is_object()){out[k]=v.clone()}}}
+ out
+}
+/// Which fields came back, never what they said: names of our own list, or only how many others.
+pub(crate) fn log_shape(a:&Value){
+ let names=|v:&Value|v.as_object().into_iter().flatten().filter(|(_,v)|!v.is_null()&&*v!="").map(|(k,v)|{let known=TITLE_KEYS.iter().chain(&TIME_KEYS).chain(&["type","hours","place","calendar","person","ref","repeat","date","time","day","data","params"]).any(|x|x==k);format!("{}{}",if known{k.as_str()}else{"other"},if v.is_object(){"{}"}else{""})}).collect::<Vec<_>>();
+ println!("v20_event_shape {}",json!({"fields":names(a),"inside":names(&flat(a)).len()}));
+}
+/// The fields of an appointment under the names models give them, or as they told them in
+/// `say`, with the day and the hour the owner typed when none that can be read came back.
+pub(crate) fn event_fields(a:&Value,said:&str,say:&str,now:i64,tz:chrono_tz::Tz)->Value{
+ let mut a=flat(a);
+ let text=|a:&Value,k:&str|a[k].as_str().map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned);
+ let title=TITLE_KEYS.iter().find_map(|k|text(&a,k)).or_else(||{let (_,rest)=say.split_once('«')?;let (t,_)=rest.split_once('»')?;(!t.trim().is_empty()&&t.chars().count()<=80).then(||t.trim().to_owned())});
+ if let Some(t)=title{a["text"]=json!(t)}
+ let day=["date","day","data"].iter().find_map(|k|text(&a,k));let hour=["time","hour","ora"].iter().find_map(|k|text(&a,k));
+ let mut times=TIME_KEYS.iter().filter_map(|k|text(&a,k)).collect::<Vec<_>>();
+ if let (Some(d),Some(h))=(day,hour){times.push(format!("{d}T{h}"))}
+ let read=|t:&String|crate::companion::future_time(t,now,tz);
+ if times.iter().all(|t|read(t).is_err_and(|e|e.to_string()!="time past")){times.extend(crate::companion::said_time(said,now,tz))}
+ if let Some(t)=times.iter().find(|t|read(t).is_ok()).or_else(||times.iter().find(|t|read(t).is_err_and(|e|e.to_string()=="time past"))).or(times.first()).cloned(){a["at"]=json!(t)}
+ a
+}
+/// A title is never worth a question: what was kept from the request before, the person, or
+/// a plain word the owner can change.
+fn with_title(st:&Store,a:&Value,now:i64)->Value{
+ let mut a=a.clone();
+ if a["text"].as_str().is_none_or(|t|t.trim().is_empty()){
+  let kept=st.dash_setting("event_title").ok().filter(|v|v["at_ms"].as_i64().is_some_and(|t|now-t<15*60_000)).and_then(|v|v["text"].as_str().map(str::to_owned));
+  a["text"]=json!(kept.or_else(||a["person"].as_str().map(str::trim).filter(|p|!p.is_empty()).map(|p|format!("Impegno con {p}"))).unwrap_or_else(||"Impegno".into()));
+ }
+ a
+}
+pub(crate) fn event_problem(e:&anyhow::Error)->&'static str{match e.to_string().as_str(){"time missing"=>"no_time","time unreadable"=>"time_unreadable","time past"=>"time_past","invalid event title"=>"no_title",_=>"other"}}
+/// The calendars to try: the one named and no other, else Ghost's own, else the last one that
+/// took an appointment and then the rest. Not every iCloud list accepts appointments.
+fn calendars_to_try(all:&[(String,String)],asked:&str,last:Option<&str>)->Vec<(String,String)>{
+ let Some(first)=pick_calendar(all,asked,last)else{return vec![]};
+ if first.1.to_lowercase()==asked.trim().to_lowercase()&&!asked.trim().is_empty(){return vec![first]}
+ if is_own(&first.1){return vec![first]}
+ std::iter::once(first.clone()).chain(all.iter().filter(|c|**c!=first).cloned()).collect()
+}
+/// "Dentista", Thursday at three, asked by the owner: it goes in the calendar at once, and
+/// the answer says where and what it collides with. No page to open and no word to repeat.
+pub(crate) async fn add_event(s:&Arc<App>,a:&Value,said:&str,lead:&str)->Result<String>{
+ let tz=crate::companion::zone(&s.store);let mut why="";let a=&with_title(&s.store,a,now());
+ let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim().chars().take(800).collect::<String>())};
+ let log=|code:&'static str|crate::ops_log::emit("calendar","event_add",code,1,0);
+ if !crate::plugins::owner_may_book(&s.store){log("switched_off");return Ok(join(SWITCHED_OFF))}
+ let Ok((title,from,to))=event_times(a,now(),tz).inspect_err(|e|{log(event_problem(e));why=event_problem(e);})else{
+  // The answer may bring only the day and the hour: the title waits for it.
+  if a["text"]!="Impegno"&&why!="no_title"{let _=s.store.dash_save("event_title",&json!({"text":a["text"],"at_ms":now()}));}
+  return Ok(join(match why{"time_past"=>"Quell'ora è già passata, quindi non l'ho segnato: dimmi il giorno giusto.","no_title"=>"Con quel titolo non lo segno: è troppo lungo o sembra contenere un codice. Dimmene uno più breve.",_=>"Per segnarlo mi servono il giorno e l'ora."}))};
+ let order=crate::calendar::writable(&s.calendar).await.map(|l|calendars_to_try(&l,named(a["calendar"].as_str().unwrap_or(""),said),s.store.dash_setting("event_calendar").ok().as_ref().and_then(Value::as_str))).unwrap_or_default();
+ if order.is_empty(){log("no_calendar");return Ok(join("Non riesco ad aprire il calendario iCloud: controllalo nella pagina Plugin."))}
+ let (x,y)=(from.with_timezone(&tz),to.with_timezone(&tz));
+ let elsewhere=if named(a["calendar"].as_str().unwrap_or(""),said).is_empty()&&!is_own(&order[0].1){format!("\nNon vedo il calendario «{OWN_CALENDAR}» tra quelli scelti nella pagina Plugin: selezionalo lì e userò sempre quello.")}else{String::new()};
+ // Read before writing, or the new appointment would collide with itself.
+ let with=crate::calendar::titles_between(&crate::calendar::private_agenda(&s.calendar).await,&x.format("%Y-%m-%d %H:%M").to_string(),&y.format("%Y-%m-%d %H:%M").to_string());
+ let place=a["place"].as_str().unwrap_or("").trim().chars().take(200).collect::<String>();
+ for (alias,name) in order{
+  let saved=s.store.save_record("meeting",None,json!({"title":title,"start":from.to_rfc3339(),"end":to.to_rfc3339(),"place":place,"state":"confirmed","calendar_alias":alias}))?;
+  let id=saved["record_id"].as_str().context("meeting ID")?;
+  let done=crate::calendar::book_for_owner(s,&s.store.record("meeting",id)?,&alias).await;
+  match done.as_ref().map(|v|v["state"].as_str().unwrap_or("")){
+   Ok("accepted")=>{
+    let _=s.store.save_record("meeting",Some(id),json!({"external_event_id":done?["external_event_id"],"calendar_alias":alias,"calendar_provider":"icloud"}));
+    let _=s.store.dash_save("event_calendar",&json!(alias));let _=s.store.dash_save("event_title",&Value::Null);
+    return Ok(join(&format!("✓ Aggiunto al calendario{}: «{MARK} {title}», {}{}.{}{elsewhere}\nSe è sbagliato dimmi di spostarlo o di toglierlo.",if name.is_empty(){String::new()}else{format!(" «{name}»")},day_and_hours(x,y),if place.is_empty(){String::new()}else{format!(", {place}")},if with.is_empty(){String::new()}else{format!("\nAttenzione: in quell'ora hai già {with}.")})))
+   }
+   // Not in this calendar: the note goes back to being an idea and the next one is tried.
+   Ok("failed")=>{let _=s.store.save_record("meeting",Some(id),json!({"state":"proposed"}));}
+   Ok(_)=>{let _=s.store.save_record("meeting",Some(id),json!({"state":"proposed"}));return Ok(join("✗ Non so se il calendario l'ha salvato, quindi non riprovo: controlla prima lì."))}
+   Err(e)=>{let _=s.store.save_record("meeting",Some(id),json!({"state":"proposed"}));log(if e.to_string()=="credentials missing"{"no_credentials"}else{"error"});return Ok(join("✗ Non sono riuscito ad aggiungerlo: iCloud non risponde o va ricollegato dalla pagina Plugin."))}
+  }
+ }
+ Ok(join("✗ Nessuno dei calendari che hai scelto accetta nuovi impegni: nella pagina Plugin controlla quali calendari sono selezionati."))
+}
+/// Ghost's own idea, never the owner's request: shown with what it collides with, saved
+/// in the calendar only after the owner writes "aggiungi".
 pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->Result<String>{
  let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim())};
- if !crate::plugins::may_book(&s.store){return Ok(join("Per aggiungere impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge, sposta ed elimina impegni: Dopo il tuo ok»."))}
- let Ok((title,from,to))=event_times(a,now())else{return Ok(join("Per segnarlo mi servono il titolo, il giorno e l'ora."))};
+ if !crate::plugins::may_book(&s.store){return Ok(join("Per aggiungere impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge, sposta ed elimina impegni: Anche su mia proposta, dopo il tuo ok»."))}
+ let Ok((title,from,to))=event_times(a,now(),crate::companion::zone(&s.store))else{return Ok(join("Per segnarlo mi servono il titolo, il giorno e l'ora."))};
  let Some((alias,name))=crate::calendar::writable(&s.calendar).await.ok().and_then(|l|pick_calendar(&l,a["calendar"].as_str().unwrap_or(""),s.store.dash_setting("event_calendar").ok().as_ref().and_then(Value::as_str)))else{return Ok(join("Non riesco ad aprire il calendario iCloud: controllalo nella pagina Plugin."))};
  let Ok(busy)=crate::calendar::availability(&s.calendar,from.to_utc(),to.to_utc()).await else{return Ok(join("Non riesco a controllare se in quell'ora sei libero, quindi non lo segno. Riprova tra poco."))};
  let taken=busy["busy"].as_array().is_some_and(|b|!b.is_empty());
@@ -236,7 +330,7 @@ pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->
  let place=a["place"].as_str().unwrap_or("").trim().chars().take(200).collect::<String>();
  let saved=s.store.save_record("meeting",None,json!({"title":title,"start":from.to_rfc3339(),"end":to.to_rfc3339(),"place":place,"state":"proposed","calendar_alias":alias,"overlap_shown":taken}))?;
  let clash=if taken{let with=crate::calendar::titles_between(&crate::calendar::private_agenda(&s.calendar).await,&x.format("%Y-%m-%d %H:%M").to_string(),&y.format("%Y-%m-%d %H:%M").to_string());if with.is_empty(){"\nAttenzione: in quell'ora risulti già occupato.".into()}else{format!("\nAttenzione: in quell'ora hai già {with}.")}}else{String::new()};
- let ask=format!("Aggiungo al calendario{}:\n«{title}», {} {}{}{}{clash}\nScrivi aggiungi per confermare, oppure dimmi cosa cambiare.",if name.is_empty(){String::new()}else{format!(" «{name}»")},crate::companion::weekday(x.date_naive()),x.format("%d/%m/%Y dalle %H:%M"),if x.date_naive()==y.date_naive(){format!(" alle {}",y.format("%H:%M"))}else{format!(" al {}",y.format("%d/%m alle %H:%M"))},if place.is_empty(){String::new()}else{format!(", {place}")});
+ let ask=format!("Aggiungo al calendario{}:\n«{title}», {}{}{clash}\nScrivi aggiungi per confermare, oppure dimmi cosa cambiare.",if name.is_empty(){String::new()}else{format!(" «{name}»")},day_and_hours(x,y),if place.is_empty(){String::new()}else{format!(", {place}")});
  let preview=if lead.trim().is_empty(){ask}else{format!("{}\n\n{ask}",lead.trim().chars().take(800).collect::<String>())};
  s.store.stage_self_event(self_chat,"event",&event_item(&saved),&preview)?;Ok(preview)
 }
@@ -244,7 +338,7 @@ pub(crate) async fn stage_event(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->
 /// done only after the owner writes "sposta" or "elimina".
 pub(crate) async fn stage_change(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)->Result<String>{
  let join=|text:&str|if lead.trim().is_empty(){text.to_owned()}else{format!("{}\n\n{text}",lead.trim().chars().take(800).collect::<String>())};
- if !crate::plugins::may_book(&s.store){return Ok(join("Per cambiare gli impegni mi serve il permesso: nella pagina Plugin apri Calendario e scegli «Aggiunge, sposta ed elimina impegni: Dopo il tuo ok»."))}
+ if !crate::plugins::owner_may_book(&s.store){return Ok(join(SWITCHED_OFF))}
  let e=match crate::calendar::find(&s.calendar,a["ref"].as_str().unwrap_or("")).await{Ok(e)=>e,Err(e)=>return Ok(join(match e.to_string().as_str(){
   "event repeats"=>"Questo impegno si ripete: per non toccare tutta la serie cambialo tu dal calendario.",
   "event has guests"=>"A questo impegno ci sono altri invitati e il calendario li avviserebbe: cambialo tu da lì.",
@@ -252,7 +346,7 @@ pub(crate) async fn stage_change(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)-
   _=>"Non riesco ad aprire quell'impegno nel calendario: riprova tra poco."}))};
  let tz=crate::companion::zone(&s.store);
  let delete=a["type"]=="delete_event";
- let (from,to)=if delete{(e.from,e.to)}else{match new_time(a,&e,now()){Ok(t)=>t,Err(_)=>return Ok(join("Per spostarlo mi servono il nuovo giorno e la nuova ora."))}};
+ let (from,to)=if delete{(e.from,e.to)}else{match new_time(a,&e,now(),tz){Ok(t)=>t,Err(_)=>return Ok(join("Per spostarlo mi servono il nuovo giorno e la nuova ora."))}};
  let old=span(e.from,e.to,e.all_day,tz);
  let ask=if delete{format!("Elimino dal calendario:\n«{}», {old}\nScrivi elimina per confermare.",e.title)}else{
   let Ok(busy)=crate::calendar::availability(&s.calendar,from,to).await else{return Ok(join("Non riesco a controllare se in quell'ora sei libero, quindi non lo sposto. Riprova tra poco."))};
@@ -274,16 +368,16 @@ pub(crate) async fn stage_change(s:&Arc<App>,self_chat:&str,a:&Value,lead:&str)-
 fn change_item(plan:&Value)->String{format!("{}:{}",plan["kind"].as_str().unwrap_or(""),plan["id"].as_str().unwrap_or(""))}
 fn waits_for(st:&Store,self_chat:&str,kind:&str)->Result<bool>{Ok(st.pending_self_event(self_chat,"change")?.is_some_and(|i|i.split(':').next()==Some(kind)))}
 /// As long as before unless the owner says how long; a whole day moves by whole days.
-fn new_time(a:&Value,e:&crate::calendar::Kept,now:i64)->Result<(chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>{
+fn new_time(a:&Value,e:&crate::calendar::Kept,now:i64,tz:chrono_tz::Tz)->Result<(chrono::DateTime<chrono::Utc>,chrono::DateTime<chrono::Utc>)>{
  use chrono::TimeZone;
- let at=chrono::DateTime::parse_from_rfc3339(a["at"].as_str().unwrap_or("").trim())?;
+ let at=crate::companion::read_time(a["at"].as_str().unwrap_or(""),tz).context("time unreadable")?;
  if e.all_day{
   let rome=chrono_tz::Europe::Rome;let day=|t:chrono::DateTime<chrono::Utc>|t.with_timezone(&rome).date_naive();
   let midnight=|d:chrono::NaiveDate|rome.from_local_datetime(&d.and_hms_opt(0,0,0).unwrap()).earliest().map(|t|t.to_utc()).context("ambiguous time");
   let first=at.date_naive();ensure!(first>=day(chrono::DateTime::from_timestamp_millis(now).context("time")?),"invalid event day");
   return Ok((midnight(first)?,midnight(first+(day(e.to)-day(e.from)))?))
  }
- let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now)?.to_utc();
+ let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now,tz)?.to_utc();
  let long=match a["hours"].as_f64().filter(|h|*h>0.0){Some(h)=>{ensure!(h<=24.0*14.0,"invalid event length");chrono::Duration::minutes((h*60.0).round().max(5.0) as i64)},None=>e.to-e.from};
  Ok((from,from+long))
 }
@@ -317,17 +411,17 @@ async fn confirm_change(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
 const CHANGED_EVENT:&str="Nel frattempo l'impegno è cambiato nel calendario, quindi non l'ho toccato. Se lo vuoi ancora, chiedimelo di nuovo.";
 fn event_item(r:&Value)->String{format!("{}:{}",r["record_id"].as_str().unwrap_or(""),r["updated_ms"])}
 /// Title, start and end. An hour long when the owner does not say.
-fn event_times(a:&Value,now:i64)->Result<(String,chrono::DateTime<chrono::FixedOffset>,chrono::DateTime<chrono::FixedOffset>)>{
+pub(crate) fn event_times(a:&Value,now:i64,tz:chrono_tz::Tz)->Result<(String,chrono::DateTime<chrono::FixedOffset>,chrono::DateTime<chrono::FixedOffset>)>{
  let title=a["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
  ensure!(!title.is_empty()&&title.len()<=200&&!crate::memory_backfill::credential_hint(&title),"invalid event title");
- let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now)?;
+ let from=crate::companion::future_time(a["at"].as_str().unwrap_or(""),now,tz)?;
  let hours=a["hours"].as_f64().filter(|h|*h>0.0).unwrap_or(1.0);ensure!(hours<=24.0*14.0,"invalid event length");
  Ok((title,from,from+chrono::Duration::minutes((hours*60.0).round().max(5.0) as i64)))
 }
-/// The one the owner named, else the last one used, else the first.
+/// The one the owner named, else Ghost's own, else the last one used, else the first.
 fn pick_calendar(all:&[(String,String)],asked:&str,last:Option<&str>)->Option<(String,String)>{
  let asked=asked.trim().to_lowercase();
- all.iter().find(|(_,n)|!asked.is_empty()&&n.to_lowercase()==asked).or_else(||all.iter().find(|(a,_)|Some(a.as_str())==last)).or_else(||all.first()).cloned()
+ all.iter().find(|(_,n)|!asked.is_empty()&&n.to_lowercase()==asked).or_else(||all.iter().find(|(_,n)|is_own(n))).or_else(||all.iter().find(|(a,_)|Some(a.as_str())==last)).or_else(||all.first()).cloned()
 }
 async fn confirm_event(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
  let Some(item)=s.store.pending_self_event(&j.chat,"event")?else{return Ok(None)};
@@ -350,7 +444,7 @@ async fn confirm_event(s:&Arc<App>,j:&SelfJob)->Result<Option<String>>{
 }
 /// The words that need no model. None: the message is ordinary language.
 async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
- if j.group.is_some()&&matches!(crate::command_engine::word(text),Some(Word::Send|Word::Delete|Word::Add|Word::Move)){return Ok(Some("Le conferme valgono solo qui, non dai gruppi: scrivimi in questa chat «invia», «aggiungi», «sposta» o «elimina».".into()))}
+ if j.group.is_some()&&matches!(crate::command_engine::word(text),Some(Word::Send|Word::Delete|Word::Add|Word::Move|Word::Confirm)){return Ok(Some("Le conferme valgono solo qui, non dai gruppi: scrivimi in questa chat «invia», «aggiungi», «sposta», «elimina» o «conferma».".into()))}
  Ok(Some(match crate::command_engine::word(text){
   Some(Word::Send)=>confirm_draft(s,j).await?,
   Some(Word::Delete) if waits_for(&s.store,&j.chat,"delete")?=>return confirm_change(s,j).await,
@@ -363,6 +457,7 @@ async fn exact_word(s:&Arc<App>,j:&SelfJob,text:&str)->Result<Option<String>>{
    ensure!(s.store.forget_record_checked(&kind,&id,Some(&revision))?["deleted"]==true,"memory not deleted");"Ricordo eliminato.".into()
   },
   Some(Word::Add)=>return confirm_event(s,j).await,
+  Some(Word::Confirm)=>return crate::actions::confirm(s,j).await,
   // Pause stops every message, this chat included: the notice goes to the phone.
   Some(Word::Pause)=>{s.store.set_pause(true)?;s.store.clear_self_focus(&j.chat,None)?;let _=s.store.companion_notice("Sono in pausa. Scrivimi «riprendi» per farmi ripartire.");"Sono in pausa.".into()},
   Some(Word::Resume)=>if s.store.pause()?{s.store.set_pause(false)?;"Eccomi, riprendo. Rispondo solo nelle chat dove mi avevi già autorizzato.".into()}else{"Sono già attivo. Se vuoi che riprenda con una persona, scrivimi «riprendi con» e il nome.".into()},
@@ -403,6 +498,7 @@ fn addressed(st:&Store,j:&SelfJob)->Result<bool>{
   Some(Word::Delete)=>st.pending_self_forget(&j.chat)?.is_some()||waits_for(st,&j.chat,"delete")?,
   Some(Word::Move)=>waits_for(st,&j.chat,"move")?,
   Some(Word::Add)=>st.pending_self_event(&j.chat,"event")?.is_some(),
+  Some(Word::Confirm)=>st.pending_self_event(&j.chat,"app")?.is_some(),
   _=>false
  })
 }
@@ -459,9 +555,9 @@ let v=save_work(&s,&json!({"record_id":id,"changes":{"remind_at":"2099-01-01T07:
 assert!(save_work(&s,&json!({"record_id":id,"changes":{"remind_at":null}})).unwrap()["data"]["repeat"].is_null());}
 #[test]fn a_moved_event_keeps_its_length_and_elimina_means_the_last_thing_shown(){
 let e=|from:&str,to:&str,all_day:bool|crate::calendar::Kept::sample(from,to,all_day);let n=chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z").unwrap().timestamp_millis();
-let (a,b)=new_time(&json!({"at":"2027-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n).unwrap();assert_eq!(span(a,b,false,chrono_tz::Europe::Rome),"sabato 09/01/2027 dalle 16:00 alle 17:30");
-let (a,b)=new_time(&json!({"at":"2027-03-28T10:00:00+02:00"}),&e("2027-01-07T23:00:00Z","2027-01-08T23:00:00Z",true),n).unwrap();assert_eq!(span(a,b,true,chrono_tz::Europe::Rome),"domenica 28/03/2027, tutto il giorno");
-assert!(new_time(&json!({"at":"2020-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n).is_err());
+let (a,b)=new_time(&json!({"at":"2027-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n,chrono_tz::Europe::Rome).unwrap();assert_eq!(span(a,b,false,chrono_tz::Europe::Rome),"sabato 09/01/2027 dalle 16:00 alle 17:30");
+let (a,b)=new_time(&json!({"at":"2027-03-28T10:00:00+02:00"}),&e("2027-01-07T23:00:00Z","2027-01-08T23:00:00Z",true),n,chrono_tz::Europe::Rome).unwrap();assert_eq!(span(a,b,true,chrono_tz::Europe::Rome),"domenica 28/03/2027, tutto il giorno");
+assert!(new_time(&json!({"at":"2020-01-09T16:00:00+01:00"}),&e("2027-01-08T14:00:00Z","2027-01-08T15:30:00Z",false),n,chrono_tz::Europe::Rome).is_err());
 let s=Store::open(std::path::Path::new(":memory:")).unwrap();let r=s.save_record("memory",None,json!({"text":"Preferisce il treno"})).unwrap();let me="123@lid";
 s.stage_self_event(me,"change","delete:1","anteprima").unwrap();assert!(waits_for(&s,me,"delete").unwrap()&&!waits_for(&s,me,"move").unwrap());
 stage_forget(&s,me,r["record_id"].as_str().unwrap(),"").unwrap();assert!(!waits_for(&s,me,"delete").unwrap()&&s.pending_self_forget(me).unwrap().is_some());
@@ -496,9 +592,28 @@ assert!(!s.take_self_event("123@lid","event",&item,now()+1000).unwrap());s.self_
 assert!(!s.take_self_event("123@lid","event","altro:1",now()+1000).unwrap()&&!s.take_self_event("123@lid","event",&item,now()-1000).unwrap());
 assert!(s.take_self_event("123@lid","event",&item,now()+1000).unwrap()&&s.pending_self_event("123@lid","event").unwrap().is_none());}
 #[test]fn an_event_needs_a_title_and_a_future_time(){let t=now();let at=chrono::DateTime::from_timestamp_millis(t+86_400_000).unwrap().to_rfc3339();
-let (title,a,b)=event_times(&json!({"text":" Dentista ","at":at}),t).unwrap();assert_eq!((title.as_str(),(b-a).num_minutes()),("Dentista",60));
-assert_eq!(event_times(&json!({"text":"Corso","at":at,"hours":1.5}),t).map(|(_,a,b)|(b-a).num_minutes()).unwrap(),90);
-for bad in [json!({"text":"","at":at}),json!({"text":"Dentista","at":"giovedì"}),json!({"text":"Dentista","at":"2020-01-01T10:00:00+01:00"}),json!({"text":"Dentista","at":at,"hours":9999})]{assert!(event_times(&bad,t).is_err(),"{bad}");}}
+let (title,a,b)=event_times(&json!({"text":" Dentista ","at":at}),t,chrono_tz::Europe::Rome).unwrap();assert_eq!((title.as_str(),(b-a).num_minutes()),("Dentista",60));
+assert_eq!(event_times(&json!({"text":"Corso","at":at,"hours":1.5}),t,chrono_tz::Europe::Rome).map(|(_,a,b)|(b-a).num_minutes()).unwrap(),90);
+for bad in [json!({"text":"","at":at}),json!({"text":"Dentista","at":"giovedì"}),json!({"text":"Dentista","at":"2020-01-01T10:00:00+01:00"}),json!({"text":"Dentista","at":at,"hours":9999})]{assert!(event_times(&bad,t,chrono_tz::Europe::Rome).is_err(),"{bad}");}}
+#[test]fn what_the_owner_typed_fills_what_the_model_left_out(){let tz=chrono_tz::Europe::Rome;let at=chrono::DateTime::parse_from_rfc3339("2026-12-30T07:39:00+01:00").unwrap().timestamp_millis();
+let got=|a:Value,said:&str|event_times(&event_fields(&a,said,"",at,tz),at,tz).map(|(t,x,_)|(t,x.to_rfc3339())).map_err(|e|event_problem(&e));
+let ten=Ok(("Alcol".to_owned(),"2026-12-30T10:00:00+01:00".to_owned()));
+assert_eq!(got(json!({"text":"Alcol","at":"2026-12-30T10:00:00"}),"Alcol, oggi, 10"),ten);
+assert_eq!(got(json!({"title":"Alcol","start":"2026-12-30 10:00"}),"Aggiungi"),ten);
+assert_eq!(got(json!({"text":"Alcol"}),"AGGIUNGI L’EVENTO ALCOL ALLE 10 DI OGGI"),ten);
+assert_eq!(got(json!({"text":"Alcol"}),"Aggiungi"),Err("no_time"));assert_eq!(got(json!({"at":"2026-12-30T10:00:00"}),"Aggiungi"),Err("no_title"));assert_eq!(got(json!({"text":"Alcol","at":"2026-12-30T06:00:00"}),"oggi alle 6"),Err("time_past"));}
+#[test]fn an_event_keeps_its_title_however_it_comes_back(){let tz=chrono_tz::Europe::Rome;let at=chrono::DateTime::parse_from_rfc3339("2026-12-30T09:03:00+01:00").unwrap().timestamp_millis();
+for (a,say) in [(json!({"type":"event","event":{"title":"Alcol","start":"2026-12-30T10:00:00+01:00"}}),""),(json!({"type":"event","text":"","at":"","titolo":"Alcol","date":"2026-12-30","time":"10:00"}),""),(json!({"type":"event","text":"","at":"2026-12-30T10:00"}),"Ok, «Alcol» alle 10 da Angelica, un'ora."),(json!({"type":"event","event":"Alcol","params":{"when":"2026-12-30 10:00"}}),"")]{
+let e=event_fields(&a,"Segna in calendario quello che avevamo detto con Angelica",say,at,tz);let (t,x,_)=event_times(&e,at,tz).unwrap();assert_eq!((t.as_str(),x.to_rfc3339().as_str()),("Alcol","2026-12-30T10:00:00+01:00"),"{a}");}
+let s=Store::open(std::path::Path::new(":memory:")).unwrap();let named=|a:Value|with_title(&s,&a,at)["text"].as_str().unwrap().to_owned();
+assert_eq!(named(json!({"person":"Angelica"})),"Impegno con Angelica");assert_eq!(named(json!({})),"Impegno");
+s.dash_save("event_title",&json!({"text":"Alcol","at_ms":at-60_000})).unwrap();assert_eq!(named(json!({"person":"Angelica"})),"Alcol");assert_eq!(named(json!({"text":"Cena"})),"Cena");}
+#[test]fn ghost_writes_in_its_own_calendar_unless_the_owner_names_another(){let l=[("a".to_owned(),"Casa".to_owned()),("b".to_owned(),"impegni".to_owned()),("c".to_owned(),"Scuola".to_owned())];
+let to=|asked:&str,said:&str|calendars_to_try(&l,named(asked,said),Some("a")).into_iter().map(|c|c.1).collect::<Vec<_>>();
+assert_eq!(to("","segna dentista domani alle 10"),["impegni"]);assert_eq!(to("Scuola","segna verifica domani alle 10"),["impegni"]);assert_eq!(to("Scuola","segna verifica nel calendario scuola"),["Scuola"]);}
+#[test]fn a_calendar_that_refuses_gives_way_to_the_next_unless_it_was_named(){let l=[("cal_a".to_owned(),"Promemoria".to_owned()),("cal_b".to_owned(),"Casa".to_owned()),("cal_c".to_owned(),"Scuola".to_owned())];
+let names=|asked:&str,last:Option<&str>|calendars_to_try(&l,asked,last).into_iter().map(|c|c.1).collect::<Vec<_>>();
+assert_eq!(names("",None),["Promemoria","Casa","Scuola"]);assert_eq!(names("",Some("cal_b")),["Casa","Promemoria","Scuola"]);assert_eq!(names(" scuola ",Some("cal_b")),["Scuola"]);assert!(calendars_to_try(&[],"",None).is_empty());}
 #[test]fn the_calendar_is_the_one_named_or_the_last_used(){let l=[("cal_a".to_owned(),"Casa".to_owned()),("cal_b".to_owned(),"Scuola".to_owned())];let p=|asked:&str,last:Option<&str>|pick_calendar(&l,asked,last).unwrap().1;
 assert_eq!([p("scuola",None),p("",Some("cal_b")),p("Lavoro",None),p("casa",Some("cal_b"))],["Scuola","Scuola","Casa","Casa"]);assert!(pick_calendar(&[],"casa",None).is_none());}
 #[test]fn a_memory_goes_only_after_the_shown_text_is_confirmed(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let r=s.save_record("memory",None,json!({"text":"Preferisce il treno","confirmed_by_user":true,"shareable":false,"origin":"owner_chat","subject":"owner"})).unwrap();let id=r["record_id"].as_str().unwrap();

@@ -11,7 +11,7 @@ use std::{collections::BTreeMap,sync::{OnceLock,RwLock},env::VarError,time::Dura
 /// The Bark key's name in the vault: saved rows are found and decrypted by it, so it keeps
 /// its old spelling. The server variable has the new one, see `environment`.
 pub(crate) const BARK:&str="WACOPILOT_BARK_DEVICE_KEY";
-const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),(BARK,"Bark"),("RESEND","Resend"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth"),(crate::guardian::claude::NAME,"Claude")];
+const NAMES:&[(&str,&str)]=&[("GEMINI_API_KEY","Gemini"),("OPENROUTER_API_KEY","OpenRouter"),(BARK,"Bark"),("RESEND","Resend"),("ICLOUD_CALENDAR","Calendario iCloud"),("ICLOUD_CONTACTS","Rubrica iCloud"),("GOOGLE_OAUTH","Google OAuth"),(crate::guardian::claude::NAME,"Claude"),(crate::external_backup::R2,"Cloudflare R2")];
 // Key derivation: changing this text makes every saved credential unreadable.
 const DOMAIN:&[u8]=b"bea-v18-credential-vault-derive-1";
 #[derive(Clone,QueryableByName)]struct Row{
@@ -23,14 +23,19 @@ const DOMAIN:&[u8]=b"bea-v18-credential-vault-derive-1";
 }
 struct Vault{keys:BTreeMap<String,[u8;32]>,active:Option<String>,rows:RwLock<BTreeMap<String,Row>>}
 static VAULT:OnceLock<Vault>=OnceLock::new();
-pub(crate) fn allowed(name:&str)->bool{NAMES.iter().any(|(n,_)|*n==name)}
+/// Secrets of the things the owner adds: the prefix and an id of ours. A plugin may have
+/// several, one for each setting: extensions.rs says which exist.
+pub(crate) const MCP:&str="MCP:";
+fn added(name:&str)->bool{[(MCP,"-"),(crate::extensions::SECRET,"-_:")].iter().any(|(p,more)|name.strip_prefix(p).is_some_and(|id|(1..=90).contains(&id.len())&&id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||more.as_bytes().contains(&b))))}
+pub(crate) fn allowed(name:&str)->bool{NAMES.iter().any(|(n,_)|*n==name)||added(name)}
 fn apple_pair(name:&str)->bool{matches!(name,"ICLOUD_CALENDAR"|"ICLOUD_CONTACTS")}
-pub fn paired(name:&str)->bool{apple_pair(name)||matches!(name,"GOOGLE_OAUTH"|"RESEND"|crate::guardian::claude::NAME)}
-fn legacy_pair(name:&str)->Option<(String,String)>{if matches!(name,"RESEND"|crate::guardian::claude::NAME){return None}if name=="GOOGLE_OAUTH"{return Some((std::env::var("GOOGLE_OAUTH_CLIENT_ID").ok()?,std::env::var("GOOGLE_OAUTH_CLIENT_SECRET").ok()?))}Some((std::env::var(format!("{name}_USER")).ok()?,std::env::var(format!("{name}_APP_PASSWORD")).ok()?))}
+pub fn paired(name:&str)->bool{apple_pair(name)||matches!(name,"GOOGLE_OAUTH"|"RESEND"|crate::guardian::claude::NAME|crate::external_backup::R2)}
+fn legacy_pair(name:&str)->Option<(String,String)>{if matches!(name,"RESEND"|crate::guardian::claude::NAME|crate::external_backup::R2){return None}if name=="GOOGLE_OAUTH"{return Some((std::env::var("GOOGLE_OAUTH_CLIENT_ID").ok()?,std::env::var("GOOGLE_OAUTH_CLIENT_SECRET").ok()?))}Some((std::env::var(format!("{name}_USER")).ok()?,std::env::var(format!("{name}_APP_PASSWORD")).ok()?))}
 fn decode_pair(raw:&str)->Result<(String,String)>{let v:Value=serde_json::from_str(raw)?;let u=v["user"].as_str().context("missing account")?;let p=v["password"].as_str().context("missing app password")?;ensure!((3..=320).contains(&u.len())&&u.contains('@')&&u.bytes().all(|b|b.is_ascii_graphic())&&(8..=256).contains(&p.len())&&p.bytes().all(|b|b.is_ascii_graphic()),"invalid iCloud credentials");Ok((u.to_owned(),p.to_owned()))}
 #[cfg(test)]
 pub fn encode_pair(user:&str,password:&str)->Result<String>{let s=json!({"user":user.trim(),"password":password}).to_string();decode_pair(&s)?;Ok(s)}
 fn decode_named(name:&str,raw:&str)->Result<(String,String)>{
+ if name==crate::external_backup::R2{let v:Value=serde_json::from_str(raw)?;let (address,id)=crate::external_backup::r2_account(v["user"].as_str().context("missing R2 account")?)?;let secret=v["password"].as_str().context("missing R2 secret")?;ensure!((16..=128).contains(&secret.len())&&secret.bytes().all(|b|b.is_ascii_alphanumeric()),"invalid R2 secret");return Ok((format!("{address} {id}"),secret.to_owned()))}
  if name==crate::guardian::claude::NAME{let v:Value=serde_json::from_str(raw)?;let id=crate::guardian::claude::routine(v["user"].as_str().context("missing routine")?)?;let token=v["password"].as_str().context("missing token")?;ensure!(token.starts_with("sk-ant-")&&token.len()<=512&&token.bytes().all(|b|b.is_ascii_graphic()),"invalid Claude token");return Ok((id,token.to_owned()))}
  if name=="RESEND"{let (to,key)=decode_pair(raw)?;ensure!(key.starts_with("re_"),"invalid Resend key");return Ok((to,key))}if name!="GOOGLE_OAUTH"{return decode_pair(raw)}let v:Value=serde_json::from_str(raw)?;let id=v["user"].as_str().context("missing client id")?;let secret=v["password"].as_str().context("missing client secret")?;ensure!(id.len()<=320&&id.ends_with(".apps.googleusercontent.com")&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b".-_".contains(&b))&&(8..=512).contains(&secret.len())&&secret.bytes().all(|b|b.is_ascii_graphic()),"invalid OAuth client");Ok((id.to_owned(),secret.to_owned()))}
 pub fn encode_named(name:&str,user:&str,password:&str)->Result<String>{ensure!(paired(name),"unsupported account");let s=json!({"user":user.trim(),"password":password}).to_string();decode_named(name,&s)?;Ok(s)}
@@ -94,6 +99,7 @@ pub fn status()->Value{
 }
 fn valid(name:&str,value:&str)->bool{
  if paired(name){return decode_named(name,value).is_ok()}
+ if added(name){return (1..=8192).contains(&value.len())&&!value.chars().any(char::is_control)}
  allowed(name)&&value.len()>=8&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic())&&(name!=BARK||(value.len()<=256&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')))
 }
 pub async fn verify(name:&str,value:&str)->Result<Value>{
@@ -133,10 +139,17 @@ pub(crate) fn save(st:&Store,name:&str,value:Option<&str>,expected:i64,owner:&cr
  })?;
  rows.insert(name.into(),row);drop(rows);drop(c);Ok(status())
 }
+/// Takes away every secret whose name starts so: the plugin is gone, or no longer the same.
+pub(crate) fn forget(st:&Store,prefix:&str)->Result<()>{
+ ensure!(prefix.starts_with(crate::extensions::SECRET),"invalid credential");
+ let mut c=st.0.lock()?;
+ sql_query("DELETE FROM v18_credentials WHERE substr(name,1,length(?))=?").bind::<Text,_>(prefix).bind::<Text,_>(prefix).execute(&mut *c)?;
+ if let Some(v)=VAULT.get(){v.rows.write().map_err(|_|anyhow::anyhow!("vault unavailable"))?.retain(|n,_|!n.starts_with(prefix));}Ok(())
+}
 #[cfg(test)]mod tests{use super::*;
  #[test]fn cipher_binds_service_revision_and_key(){let k=derive(&"11".repeat(32)).unwrap();let key2=derive(&"22".repeat(32)).unwrap();let secret="fixture-not-a-real-credential";let mut r=Row{name:"ICLOUD_CALENDAR".into(),slot:"fixture".into(),revision:1,enabled:1,ciphertext:seal(&k,"ICLOUD_CALENDAR","fixture",1,secret).unwrap()};assert_ne!(r.ciphertext,secret);assert_eq!(open(&k,&r).unwrap(),secret);assert!(open(&key2,&r).is_err());r.revision=2;assert!(open(&k,&r).is_err());r.revision=1;r.name="GEMINI_API_KEY".into();assert!(open(&k,&r).is_err());}
  #[test]fn a_bark_key_saved_before_the_new_name_is_still_found(){assert_eq!(BARK,"WACOPILOT_BARK_DEVICE_KEY");assert!(valid(BARK,"fixture_key"));}
- #[test]fn allowlist_blocks_infrastructure_keys(){assert!(valid("GEMINI_API_KEY","fixture-credential"));assert!(!valid("V12_OPERATOR_TOKEN","fixture-credential"));assert!(!valid("V12_BACKUP_KEY","fixture-credential"));assert!(!valid("GEMINI_API_KEY","fixture\ncredential"));}
+ #[test]fn allowlist_blocks_infrastructure_keys(){assert!(valid("GEMINI_API_KEY","fixture-credential"));assert!(!valid("V12_OPERATOR_TOKEN","fixture-credential"));assert!(!valid("V12_BACKUP_KEY","fixture-credential"));assert!(!valid("GEMINI_API_KEY","fixture\ncredential"));assert!(valid("MCP:0a1b","{\"url\": 1}")&&!allowed("MCP:")&&!allowed("MCP:A/b")&&!allowed("OTHER:a"));}
  #[test]fn encryption_nonce_unique_and_storage_no_plaintext(){let k=derive(&"33".repeat(32)).unwrap();let value="fixture-not-real";let a=seal(&k,"GEMINI_API_KEY","fixture",1,value).unwrap();let b=seal(&k,"GEMINI_API_KEY","fixture",1,value).unwrap();assert_ne!(a,b);let st=Store::open(std::path::Path::new(":memory:")).unwrap();let mut c=st.0.lock().unwrap();sql_query("INSERT INTO v18_credentials VALUES(?,?,?,?,1)").bind::<Text,_>("GEMINI_API_KEY").bind::<Text,_>("fixture").bind::<Text,_>(&a).bind::<BigInt,_>(1).execute(&mut *c).unwrap();let r=sql_query("SELECT name,slot,ciphertext,revision,enabled FROM v18_credentials").get_result::<Row>(&mut *c).unwrap();assert!(!r.ciphertext.contains(value));assert_eq!(open(&k,&r).unwrap(),value);}
 }
 

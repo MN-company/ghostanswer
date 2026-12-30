@@ -25,7 +25,7 @@ setInterval(()=>{
   if(connectionSettingsVisible()&&Date.now()-lastPairRefresh>4000){lastPairRefresh=Date.now();refreshPair().catch(e=>voiceNotice(e.message));}
 },1200);
 
-async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true;$("native-notices").scrollIntoView?.()}else{showPage("today");await refreshToday()}}
+async function openNotificationRoute(){if(!authenticated)return;const route=window.location.hash.slice(1);if(route.startsWith("chatgpt=")){chatgptRequest=route.slice(8);history.replaceState(null,"",window.location.pathname);showPage("plugins");await loadPlugins();document.querySelector(".chatgpt-yes")?.scrollIntoView({block:"center"})}else if(route==="voice"){showPage("voice");await refreshVoice(true)}else if(route==="memory"){showPage("memory");await loadMemory()}else if(route==="native-notices"){showPage("today");await refreshToday();$("native-notices").open=true;$("native-notices").scrollIntoView?.()}else{showPage("today");await refreshToday()}}
 window.addEventListener("hashchange",()=>{if(authenticated)openNotificationRoute().catch(e=>notice(e.message))});
 let passwordConfigured=null,setupSession=false;
 let enrollmentCode=/^#setup=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]||"";

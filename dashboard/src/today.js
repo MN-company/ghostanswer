@@ -116,6 +116,7 @@ function renderHealth(){
   const cause=Object.entries(h?.reasons||{}).filter(([k])=>/^(provider_|media_(?!unavailable)|ingestion_not_observed$|document_extraction_failed$|persistent_queue_full$)/.test(k)).sort((a,b)=>b[1]-a[1])[0]?.[0];
   if(h)rows.push(line("Errori in 24 ore",!h.technical_failures,h.technical_failures?h.technical_failures+(cause?" · "+decisionReason(cause):""):"Nessuno"));
   if(state)rows.push(line("Ultimo backup",b?b.ok===true:null,b?.ok?ago(b.at):b?"Non riuscito":"Non ancora verificato"));
+  if(b?.history)rows.push(line("Storico delle copie",b.history.at?b.history.fresh:null,b.history.at?b.history.place+" · "+ago(b.history.at):"Nessuna ancora"));
   const urgent=g.urgent||(state&&!state.whatsapp?{title:"WhatsApp non è connesso",text:"Ghost non riceve e non scrive finché non si ricollega."}:null);
   // The QR lives among the plugins: whoever reads that WhatsApp is off gets there in one tap.
   const link=action("Collega WhatsApp",()=>{showPage("plugins");const fold=$("voice-pair").closest("details");fold.open=true;fold.scrollIntoView({block:"center"})});
@@ -136,7 +137,7 @@ async function refreshToday(){
     const [d,open]=await Promise.all([voiceCall("today"),call("open_loops").catch(()=>null)]);
     if(epoch!==generation||!authenticated)return;
     today=d;
-    await Promise.allSettled([loadFavorites(),loadBrain(),loadLessons(),view==="learn"?loadFeed():null]);
+    await Promise.allSettled([loadFavorites(),loadLessons(),view==="learn"?loadFeed():null]);
     if(epoch!==generation||!authenticated)return;
     renderHealth();
     const fill=(id,rows,empty)=>$(id).replaceChildren(...(rows.length||!empty?rows:[node("p",empty,"muted")]));
@@ -222,7 +223,7 @@ function feedRow(x){
   const said=node("div",null,"talk");paintTalk(x,said);body.append(said);
   if(x.taught?.answer)body.append(node("small","Tu avresti risposto","who"),bubble(x.taught.answer,"mine yours"));
   if(x.taught?.note)body.append(node("small",(x.taught.everywhere?"Regola per tutti: ":"Regola per questa chat: ")+x.taught.note,"who"));
-  if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));
+  if(teaching===decisionKey(x))body.append(teachForm(x));else if(x.reviewable||x.feedback||x.taught)body.append(judge(x));else if(LEARN_CLOSED[x.closed])body.append(closedNote(x));
   el.append(avatar(name),head,body);return el;
 }
 // The conversation around the decision: what came before, the message Ghost decided on with
@@ -251,6 +252,9 @@ async function saveChoice(x,label){
   await call("decision_feedback_save",{jid:x.jid,mid:x.mid,event_updated_ms:x.event_updated_ms,label});
   x.feedback=label==="remove"?null:label;
 }
+// Why a message has no buttons, and where to change it.
+const LEARN_CLOSED={learning_off:"Non puoi correggerlo: in questa chat è spento «Impara il mio modo di scrivere qui».",suspended:"Non puoi correggerlo: in questa chat i permessi di Ghost sono sospesi."};
+function closedNote(x){const el=node("div",null,"rate");el.append(node("small",LEARN_CLOSED[x.closed]),action("Apri la scheda",()=>openPerson({jid:x.jid,name:x.name||nameOf(x.jid)})));return el}
 function judge(x){
   const el=node("div",null,"rate"),mark=(b,on)=>{b.classList.toggle("active",on);b.setAttribute("aria-pressed",String(on));return b};
   const right=x.feedback==="correct",wrong=!!x.feedback&&!right;
