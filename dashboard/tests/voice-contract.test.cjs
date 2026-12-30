@@ -37,7 +37,6 @@ function fixture(hash=""){
       case "today":data=reply.today||{};break;
       case "open_loops":data={loops:[]};break;
       case "favorites":data=[];break;
-      case "brain":data={engine:"classic"};break;
       case "person":data={jid:a.jid,name:"Fixture",group:a.jid.endsWith("@g.us"),level:"osserva",levels:a.jid.endsWith("@g.us")?["osserva","propone"]:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-fixture",memories:[],work:[]};break;
       case "person_level":data={jid:a.jid,name:"Fixture",group:false,level:a.level,levels:["osserva","propone","risponde"],fixed_replies:false,instructions:"",revision:"rev-next",memories:[],work:[]};break;
       case "v18_cost_status":data={configured:false,revision:0,total:0,spent:0,remaining:null};break;
@@ -187,6 +186,14 @@ test("a decision sits inside its conversation, and more of it opens in place",as
  await named(feed,"Mostra messaggi precedenti").onclick();await new Promise(setImmediate);
  const sent=calls.find(c=>c.action==="decision_context");assert.deepEqual([sent.jid,sent.mid,sent.before,sent.after],["1@lid","m1",11,3]);
  assert.equal(texts()[0],"prima");assert.ok(all(feed).includes(box)&&box.value==="ti dico","nothing typed is lost");assert.ok(!named(feed,"Mostra messaggi precedenti"));
+});
+test("a message that cannot be corrected says why",async()=>{
+ const {api,ids,reply}=fixture();api.start();reply.corrections={items:[],weeks:[]};
+ const item=(mid,closed)=>({jid:"1@lid",mid,name:"Uno",incoming:"Ci sei?",bea:"sì",state:"accepted",reason:"",at_ms:Date.now(),event_updated_ms:7,reviewable:false,closed,feedback:null,taught:null});
+ reply.decisions={items:[item("m1","learning_off"),item("m2","suspended")],more:false};await api.loadFeed();
+ const said=all(ids.get("learn-feed"));
+ assert.equal(said.filter(e=>/^Non puoi correggerlo/.test(e.textContent||"")&&!(e.children||[]).length).length,2);
+ assert.equal(said.filter(e=>e.textContent==="Apri la scheda").length,2);assert.ok(!said.some(e=>e.textContent==="Giusto"));
 });
 test("an older server still takes right or wrong, without a field it would lose",async()=>{
  const {api,ids,reply}=fixture();api.start();reply.corrections={items:[],weeks:[]};

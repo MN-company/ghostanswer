@@ -75,9 +75,9 @@ impl Store {
         let cache=cache_budget(std::env::var("V15_SQLITE_CACHE_KIB").ok().as_deref());
         configure_cache(&mut c,cache)?;
         sql_query("CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,timestamp TEXT NOT NULL,own INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(chat,id))").execute(&mut c)?;
-        sql_query("CREATE INDEX IF NOT EXISTS messages_recent ON messages(chat,timestamp DESC)").execute(&mut c)?;
-        sql_query("CREATE INDEX IF NOT EXISTS messages_numeric_recent ON messages(chat,CAST(timestamp AS INTEGER) DESC,id DESC)").execute(&mut c)?;
-        sql_query("CREATE INDEX IF NOT EXISTS v17_messages_chronology ON messages(chat,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) DESC,id DESC)").execute(&mut c)?;
+        // Read backwards this is the order of every chat, ties included: (time, own, rowid).
+        // A query that sorts differently reads the whole chat instead.
+        sql_query("CREATE INDEX IF NOT EXISTS messages_order ON messages(chat,(CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END),own)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS dispatch(request_id TEXT PRIMARY KEY,state TEXT NOT NULL,remote_id TEXT NOT NULL DEFAULT '')").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS dispatch_bindings(request_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS message_meta(chat TEXT NOT NULL,id TEXT NOT NULL,sender_name TEXT NOT NULL DEFAULT '',media_type TEXT NOT NULL DEFAULT '',filename TEXT NOT NULL DEFAULT '',PRIMARY KEY(chat,id))").execute(&mut c)?;
@@ -104,7 +104,6 @@ impl Store {
         sql_query("CREATE TABLE IF NOT EXISTS polls(chat TEXT NOT NULL,id TEXT NOT NULL,creator TEXT NOT NULL,question TEXT NOT NULL,options TEXT NOT NULL,secret BLOB NOT NULL,PRIMARY KEY(chat,id))").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS poll_votes(chat TEXT NOT NULL,poll_id TEXT NOT NULL,event_id TEXT NOT NULL,voter TEXT NOT NULL,ts INTEGER NOT NULL,payload BLOB NOT NULL,iv BLOB NOT NULL,PRIMARY KEY(chat,poll_id,event_id))").execute(&mut c)?;
         sql_query("CREATE INDEX IF NOT EXISTS poll_votes_order ON poll_votes(chat,poll_id,ts,event_id)").execute(&mut c)?;
-        sql_query("CREATE TABLE IF NOT EXISTS read_evidence(chat TEXT PRIMARY KEY,read INTEGER NOT NULL,evidence_ms INTEGER NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS read_ranges(chat TEXT PRIMARY KEY,read INTEGER NOT NULL,evidence_ms INTEGER NOT NULL,last_message_id TEXT NOT NULL,range_ms INTEGER NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS history_ingest(seq INTEGER PRIMARY KEY AUTOINCREMENT,processed INTEGER NOT NULL,skipped INTEGER NOT NULL,status TEXT NOT NULL,created_ms INTEGER NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS call_proposals(call_id TEXT NOT NULL,action_id TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,external_id TEXT NOT NULL,created_ms INTEGER NOT NULL,PRIMARY KEY(call_id,action_id))").execute(&mut c)?;
@@ -135,6 +134,7 @@ impl Store {
         crate::contact_profile::init(&mut c)?;
         crate::self_context::init(&mut c)?;
         crate::credentials::init(&mut c)?;
+        crate::extensions::init(&mut c)?;
         crate::calendar::init(&mut c)?;
         crate::proactive::init(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS organizer_events(id TEXT PRIMARY KEY,state TEXT NOT NULL,created_ms INTEGER NOT NULL)").execute(&mut c)?;
@@ -143,6 +143,11 @@ impl Store {
         sql_query("UPDATE learning_events SET state='interrupted_no_retry' WHERE state='claimed'").execute(&mut c)?;
         crate::learning::init_queue(&mut c)?;
         crate::style_training::init(&mut c)?;
+        // Copies of indexes that already exist, written at every message and send.
+        for i in ["messages_recent","messages_numeric_recent","v17_messages_chronology","dispatch_auto_remote"]{sql_query(format!("DROP INDEX IF EXISTS {i}")).execute(&mut c)?;}
+        // Counts nothing reads any more, and what kept them on every message.
+        for t in ["mi","mu","md","xi","xu","xd"]{sql_query(format!("DROP TRIGGER IF EXISTS v17_history_{t}")).execute(&mut c)?;}
+        for t in ["v17_history_dirty","v17_history_stats","v16_decision_attention","v17_event_budget","read_evidence"]{sql_query(format!("DROP TABLE IF EXISTS {t}")).execute(&mut c)?;}
         sql_query("CREATE TABLE IF NOT EXISTS memory_vectors(kind TEXT NOT NULL,id TEXT NOT NULL,model TEXT NOT NULL,hash TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(kind,id))").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS provider_usage(day TEXT NOT NULL,kind TEXT NOT NULL,requests INTEGER NOT NULL,PRIMARY KEY(day,kind))").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS call_transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT,call_id TEXT NOT NULL,speaker TEXT NOT NULL,text TEXT NOT NULL,at_ms INTEGER NOT NULL)").execute(&mut c)?;
@@ -153,9 +158,10 @@ impl Store {
         sql_query("CREATE TABLE IF NOT EXISTS saved_contacts(jid TEXT PRIMARY KEY,name TEXT NOT NULL)").execute(&mut c)?;
         sql_query("CREATE TABLE IF NOT EXISTS sticker_library(id TEXT PRIMARY KEY,data BLOB NOT NULL,metadata TEXT NOT NULL,model TEXT NOT NULL,vector BLOB,updated_ms INTEGER NOT NULL)").execute(&mut c)?;
         crate::people::init(&mut c)?;
+        crate::contacts_icloud::init(&mut c)?;
         crate::disappearing::init(&mut c)?;
         crate::dashboard::session_table(&mut c)?;
-        crate::assistant::apply_media_default(&mut c,crate::assistant::media_default(),chrono::Utc::now().timestamp_millis())?;
+        let on=crate::assistant::media_default();let chats=crate::assistant::apply_media_default(&mut c,on)?;eprintln!("v20_media_default on={on} chats={chats}");
         crate::assistant::apply_learning_defaults(&mut c,crate::config::allowed("V14_LEARNING_DEFAULT"),chrono::Utc::now().timestamp_millis())?;
         let mut readers=Vec::new();
         if path!=Path::new(":memory:"){
@@ -172,7 +178,7 @@ impl Store {
     }
     pub fn recent(&self,chat:&str,limit:i32)->Result<Vec<Message>> {
         let mut c=self.read().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        Ok(sql_query("SELECT chat,id,sender,timestamp,own,text FROM messages WHERE chat=? ORDER BY (CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) DESC,id DESC LIMIT ?")
+        Ok(sql_query("SELECT chat,id,sender,timestamp,own,text FROM messages WHERE chat=? ORDER BY (CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) DESC,own DESC,rowid DESC LIMIT ?")
             .bind::<Text,_>(chat).bind::<Integer,_>(limit.clamp(1,100)).load(&mut *c)?)
     }
     pub fn claim_bound(&self,id:&str,fingerprint:&str)->Result<bool>{
@@ -180,7 +186,7 @@ impl Store {
         c.transaction::<bool,anyhow::Error,_>(|c|claim_bound(c,id,fingerprint))
     }
     pub fn replay(&self,id:&str,fingerprint:&str)->Result<Option<Value>>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query("SELECT request_id,state,remote_id FROM dispatch WHERE request_id=?").bind::<Text,_>(id).load::<Dispatch>(&mut *c)?;
         if let Some(d)=rows.first(){check_binding(&mut c,id,fingerprint)?;Ok(Some(json!({"duplicate":true,"state":d.state,"message_id":d.remote_id,"dispatch":d,"retry_unknown":false,"delivery_verified":false})))}
         else{Ok(None)}
@@ -196,7 +202,7 @@ impl Store {
         ensure!(n==1,"dispatch not in progress");Ok(())
     }
     pub fn dispatch(&self,id:&str)->Result<Option<Dispatch>> {
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(sql_query("SELECT request_id,state,remote_id FROM dispatch WHERE request_id=?").bind::<Text,_>(id).load::<Dispatch>(&mut *c)?.pop())
     }
 }
@@ -227,7 +233,7 @@ pub struct CallRecord {
 #[derive(QueryableByName)]struct Setting{#[diesel(sql_type=Text)]value:String}
 impl Store{
     pub fn pause(&self)->Result<bool>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(sql_query("SELECT value FROM settings WHERE key='outbound_pause'").load::<Setting>(&mut *c)?.first().is_some_and(|s|s.value=="1"))
     }
     pub fn set_pause(&self,paused:bool)->Result<()>{
@@ -304,7 +310,7 @@ impl Store{
     }
     pub(crate) fn receipts(&self,id:&str)->Result<Value>{
         if id.is_empty(){return Ok(json!([]))}
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let r=sql_query("SELECT chat,actor,stage,at_ms FROM message_receipts WHERE id=? LIMIT 200").bind::<Text,_>(id).load::<ReceiptRow>(&mut *c)?;
         Ok(json!(r.into_iter().map(|r|json!({"chat_jid":r.chat,"actor":r.actor,"stage":r.stage,"at_ms":r.at_ms})).collect::<Vec<_>>()))
     }

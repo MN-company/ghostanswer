@@ -46,11 +46,15 @@ fn external_remaining_with_interval(v:&Value,now:chrono::DateTime<chrono::Utc>,i
 pub(crate) fn external_health(root:&Path,now:chrono::DateTime<chrono::Utc>)->Value{
     let mut v=json!({});crate::external_backup::decorate(root,&mut v);
     let age=v["external_created_at"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t|now.signed_duration_since(t.with_timezone(&chrono::Utc)).num_seconds());
-    let remaining=external_remaining(&v,now);
-    json!({"state":if v["external_configured"]!=true{"not_configured"}else if remaining.is_some(){"fresh"}else{"stale_or_unverified"},"age_seconds":age,"target_seconds":external_interval_secs(),"remaining_seconds":remaining,"local_proof_only":true})
+    let remaining=external_remaining(&v,now);let history=crate::external_backup::history_status(root,now);
+    let late=v["external_configured"]==true&&remaining.is_none()||history.as_ref().is_some_and(|h|h["fresh"]!=true);
+    json!({"state":if late{"stale_or_unverified"}else if history.is_none(){"not_configured"}else{"fresh"},"age_seconds":age,"target_seconds":external_interval_secs(),"remaining_seconds":remaining,"local_proof_only":true})
 }
 // Start refresh ten minutes before the recovery-point deadline, without relaxing verification.
 fn external_refresh_delay(remaining:u64)->u64{remaining.saturating_sub(600).max(15)}
+static WAKE:tokio::sync::Notify=tokio::sync::Notify::const_new();
+/// A place for the copies was just connected: do not wait for the next turn.
+pub(crate) fn copy_soon(){WAKE.notify_one()}
 pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::guardian::Guardian>){
     use crate::guardian::Outcome;
     use std::time::{Duration,Instant};
@@ -84,6 +88,8 @@ pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::gu
                 verified_remaining=external_remaining(&refreshed,chrono::Utc::now());
                 if synced&&verified_remaining.is_some(){Outcome::Healthy}else{Outcome::Failed}
             };
+            // Older copies do not depend on the two rolling ones, nor the other way round.
+            let outcome=if local_ok&&crate::external_backup::keep_history(&root).await.is_err(){Outcome::Failed}else{outcome};
             // A successful HTTP exchange alone cannot mark an unverified recovery point healthy.
             let next_check=if outcome==Outcome::Healthy{
                 Some(external_refresh_delay(verified_remaining.unwrap_or(0)))
@@ -94,7 +100,7 @@ pub async fn scheduled(root:std::path::PathBuf,guardian:std::sync::Arc<crate::gu
         let external_delay=next_external.saturating_duration_since(Instant::now());
         // An overdue external check must never override local failure backoff.
         let sleep=if local_ok{delay.min(external_delay).max(Duration::from_secs(1))}else{delay};
-        tokio::time::sleep(sleep).await;
+        tokio::select!{_=tokio::time::sleep(sleep)=>{},_=WAKE.notified()=>next_external=Instant::now()}
     }
 }
 const DATABASES:[&str;2]=["copilot-rust.db","whatsapp-rust.db"];

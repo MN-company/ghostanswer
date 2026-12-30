@@ -3345,7 +3345,7 @@
   },
   {
     "name": "simulate_bea",
-    "description": "Owner-only sandbox: test Ghost's real automatic reply decision engine using an artificial multi-turn conversation. Pass turns in chronological order, role contact or bea, last turn contact. Uses live iCloud for recognized agenda questions and configured Gemini. No WhatsApp sends, real chat reads, persistent conversation memory, or calendar writes. Returns decision, reply, reason, model and calendar diagnostics. Provider usage is counted. Optional model_role selects one configured model for A/B evaluation; optional style_examples are ephemeral. Returns provider call count and latency for inference. Returns separate text bubbles when selected and supports synthetic reactions and stickers; nothing is sent.",
+    "description": "Owner-only sandbox: test Ghost's real automatic reply decision engine using an artificial multi-turn conversation. Pass turns in chronological order, role contact or bea, last turn contact. Uses live iCloud for recognized agenda questions and configured Gemini. No WhatsApp sends, real chat reads, persistent conversation memory, or calendar writes. Returns decision, reply, reason, model and calendar diagnostics. Provider usage is counted. Returns provider call count and latency for inference. Returns separate text bubbles when selected and supports synthetic reactions and stickers; nothing is sent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3375,24 +3375,6 @@
             ],
             "additionalProperties": false
           }
-        },
-        "model_role": {
-          "type": "string",
-          "enum": [
-            "primary",
-            "fallback"
-          ],
-          "description": "Optional A/B test of exactly one configured model; no changes to production settings."
-        },
-        "style_examples": {
-          "type": "array",
-          "maxItems": 8,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 400
-          },
-          "description": "Synthetic or owner-supplied writing examples for this test only; never saved or read from real chats."
         },
         "approved_reactions": {
           "type": "array",

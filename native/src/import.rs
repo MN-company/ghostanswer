@@ -80,7 +80,7 @@ fn report(c:&mut SqliteConnection)->Result<Option<Value>>{
 }
 impl Store{
     pub(crate) fn legacy_workspace_report(&self)->Result<Value>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         Ok(report(&mut c)?.unwrap_or_else(||json!({"legacy_imported":false,"status":"snapshot_not_imported"})))
     }
 }

@@ -19,6 +19,10 @@
     handle /api/v1* {
         reverse_proxy bea:8092
     }
+    @chatgpt path /oauth/chatgpt /oauth/chatgpt/token /.well-known/oauth-*
+    handle @chatgpt {
+        reverse_proxy bea:8092
+    }
     handle /oauth/google/callback {
         reverse_proxy bea:8092
     }

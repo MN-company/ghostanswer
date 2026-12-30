@@ -568,6 +568,16 @@ static BOOK_LOCK:Mutex<()>=Mutex::const_new(());
 pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     ensure!(crate::plugins::may_book(&s.store),"native calendar writes disabled");
     ensure!(request["confirmed_by_user"]==true,"explicit owner approval required");
+    write_event(s,meeting,request,true).await
+}
+/// What the owner asked for in their own chat. They are told what it collides with, so an
+/// hour that is taken, or that cannot be checked, does not stop it.
+pub(crate) async fn book_for_owner(s:&App,meeting:&Value,alias:&str)->Result<Value>{
+    ensure!(crate::plugins::owner_may_book(&s.store),"native calendar writes disabled");
+    let id=meeting["record_id"].as_str().context("meeting ID required")?;
+    write_event(s,meeting,&json!({"calendar_alias":alias,"request_id":format!("event-{id}")}),false).await
+}
+async fn write_event(s:&App,meeting:&Value,request:&Value,free_only:bool)->Result<Value>{
     let alias=request["calendar_alias"].as_str().context("calendar alias required")?;
     let request_id=request["request_id"].as_str().context("request ID required")?;
     ensure!(crate::valid_id(request_id),"invalid request ID");
@@ -584,19 +594,28 @@ pub async fn book(s:&App,meeting:&Value,request:&Value)->Result<Value>{
     let chosen=urls.get(alias).context("calendar not selected")?;
     let (u,p)=apple_credentials()?;
     // Verify the exact selected calendars; any unknown availability blocks the write.
-    let periods=futures_util::future::join_all(urls.values().map(|url|report_periods(&s.calendar,&u,&p,url,a,b))).await;
-    for r in periods{ensure!(r?.1.is_empty()||request["overlap_shown"]==true,"calendar busy");}
+    if free_only{
+        let periods=futures_util::future::join_all(urls.values().map(|url|report_periods(&s.calendar,&u,&p,url,a,b))).await;
+        for r in periods{ensure!(r?.1.is_empty()||request["overlap_shown"]==true,"calendar busy");}
+    }
     ensure!(id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'),"invalid meeting ID");
     // Same id as the events already saved, or they would appear twice.
     let uid=format!("{id}@wacopilot.local");
     let mut url=safe_apple(&Url::parse("https://caldav.icloud.com/")?,chosen)?;
     url.path_segments_mut().map_err(|_|anyhow::anyhow!("invalid collection"))?.pop_if_empty().push(&format!("{id}.ics"));
-    let ics=crate::workspace::meeting(meeting)?["ics"].as_str().context("calendar export")?.to_owned();
+    // Everything written by Ghost looks the same: the mark before the title, and when it was added.
+    let mut marked=meeting.clone();
+    marked["data"]["title"]=json!(format!("{} {}",crate::organizer::MARK,title.trim().trim_start_matches(crate::organizer::MARK).trim()));
+    marked["data"]["note"]=json!(format!("Aggiunto da Ghost il {}",Utc::now().with_timezone(&crate::companion::zone(&s.store)).format("%d/%m/%Y alle %H:%M")));
+    let ics=crate::workspace::meeting(&marked)?["ics"].as_str().context("calendar export")?.to_owned();
     ensure!(ics.contains(&format!("UID:{uid}\r\n")),"UID mismatch");
     if !s.store.claim_bound(&key,&fp)?{return s.store.replay(&key,&fp)?.context("missing journal")}
     // If-None-Match prevents a second creation even if the client loses the response.
     let r=s.calendar.http.put(url.clone()).basic_auth(&u,Some(&p)).header("If-None-Match","*").header("Content-Type","text/calendar; charset=utf-8").body(ics).send().await;
-    let (state,remote)=match r{Ok(r) if r.status().is_success()=>("accepted",uid),Ok(r) if r.status().as_u16()==412=>("already_exists_unverified",String::new()),Ok(r) if matches!(r.status().as_u16(),401|403|404|405|507)=>("failed",String::new()),_=>("unknown_no_retry",String::new())};
+    // A refusal is a refusal whatever its number: only silence or a server fault leaves a doubt.
+    let code=r.as_ref().map(|r|r.status().as_u16()).unwrap_or(0);
+    let (state,remote)=match code{200..=299=>("accepted",uid),412=>("already_exists_unverified",String::new()),400..=499|507=>("failed",String::new()),_=>("unknown_no_retry",String::new())};
+    crate::ops_log::emit("calendar","event_add",match code{200..=299=>"accepted",401=>"refused_401",403=>"refused_403",404=>"refused_404",405=>"refused_405",412=>"already_exists",400..=499|507=>"refused",0=>"no_answer",_=>"server_fault"},1,0);
     s.store.finish(&key,state,&remote)?;*s.calendar.agenda.lock().await=None;
     Ok(json!({"state":state,"external_event_id":remote,"calendar_alias":alias,"meeting_id":id,"retry_unknown":false,"availability_checked":true}))
 }
@@ -666,7 +685,7 @@ pub(crate) async fn find(c:&Calendar,id:&str)->Result<Kept>{
 }
 /// Moves or deletes one event the owner has just confirmed. `plan` is what was shown.
 pub(crate) async fn change(s:&App,plan:&Value)->Result<&'static str>{
-    ensure!(crate::plugins::may_book(&s.store),"native calendar writes disabled");
+    ensure!(crate::plugins::owner_may_book(&s.store),"native calendar writes disabled");
     let key=format!("calendar-change:{}",plan["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=128).context("change ID required")?);
     let _guard=BOOK_LOCK.lock().await;
     let e=fetch(&s.calendar,plan["url"].as_str().context("event required")?).await?;

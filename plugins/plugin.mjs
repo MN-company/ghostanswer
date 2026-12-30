@@ -21,7 +21,7 @@ from settings.local.json and what the plugin remembers goes in store.local.json,
 folder and never in Git.`;
 const HERE = path.dirname(fileURLToPath(import.meta.url)), COMMUNITY = path.join(HERE, "community");
 const PRELUDE = path.join(HERE, "../native/src/extension_ghost.js");
-const EVENTS = ["message", "replied", "needs_you", "call_ended"], OWN = ["calendar", "gmail", "contacts", "notifications", "search", "apps", "api"];
+const EVENTS = ["message", "replied", "needs_you", "call_ended"], OWN = ["calendar", "gmail", "contacts", "notifications", "search", "apps", "chatgpt", "api"];
 
 // ---- plugin.json: the same rules as native/src/extensions.rs, tried on the same cases ----
 

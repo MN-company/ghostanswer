@@ -88,7 +88,7 @@ function ghostNote(m){
 // The same form as in Impara, under the message.
 async function correct(mid){
   const c=chat,d=await call("decisions",{jid:c.jid,mid}),x=d.items?.[0];if(chat!==c)return;
-  if(!x||!(x.reviewable||x.feedback||x.taught))throw Error("Qui Ghost non può imparare. Controlla la scheda della persona.");
+  if(!x||!(x.reviewable||x.feedback||x.taught))throw Error(LEARN_CLOSED[x?.closed]||"Qui Ghost non può imparare. Controlla la scheda della persona.");
   feedFull=true;c.fix={mid,x,box:node("div",null,"chat-fix")};teaching=decisionKey(x);paintCorrection();paintChat();
   c.fix.box.scrollIntoView?.({block:"nearest"});
 }

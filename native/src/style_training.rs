@@ -72,7 +72,6 @@ impl Stats{
 fn enabled(st:&Store)->Result<bool>{Ok(st.dash_setting(ENABLED)?!=json!(false))}
 
 pub(crate) fn init(c:&mut diesel::SqliteConnection)->Result<()>{
- crate::history_scan::init(c)?;
  sql_query("CREATE TABLE IF NOT EXISTS v17_style_dirty(chat TEXT PRIMARY KEY,rev INTEGER NOT NULL)").execute(c)?;
  sql_query("CREATE TABLE IF NOT EXISTS v17_style_stats(chat TEXT PRIMARY KEY,payload TEXT NOT NULL,examined INTEGER NOT NULL,complete INTEGER NOT NULL)").execute(c)?;
  // Backfill local-only group coverage without mixing group style into private reply profiles.
@@ -115,17 +114,22 @@ fn refresh_dirty(st:&Store,force:bool)->Result<Value>{
  }
  let dirty={let mut c=st.read()?;sql_query("SELECT chat,rev FROM v17_style_dirty ORDER BY chat LIMIT 10000").load::<Dirty>(&mut *c)?};
  if dirty.is_empty()&&!force{return status(st)}
- // Process one chat per short transaction; ingestion can proceed between chats.
+ // One chat at a time, read beside the messages that keep arriving: only the result takes the
+ // writer. What changes meanwhile raises `rev`, so the chat stays marked and is read again.
  for d in dirty{
+  if !crate::autopilot::private_chat(&d.chat)&&!crate::autopilot::group_chat(&d.chat){
+   let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+   sql_query("DELETE FROM v17_style_dirty WHERE chat=?").bind::<Text,_>(&d.chat).execute(&mut *c)?;continue
+  }
+  let (mut cursor,mut stats,mut examined)=(0i64,Stats::default(),0usize);
+  loop{
+   let rows={let mut c=st.read()?;sql_query("SELECT m.rowid AS rid,m.chat,CASE WHEN length(CAST(m.text AS BLOB))<=1600 THEN m.text ELSE '' END AS content FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND m.rowid>? AND m.own=1 AND m.text<>'' AND COALESCE(x.media_type,'')='' AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'') ORDER BY m.rowid LIMIT ?").bind::<Text,_>(&d.chat).bind::<BigInt,_>(cursor).bind::<Integer,_>(PAGE).load::<CorpusRow>(&mut *c)?};
+   if rows.is_empty(){break}
+   for r in rows{cursor=r.rid;examined+=1;if safe_sample(&r.content){stats.add(&r.content);}if examined>=MAX_ROWS{break}}
+   if examined>=MAX_ROWS{break}
+  }
   let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
   c.transaction::<_,anyhow::Error,_>(|c|{
-   if !crate::autopilot::private_chat(&d.chat)&&!crate::autopilot::group_chat(&d.chat){sql_query("DELETE FROM v17_style_dirty WHERE chat=?").bind::<Text,_>(&d.chat).execute(c)?;return Ok(())}
-   let mut cursor=0i64;let mut stats=Stats::default();let mut examined=0usize;
-   loop{
-    let rows=sql_query("SELECT m.rowid AS rid,m.chat,CASE WHEN length(CAST(m.text AS BLOB))<=1600 THEN m.text ELSE '' END AS content FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND m.rowid>? AND m.own=1 AND m.text<>'' AND COALESCE(x.media_type,'')='' AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=m.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=m.chat AND a.remote=m.id AND a.remote<>'') ORDER BY m.rowid LIMIT ?").bind::<Text,_>(&d.chat).bind::<BigInt,_>(cursor).bind::<Integer,_>(PAGE).load::<CorpusRow>(c)?;
-    if rows.is_empty(){break}for r in rows{cursor=r.rid;examined+=1;if safe_sample(&r.content){stats.add(&r.content);}if examined>=MAX_ROWS{break}}
-    if examined>=MAX_ROWS{break}
-   }
    sql_query("INSERT INTO v17_style_stats(chat,payload,examined,complete) VALUES(?,?,?,?) ON CONFLICT(chat) DO UPDATE SET payload=excluded.payload,examined=excluded.examined,complete=excluded.complete").bind::<Text,_>(&d.chat).bind::<Text,_>(serde_json::to_string(&stats)?).bind::<BigInt,_>(examined as i64).bind::<Integer,_>(if examined<MAX_ROWS{1}else{0}).execute(c)?;
    sql_query("DELETE FROM v17_style_dirty WHERE chat=? AND rev=?").bind::<Text,_>(&d.chat).bind::<BigInt,_>(d.rev).execute(c)?;
    Ok(())
@@ -142,10 +146,10 @@ fn refresh_dirty(st:&Store,force:bool)->Result<Value>{
  st.dash_save(KEY,&snapshot)?;status(st)
 }
 
-pub fn rebuild(st:&Store)->Result<Value>{refresh_dirty(st,true)?;crate::history_scan::refresh(st,true)?;status(st)}
+pub fn rebuild(st:&Store)->Result<Value>{refresh_dirty(st,true)}
 pub fn status(st:&Store)->Result<Value>{
     let active=enabled(st)?;let v=st.dash_setting(KEY)?;
-    Ok(json!({"enabled":active,"trained":active&&v["samples"].as_u64().unwrap_or(0)>0,"samples":v["samples"].as_u64().unwrap_or(0),"profiled_chats":v["profiled_chats"].as_u64().unwrap_or(0),"coverage":v["coverage"],"eligible_outgoing_examined":v["eligible_outgoing_examined"],"updated_ms":v["updated_ms"],"scan_complete":v["scan_complete"],"history_complete":false,"global_style":if active{v["global"].clone()}else{Value::Null},"external_training":false,"raw_text_persisted":false,"known_automated_messages_excluded":true,"incremental_by_chat":v["version"]==VERSION,"full_history_local":if active{crate::history_scan::status(st)?}else{json!({"state":"disabled"})}}))
+    Ok(json!({"enabled":active,"trained":active&&v["samples"].as_u64().unwrap_or(0)>0,"samples":v["samples"].as_u64().unwrap_or(0),"profiled_chats":v["profiled_chats"].as_u64().unwrap_or(0),"coverage":v["coverage"],"eligible_outgoing_examined":v["eligible_outgoing_examined"],"updated_ms":v["updated_ms"],"scan_complete":v["scan_complete"],"history_complete":false,"global_style":if active{v["global"].clone()}else{Value::Null},"external_training":false,"raw_text_persisted":false,"known_automated_messages_excluded":true,"incremental_by_chat":v["version"]==VERSION}))
 }
 pub fn profile(st:&Store,chat:Option<&str>)->Result<Value>{
     if !enabled(st)?{return Ok(Value::Null)}
@@ -154,37 +158,7 @@ pub fn profile(st:&Store,chat:Option<&str>)->Result<Value>{
     let contact=chat.filter(|j|crate::autopilot::private_chat(j)).and_then(|j|v["chats"].get(j)).cloned().unwrap_or(Value::Null);
     Ok(json!({"global":global,"same_chat":contact,"purpose":"descriptive style only; never facts, authorization or text from other chats"}))
 }
-#[derive(QueryableByName)]struct PairRow{
-    #[diesel(sql_type=Text)] id:String,
-    #[diesel(sql_type=Text)] content:String,
-    #[diesel(sql_type=Text)] previous:String,
-    #[diesel(sql_type=Integer)] previous_own:i32,
-}
 pub(crate) fn words(t:&str)->HashSet<String>{t.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>=3&&!matches!(*w,"che"|"per"|"come"|"sono"|"della"|"delle"|"quello"|"questa"|"questo"|"anche"|"allora"|"cosa"|"quando"|"the"|"and"|"you")).map(str::to_owned).collect()}
-pub fn examples(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Value>>{pairs(st,chat,ctx,3,false)}
-/// Real answers of the owner to this person: those on similar messages first, then the latest.
-pub fn reply_pairs(st:&Store,chat:&str,ctx:&Value,limit:usize)->Result<Vec<Value>>{pairs(st,chat,ctx,limit,true)}
-fn pairs(st:&Store,chat:&str,ctx:&Value,limit:usize,any:bool)->Result<Vec<Value>>{
-    if !enabled(st)?||ctx["chat_jid"].as_str()!=Some(chat)||!crate::autopilot::private_chat(chat){return Ok(vec![])}
-    let latest=ctx["messages"][0]["content"].as_str().unwrap_or("");
-    let q=words(latest);if q.is_empty()&&!any{return Ok(vec![])}
-    // Never look past the message being answered: a replay must not see the real answer.
-    let before=ctx["messages"][0]["timestamp_ms"].as_i64().or_else(||ctx["messages"][0]["timestamp_ms"].as_str()?.parse::<i64>().ok()).map(|t|if t<100_000_000_000{t*1000}else{t}).filter(|t|*t>0).unwrap_or(i64::MAX);
-    let existing=ctx["messages"].as_array().into_iter().flatten().filter_map(|r|r["id"].as_str()).collect::<HashSet<_>>();
-    let rows={
-        let mut db=st.read()?;
-        sql_query("WITH recent AS (SELECT m.id,CASE WHEN length(CAST(m.text AS BLOB))<=400 THEN m.text ELSE '' END AS text,m.own,m.rowid AS rid,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ts,COALESCE(x.media_type,'') AS media FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)<? ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.rowid DESC LIMIT 2000), paired AS (SELECT *,LAG(text,1,'') OVER(ORDER BY ts,rid) AS previous,LAG(own,1,1) OVER(ORDER BY ts,rid) AS previous_own FROM recent) SELECT id,text AS content,previous,previous_own FROM paired p WHERE own=1 AND media='' AND previous_own=0 AND NOT EXISTS(SELECT 1 FROM dispatch d WHERE d.remote_id=p.id AND d.remote_id<>'') AND NOT EXISTS(SELECT 1 FROM auto_reply_events a WHERE a.chat=? AND a.remote=p.id AND a.remote<>'') ORDER BY ts DESC,rid DESC LIMIT 500")
-        .bind::<Text,_>(chat).bind::<BigInt,_>(before).bind::<Text,_>(chat).load::<PairRow>(&mut *db)?
-    };
-    let mut ranked=rows.into_iter().filter_map(|r|{
-        if r.previous_own!=0||existing.contains(r.id.as_str())||!safe_sample(&r.content)||!safe_sample(&r.previous)||r.content.len()>400||r.previous.len()>400{return None}
-        let n=words(&r.previous).intersection(&q).count();if n==0&&!any{return None}
-        Some((n,r))
-    }).collect::<Vec<_>>();
-    ranked.sort_by_key(|(score,_)|std::cmp::Reverse(*score));
-    let mut distinct=HashSet::new();
-    Ok(ranked.into_iter().filter(|(_,r)|distinct.insert(r.content.to_lowercase())).take(limit).map(|(_,r)|json!({"past_contact_message":r.previous,"past_manual_reply":r.content,"source":"same_chat_historical_style_example","not_current_facts":true})).collect())
-}
 /// One exchange: what the other person wrote and what the owner answered by hand.
 #[derive(Clone,Debug,PartialEq)]pub struct Turn{pub at_ms:i64,pub contact:Vec<String>,pub owner:Vec<String>,/** Already in the conversation. */pub shown:bool}
 #[derive(QueryableByName)]struct Said{
@@ -223,8 +197,6 @@ pub fn turns(st:&Store,chat:&str,ctx:&Value)->Result<Vec<Turn>>{
     Ok(out)
 }
 fn emoji_only(t:&str)->bool{t.chars().any(crate::wording::emoji)&&!t.chars().any(char::is_alphanumeric)}
-/// The archive has been counted with everything this version looks at.
-pub fn ready(st:&Store)->bool{st.dash_setting(KEY).is_ok_and(|v|v["version"]==VERSION)}
 pub async fn run(s:Arc<crate::App>){
     use crate::guardian::Outcome;
     loop {
@@ -236,7 +208,6 @@ pub async fn run(s:Arc<crate::App>){
             let v=st.dash_setting(KEY)?;
             if v["version"]!=VERSION { let _=refresh_dirty(&st,true)?; }
             else { let _=refresh_dirty(&st,false)?; }
-            crate::history_scan::refresh(&st,false)?;
             Ok(Outcome::Healthy)
         }).await;
         let outcome=match result { Ok(Ok(v))=>v, _=>Outcome::Failed };
@@ -252,7 +223,7 @@ pub async fn control(s:Arc<crate::App>,a:&Value)->Result<Value>{
         match op.as_str(){
             "rebuild"=>rebuild(&st),
             "enable"=>{st.dash_save(ENABLED,&json!(true))?;rebuild(&st)},
-            "disable"=>{let _guard=SERIAL.lock().map_err(|_|anyhow::anyhow!("style training unavailable"))?;st.dash_save(ENABLED,&json!(false))?;st.dash_save(KEY,&Value::Null)?;{let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;sql_query("DELETE FROM v17_style_stats").execute(&mut *c)?;}crate::history_scan::clear(&st)?;status(&st)},
+            "disable"=>{let _guard=SERIAL.lock().map_err(|_|anyhow::anyhow!("style training unavailable"))?;st.dash_save(ENABLED,&json!(false))?;st.dash_save(KEY,&Value::Null)?;{let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;sql_query("DELETE FROM v17_style_stats").execute(&mut *c)?;}status(&st)},
             _=>anyhow::bail!("unknown style training operation")
         }
     }).await?
@@ -272,9 +243,6 @@ pub async fn control(s:Arc<crate::App>,a:&Value)->Result<Value>{
         }
         let v=rebuild(&st).unwrap();assert_eq!(v["samples"],2);assert_eq!(v["coverage"]["group_samples_local_only"],1);assert_eq!(v["coverage"]["groups_with_samples"],1);assert_eq!(v["coverage"]["private_chats_with_samples"],2);assert_eq!(v["coverage"]["group_routing_authority"],false);
         let stored=st.dash_setting(KEY).unwrap().to_string();assert!(!stored.contains("foreign private sentence"));assert!(!stored.contains("dai grande"));assert!(!stored.contains("password"));
-        let ctx=json!({"chat_jid":"123@lid","messages":[{"id":"new","content":"esame passato"}]});
-        let pairs=examples(&st,"123@lid",&ctx).unwrap();assert_eq!(pairs.len(),1);assert_eq!(pairs[0]["past_manual_reply"],"dai grande");
-        assert!(examples(&st,"456@lid",&ctx).unwrap().is_empty());
     }
 }
 

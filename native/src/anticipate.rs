@@ -59,7 +59,7 @@ struct Own { #[diesel(sql_type=Text)] chat: String, #[diesel(sql_type=Text)] tex
 /// does. Only the chats active on those days are read, never the whole archive.
 fn wishes(st: &Store, days: &HashSet<i64>) -> Result<Vec<Own>> {
     let mut c = st.read()?;
-    Ok(sql_query("SELECT m.chat,m.text,CAST(m.timestamp AS INTEGER) AS ms FROM contact_activity a CROSS JOIN messages m WHERE a.day IN (SELECT value FROM json_each(?)) AND a.own>0 AND m.chat=a.chat AND CAST(m.timestamp AS INTEGER)>=a.day*86400000 AND CAST(m.timestamp AS INTEGER)<(a.day+1)*86400000 AND m.own=1 AND (m.text LIKE '%auguri%' OR m.text LIKE '%complean%') ORDER BY ms")
+    Ok(sql_query("SELECT m.chat,m.text,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms FROM contact_activity a CROSS JOIN messages m WHERE a.day IN (SELECT value FROM json_each(?)) AND a.own>0 AND m.chat=a.chat AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)>=a.day*86400000 AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)<(a.day+1)*86400000 AND m.own=1 AND (m.text LIKE '%auguri%' OR m.text LIKE '%complean%') ORDER BY ms")
         .bind::<Text, _>(serde_json::to_string(days)?).load::<Own>(&mut *c)?)
 }
 /// "Buon compleanno" said on the day, not late and not about somebody else.

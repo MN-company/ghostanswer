@@ -17,7 +17,7 @@ fn voice(c:&mut SqliteConnection)->Result<Value>{
 }
 #[derive(QueryableByName)]struct Used{#[diesel(sql_type=BigInt)]seconds:i64}
 impl Store{
-    pub fn voice_config(&self)->Result<Value>{let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;voice(&mut c)}
+    pub fn voice_config(&self)->Result<Value>{let mut c=self.read()?;voice(&mut c)}
     pub fn change_voice(&self,changes:&Value)->Result<Value>{
         let fields=changes.as_object().context("changes required")?;ensure!(!fields.is_empty(),"no changes");
         let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
@@ -41,7 +41,7 @@ impl Store{
         })
     }
     pub fn call_budget(&self,requested:u64)->Result<(u64,u64,Value)>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let cfg=voice(&mut c)?;ensure!(cfg["enabled"]==true,"voice disabled");
         // Conservative rolling windows: charge full elapsed call time, including unanswered ringing.
         let used=|c:&mut SqliteConnection,start:i64|->Result<i64>{
@@ -127,13 +127,13 @@ impl Store{
         Ok(result)
     }
     fn pending(&self,limit:i32,offset:i32)->Result<Value>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query(format!("{SELECT} WHERE state IN ('pending','approved','processing','unknown') ORDER BY created_ms,call_id,action_id LIMIT ? OFFSET ?")).bind::<Integer,_>(limit+1).bind::<Integer,_>(offset).load::<Proposal>(&mut *c)?;
         let next=if rows.len()>limit as usize{Some(offset+limit)}else{None};
         Ok(json!({"actions":rows.iter().take(limit as usize).map(Proposal::value).collect::<Result<Vec<_>>>()?,"next_offset":next,"writes_performed":false}))
     }
     fn action_history(&self,call:&str,id:&str,limit:i32)->Result<Value>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query("SELECT from_state,to_state,external_id,created_ms FROM action_transitions WHERE call_id=? AND action_id=? ORDER BY seq DESC LIMIT ?").bind::<Text,_>(call).bind::<Text,_>(id).bind::<Integer,_>(limit).load::<Transition>(&mut *c)?;
         Ok(json!({"call_id":call,"action_id":id,"transitions":rows.iter().map(|r|json!({"from":r.from_state,"to":r.to_state,"external_id":r.external_id,"created_ms":r.created_ms})).collect::<Vec<_>>()}))
     }
@@ -150,7 +150,7 @@ impl Store{
         })
     }
     pub fn call_proposals(&self,call:&str)->Result<Vec<Value>>{
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query(format!("{SELECT} WHERE call_id=? ORDER BY created_ms LIMIT 20")).bind::<Text,_>(call).load::<Proposal>(&mut *c)?;
         rows.iter().map(Proposal::value).collect()
     }

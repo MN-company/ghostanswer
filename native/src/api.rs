@@ -39,9 +39,11 @@ fn identities(st: &Store, chat: &str) -> Vec<String> {
     ids
 }
 fn level(st: &Store, chat: &str) -> &'static str { st.policy(chat).map_or("osserva", |p| crate::contact_profile::level(&p, crate::autopilot::group_chat(chat))) }
-fn readable(st: &Store, chat: &str) -> bool {
+fn readable(st: &Store, chat: &str) -> bool { opens(st, chat, plugins::setting(st, "api", "read")) }
+/// The same choice of chats, for whoever has it: "none", "approved" (where Ghost works) or "full".
+pub(crate) fn opens(st: &Store, chat: &str, read: &str) -> bool {
     if !crate::autopilot::private_chat(chat) && !crate::autopilot::group_chat(chat) { return false }
-    match plugins::setting(st, "api", "read") {
+    match read {
         "full" => true,
         "approved" => identities(st, chat).iter().any(|id| level(st, id) != "osserva"),
         _ => false,
@@ -205,7 +207,7 @@ async fn send(State(s): State<Arc<App>>, q: std::result::Result<Json<Outgoing>, 
 // ---- the owner's side, from the dashboard ----
 
 /// Public HTTPS only: Ghost must not be a way into the network it runs in.
-fn address(raw: &str) -> Result<String> {
+pub(crate) fn address(raw: &str) -> Result<String> {
     let url = reqwest::Url::parse(raw.trim()).ok().context("invalid event address")?;
     let host = url.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
     let named = host.contains('.') && host.rsplit('.').next().is_some_and(|t| t.starts_with(|c: char| c.is_ascii_alphabetic()))
@@ -284,7 +286,7 @@ fn target(st: &Store) -> Option<(String, String)> {
 
 /// How far the messages and Ghost's own journal have been read.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Cursor { messages: i64, activity: i64 }
+pub(crate) struct Cursor { pub messages: i64, pub activity: i64 }
 #[derive(QueryableByName)]
 struct Ends { #[diesel(sql_type=BigInt)] messages: i64, #[diesel(sql_type=BigInt)] activity: i64 }
 #[derive(QueryableByName)]
@@ -297,14 +299,14 @@ struct Done { #[diesel(sql_type=BigInt)] seq: i64, #[diesel(sql_type=Text)] kind
 #[derive(QueryableByName)]
 struct Reply { #[diesel(sql_type=Text)] state: String, #[diesel(sql_type=Text)] reply: String, #[diesel(sql_type=Nullable<Text>)] incoming: Option<String> }
 
-fn ends(st: &Store) -> Result<Cursor> {
+pub(crate) fn ends(st: &Store) -> Result<Cursor> {
     let mut c = st.read()?;
     let e = sql_query("SELECT COALESCE((SELECT MAX(rowid) FROM messages),0) AS messages,COALESCE((SELECT MAX(seq) FROM activity),0) AS activity").get_result::<Ends>(&mut *c)?;
     Ok(Cursor { messages: e.messages, activity: e.activity })
 }
 /// The next event to tell, with the cursor to keep once it is told. Without an
 /// event the cursor has simply moved past what nobody asked to know.
-fn next(st: &Store, from: Cursor, at: i64) -> Result<(Cursor, Option<Value>)> {
+pub(crate) fn next(st: &Store, from: Cursor, at: i64, read: &str) -> Result<(Cursor, Option<Value>)> {
     let end = ends(st)?;
     let incoming = { let mut c = st.read()?;
         sql_query("SELECT * FROM (SELECT m.rowid AS seq,m.chat,m.id,m.sender,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms,m.text,COALESCE(x.sender_name,'') AS sender_name,COALESCE(x.media_type,'') AS media,COALESCE(x.filename,'') AS filename FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.rowid>? AND m.rowid<=? AND m.own=0) WHERE ms>? ORDER BY seq LIMIT 100")
@@ -313,7 +315,7 @@ fn next(st: &Store, from: Cursor, at: i64) -> Result<(Cursor, Option<Value>)> {
     let mut to = from;
     for m in incoming {
         to.messages = m.seq;
-        if !readable(st, &m.chat) || m.text.is_empty() && m.media.is_empty() { continue }
+        if !opens(st, &m.chat, read) || m.text.is_empty() && m.media.is_empty() { continue }
         let raw = json!({"id":m.id,"timestamp":time(m.ms),"is_from_me":false,"sender":m.sender,"sender_name":m.sender_name,"content":m.text,"media_type":m.media,"filename":m.filename});
         return Ok((to, Some(json!({"id":format!("message:{}:{}", m.chat, m.id),"type":"message","at":time(m.ms),"chat":place(st, &m.chat),"message":message(st, &raw)}))))
     }
@@ -325,21 +327,21 @@ fn next(st: &Store, from: Cursor, at: i64) -> Result<(Cursor, Option<Value>)> {
     let full = journal.len() == 100;
     for d in journal {
         to.activity = d.seq;
-        if let Some(event) = told(st, &d)? { return Ok((to, Some(event))) }
+        if let Some(event) = told(st, &d, read)? { return Ok((to, Some(event))) }
     }
     if !full { to.activity = end.activity }
     Ok((to, None))
 }
 fn place(st: &Store, chat: &str) -> Value { json!({"id":chat,"name":st.memory_contact_name(chat).ok(),"group":crate::autopilot::group_chat(chat)}) }
-fn told(st: &Store, d: &Done) -> Result<Option<Value>> {
+fn told(st: &Store, d: &Done, read: &str) -> Result<Option<Value>> {
     if d.kind == "bark_call" {
-        let Some(c) = st.calls(Some(&d.record_id), 1)?.pop().filter(|c| readable(st, &c.peer)) else { return Ok(None) };
+        let Some(c) = st.calls(Some(&d.record_id), 1)?.pop().filter(|c| opens(st, &c.peer, read)) else { return Ok(None) };
         return Ok(Some(json!({"id":format!("call:{}", c.call_id),"type":"call_ended","at":time(d.at_ms),"chat":place(st, &c.peer),
             "call":{"id":c.call_id,"direction":c.direction,"seconds":(c.ended_ms.unwrap_or(c.created_ms) - c.created_ms).max(0) / 1000,"connected":c.media_connected != 0}})))
     }
     let v: Value = serde_json::from_str(&d.record_id).unwrap_or(Value::Null);
     let (Some(chat), Some(id)) = (v["chat"].as_str(), v["id"].as_str()) else { return Ok(None) };
-    if !readable(st, chat) { return Ok(None) }
+    if !opens(st, chat, read) { return Ok(None) }
     let row = { let mut c = st.read()?;
         sql_query("SELECT e.state,e.reply,m.text AS incoming FROM auto_reply_events e LEFT JOIN messages m ON m.chat=e.chat AND m.id=e.message_id WHERE e.chat=? AND e.message_id=?").bind::<Text, _>(chat).bind::<Text, _>(id).load::<Reply>(&mut *c)?.pop() };
     let Some(r) = row.filter(|r| r.state == d.state) else { return Ok(None) };
@@ -365,7 +367,7 @@ async fn turn(st: &Store, client: &reqwest::Client, ahead: &mut Option<Cursor>) 
     };
     let Some(stored) = stored else { let c = ends(st)?; keep(st, c)?; *ahead = Some(c); return Ok(false) };
     let from = ahead.map_or(stored, |a| Cursor { messages: a.messages.max(stored.messages), activity: a.activity.max(stored.activity) });
-    let (to, event) = next(st, from, now())?;
+    let (to, event) = next(st, from, now(), plugins::setting(st, "api", "read"))?;
     let Some(event) = event else { *ahead = Some(to); return Ok(false) };
     let r = post(client, &url, &secret, &event).await;
     // The owner may have changed the address meanwhile.
@@ -482,7 +484,7 @@ mod tests {
         write(&st, LID, "m1", 0, now(), "ci vediamo?"); write(&st, LID, "m2", 0, now(), "il codice di verifica è 123456");
         journal(&st, LID, "m1", "draft_ready", "sì"); journal(&st, PN, "x", "accepted", "ok");
         let mut out = Vec::new();
-        for _ in 0..10 { let (to, e) = next(&st, at, now()).unwrap(); at = to; if let Some(e) = e { out.push(e) } }
+        for _ in 0..10 { let (to, e) = next(&st, at, now(), "approved").unwrap(); at = to; if let Some(e) = e { out.push(e) } }
         assert_eq!(out.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(), ["message", "message", "needs_you"]);
         assert_eq!((out[0]["message"]["text"].as_str(), out[1]["message"]["text"].as_str()), (Some("ci vediamo?"), Some(HIDDEN)));
         assert_eq!((out[2]["reply"].as_str(), out[2]["incoming"].as_str()), (Some("sì"), Some("ci vediamo?")));

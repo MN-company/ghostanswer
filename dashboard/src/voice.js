@@ -41,7 +41,7 @@ function showPage(name,settingsArea=null,back=false){
   showPerson();if(next!=="chat")endCorrection();showChat();
   if(next==="chat")refreshChat().catch(e=>notice(e.message));
   if(next==="settings")showSettingsArea(settingsArea).catch(e=>notice(e.message));
-  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential();apiSecret=""}
+  if(next==="plugins")loadPlugins().catch(e=>notice(e.message));else{clearQr();cancelV18Credential();apiSecret=chatgptRequest=""}
   if(next==="learn")loadFeed().catch(e=>notice(e.message));
 }
 function closePanel(){

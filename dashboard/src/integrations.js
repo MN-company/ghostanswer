@@ -81,7 +81,7 @@ let v18ConnectionEpoch=0;
 function cancelV18Credential(){
   for(const form of $("plugins-page").querySelectorAll(".connection-card-form"))form.reset();
 }
-function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();apiSecret="";$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
+function resetV18Connections(){resetV18CalendarSelection();v18ConnectionEpoch++;cancelV18Credential();apiSecret=chatgptRequest="";$("v18-connections-list").replaceChildren();$("plugins-list").replaceChildren();for(const id of PLUGIN_CARDS)$("plugin-"+id).querySelector(".plugin-top").replaceChildren();plugins=null;$("v18-connections-status").textContent="";}
 const connectionMeta={
   GEMINI_API_KEY:{mark:"G",hint:"Decisioni e telefonate",url:"https://aistudio.google.com/apikey"},
   OPENROUTER_API_KEY:{mark:"O",hint:"Risposte, consigli, memoria, foto, vocali e ricerche",url:"https://openrouter.ai/settings/keys"},
@@ -91,7 +91,8 @@ const connectionMeta={
   ICLOUD_CALENDAR:{mark:"C",hint:"Disponibilità e calendari"},
   ICLOUD_CONTACTS:{mark:"R",hint:"Rubrica in sola lettura"},
   GOOGLE_OAUTH:{mark:"G",hint:"Agenda e posta, in sola lettura",url:"https://console.cloud.google.com/auth/clients"},
-  CLAUDE_GUARDIAN:{mark:"C",hint:"Svolge i compiti che gli affidi in chat e cerca la causa dei guasti che Ghost non ripara",url:"https://claude.ai/code/routines"}
+  CLAUDE_GUARDIAN:{mark:"C",hint:"Svolge i compiti che gli affidi in chat e cerca la causa dei guasti che Ghost non ripara",url:"https://claude.ai/code/routines"},
+  R2_ARCHIVE:{mark:"R",hint:"Copie cifrate dell’archivio fuori dal server: una al giorno, una a settimana, una al mese",url:"https://dash.cloudflare.com/?to=/:account/r2/api-tokens"}
 };
 function renderV18Connection(item,ready){
   const meta=connectionMeta[item.name]||{mark:"·",hint:"Servizio esterno"};
@@ -103,11 +104,17 @@ function renderV18Connection(item,ready){
   const form=node("form",null,"connection-card-form");form.autocomplete="off";
   let account=null;
   if(item.paired){
-    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":item.name==="RESEND"?"Email del tuo account Resend":item.name==="CLAUDE_GUARDIAN"?"Indirizzo della chiamata":"Account iCloud");
-    account=node("input");account.type=["GOOGLE_OAUTH","CLAUDE_GUARDIAN"].includes(item.name)?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";
+    const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client ID":item.name==="RESEND"?"Email del tuo account Resend":item.name==="CLAUDE_GUARDIAN"?"Indirizzo della chiamata":item.name==="R2_ARCHIVE"?"Indirizzo S3 del bucket":"Account iCloud");
+    account=node("input");account.type=["GOOGLE_OAUTH","CLAUDE_GUARDIAN","R2_ARCHIVE"].includes(item.name)?"text":"email";account.maxLength=320;account.required=true;account.autocomplete="off";account.autocapitalize="off";
     label.append(account);form.append(label);
   }
-  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.name==="CLAUDE_GUARDIAN"?"Token":item.paired&&item.name!=="RESEND"?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
+  // R2 needs one value more: the key's id travels with the address.
+  let keyId=null;
+  if(item.name==="R2_ARCHIVE"){
+    const label=node("label","Access Key ID");keyId=node("input");keyId.type="text";keyId.maxLength=128;keyId.required=true;keyId.autocomplete="off";keyId.spellcheck=false;keyId.autocapitalize="off";
+    label.append(keyId);form.append(label);
+  }
+  const label=node("label",item.name==="GOOGLE_OAUTH"?"OAuth Client Secret":item.name==="CLAUDE_GUARDIAN"?"Token":item.name==="R2_ARCHIVE"?"Secret Access Key":item.paired&&item.name!=="RESEND"?"Password specifica per l’app":item.name==="WACOPILOT_BARK_DEVICE_KEY"?"Chiave dispositivo":"Chiave API");
   const secret=node("input");secret.type="password";secret.maxLength=4096;secret.required=true;secret.autocomplete="off";secret.spellcheck=false;secret.autocapitalize="off";
   secret.placeholder=item.configured?"Inserisci una nuova chiave":"Incolla la chiave";
   label.append(secret);form.append(label);
@@ -119,14 +126,14 @@ function renderV18Connection(item,ready){
     if(busy||!ready||!authenticated)return;
     const epoch=generation,local=v18ConnectionEpoch;
     const payload={name:item.name,expected_revision:item.revision,disable,confirmed:true};
-    if(!disable){payload.credential=secret.value.trim();if(account)payload.account=account.value.trim();}
+    if(!disable){payload.credential=secret.value.trim();if(account)payload.account=account.value.trim();if(keyId)payload.account+=" "+keyId.value.trim();}
     busy=true;save.disabled=true;if(off)off.disabled=true;
     form.reset();feedback.textContent=disable?"Disconnessione…":"Verifica della chiave…";
     try{
       const result=await call("v18_connections_save",payload,50000);
       if(!authenticated||epoch!==generation||local!==v18ConnectionEpoch)return;
       await loadV18Connections();
-      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":result.verification?.email_sent?"Resend collegato. Ti ho mandato un'email di prova: guarda anche nello spam.":result.verification?.claude_called?"Claude collegato. Si è aperto un thread di prova nel progetto.":"Connessione salvata.");
+      notice(disable?"Connessione disattivata.":result.verification?.oauth_consent_required?"Client OAuth salvato. Completa il consenso Google Calendar.":result.verification?.email_sent?"Resend collegato. Ti ho mandato un'email di prova: guarda anche nello spam.":result.verification?.claude_called?"Claude collegato. Si è aperto un thread di prova nel progetto.":result.verification?.archive_ready?"Cloudflare R2 collegato. Le copie di oggi partono adesso, se mancano.":"Connessione salvata.");
     }catch(e){if(authenticated&&epoch===generation&&local===v18ConnectionEpoch){feedback.textContent=e.message;feedback.classList.add("warn");}}
     finally{if("credential" in payload)payload.credential="";if("account" in payload)payload.account="";busy=false;save.disabled=!ready;if(off)off.disabled=!ready;}
   }
@@ -137,7 +144,7 @@ function renderV18Connection(item,ready){
   }
   if(meta.url){const link=node("a","Ottieni chiave");link.href=meta.url;link.target="_blank";link.rel="noopener noreferrer";actions.append(link);}
   form.append(actions,feedback);form.addEventListener("submit",e=>{e.preventDefault();void change(false)});
-  if(!ready){secret.disabled=true;if(account)account.disabled=true;}
+  if(!ready){secret.disabled=true;if(account)account.disabled=true;if(keyId)keyId.disabled=true;}
   if(!item.configured){card.append(form);return card}
   const edit=node("details");edit.append(node("summary","Cambia o disconnetti"),form);card.append(edit);return card;
 }
@@ -165,6 +172,7 @@ async function loadV18Connections(){
   $("plugins-intro").hidden=!Array.isArray(described?.plugins);
   for(const el of $("plugins-page").querySelectorAll(".own-switch"))el.hidden=Array.isArray(described?.plugins);
   $("plugins-list").replaceChildren();
+  $("plugin-add").hidden=!Array.isArray(described?.plugins);
   for(const id of PLUGIN_CARDS)$("plugin-"+id).hidden=!plugins.some(p=>p.id===id);
   for(const p of plugins){
     let top=PLUGIN_CARDS.includes(p.id)?$("plugin-"+p.id).querySelector(".plugin-top"):null;
@@ -189,7 +197,7 @@ function drawPlugin(top,p,items,ready){
   for(const [n,perm] of (p.permissions||[]).entries()){
     const line=node("div",null,"line"),label=node("label",perm.label),pick=node("select");
     pick.id="permission-"+p.id+"-"+n;label.htmlFor=pick.id;
-    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing"&&!p.api;
+    pick.replaceChildren(...(perm.options||[]).map(o=>{const e=node("option",o.label);e.value=o.value;return e}));pick.value=perm.value;pick.disabled=p.state==="missing"&&!p.api&&!p.chatgpt;
     pick.onchange=()=>manage(pick,async()=>{try{await save({permissions:{[perm.key]:pick.value}})}catch(e){pick.value=perm.value;throw e}});
     line.append(label,pick);lines.append(line);
   }
@@ -197,6 +205,9 @@ function drawPlugin(top,p,items,ready){
   if(lines.childElementCount)parts.push(lines);
   if(p.people)parts.push(pluginPeople(p,save));
   if(p.api)parts.push(...apiParts(p.api));
+  if(Array.isArray(p.apps))parts.push(...appParts(p.apps,ready));
+  if(p.chatgpt)parts.push(...chatgptParts(p.chatgpt));
+  if(p.extension)parts.push(...extensionParts(p,p.extension,ready));
   for(const account of p.accounts||[]){
     const item=items.find(i=>i.name===account.connection);if(!item)continue;
     const box=node("details",null,"fold"),sum=node("summary",account.name);
@@ -224,6 +235,114 @@ function pluginPeople(p,save){
   find.oninput=()=>found.replaceChildren(...peopleNamed(find.value).filter(c=>!chosen.includes(c.jid)).map(c=>{const b=action("",()=>save({people:[...chosen,c.jid]}));b.className="contact";b.append(avatar(c.name),node("strong",c.name));return b}));
   box.append(names,find,found);return box;
 }
+// The apps the owner added by their MCP address. Address and key are never sent back here.
+function appParts(apps,ready){
+  const parts=[];
+  for(const app of apps){
+    const box=node("details",null,"fold"),sum=node("summary",app.name),buttons=node("div",null,"actions");
+    sum.append(node("span","Collegata","plugin-state on"));
+    const off=action("Togli",async()=>{if(!window.confirm("Ghost non userà più "+app.name+" e dimenticherà la chiave. Togliere l’app?"))return;await call("apps_remove",{id:app.id,confirmed:true});await loadV18Connections();notice("App tolta.")});
+    off.className="quiet";off.disabled=!ready;off.setAttribute("aria-label","Togli "+app.name);buttons.append(off);
+    box.append(sum,node("p",app.host+(app.actions===null?" · le app che colleghi nel tuo account Composio":" · "+(app.actions===1?"1 azione":app.actions+" azioni")),"muted"),buttons);parts.push(box);
+  }
+  const box=node("details",null,"fold"),form=node("form",null,"connection-card-form"),actions=node("div",null,"connection-card-actions"),save=node("button","Aggiungi","primary");
+  const field=(text,type,max,hint)=>{const label=node("label",text),input=node("input");input.type=type;input.maxLength=max;input.placeholder=hint;input.autocomplete="off";input.spellcheck=false;input.autocapitalize="off";label.append(input);form.append(label);return input};
+  const name=field("Nome","text",40,"Per esempio Todoist"),url=field("Indirizzo MCP","url",2048,"https://"),key=field("Chiave, se l’app la chiede","password",2000,"Incolla la chiave"),header=field("Intestazione della chiave","text",100,"Authorization");
+  name.required=url.required=true;save.type="submit";
+  actions.append(save,action("Compila per Composio",()=>{name.value="Composio";url.value="https://connect.composio.dev/mcp";header.value="x-consumer-api-key";key.focus()}));
+  form.append(node("p","Indirizzo e chiave sono nelle istruzioni dell’app. Con Composio ne colleghi tante insieme dal suo sito, ma Composio può conservare fino a un anno i dati che passano. Per posta e calendario Ghost usa i suoi plugin.","muted"),actions);
+  const feedback=node("p","","connection-feedback");feedback.setAttribute("role","status");form.append(feedback);
+  if(!ready)for(const e of form.querySelectorAll("input,button"))e.disabled=true;
+  // The key leaves the page at once; the rest stays, to correct what was wrong.
+  form.addEventListener("submit",e=>{e.preventDefault();void manage(save,async()=>{
+    const app={name:name.value.trim(),url:url.value.trim(),key:key.value.trim(),header:header.value.trim()};
+    key.value="";feedback.classList.remove("warn");feedback.textContent="Chiedo all’app che cosa sa fare…";
+    try{await call("apps_add",app,90000)}catch(e){feedback.textContent=e.message;feedback.classList.add("warn");return}finally{app.key=""}
+    await loadV18Connections();notice("App aggiunta. Chiedi a Ghost di usarla, nella chat con te.");
+  })});
+  box.append(node("summary","Aggiungi MCP"),form);parts.push(box);return parts;
+}
+// A plugin with its own code: what it needs, what went wrong, what it does and how to take it away.
+function extensionParts(p,x,ready){
+  const parts=[],fold=name=>{const box=node("details",null,"fold");box.append(node("summary",name));parts.push(box);return box};
+  if(x.missing)parts.push(node("p","Per funzionare gli manca un’impostazione.","muted warn"));
+  if(x.error)parts.push(node("p",(x.stopped?"Si è fermato dopo troppi errori di fila: spegnilo e riaccendilo per farlo riprovare. ":"")+"Ultimo errore, "+fmt(x.error_at)+": "+(x.error.startsWith("stopped:")?"l’ho fermato, perché era troppo lento o usava troppa memoria":x.error),"muted warn"));
+  if(x.waits)parts.push(node("p","Finché non può leggere i messaggi non parte da solo: scegli quali con «Legge i messaggi».","muted warn"));
+  if(x.settings.length){
+    const box=fold("Impostazioni"),form=node("form",null,"connection-card-form"),save=node("button","Salva","primary"),buttons=node("div",null,"connection-card-actions"),feedback=node("p","","connection-feedback"),fields=[];
+    box.open=x.missing;feedback.setAttribute("role","status");save.type="submit";buttons.append(save);
+    for(const s of x.settings){
+      const label=node("label",s.label+(s.optional?", facoltativo":"")),field=node(s.type==="choice"?"select":"input");
+      if(s.type==="choice"){field.append(...(s.value?[]:[""]).concat(s.options).map(o=>{const e=node("option",o||"Scegli");e.value=o;return e}));field.value=s.value||""}
+      else if(s.type==="boolean"){field.type="checkbox";field.checked=s.value===true;label.className="check"}
+      else{field.type=s.type==="secret"?"password":s.type==="number"?"number":"text";field.autocomplete="off";field.spellcheck=false;field.maxLength=2000;
+        if(s.type==="number")field.step="any";if(s.type==="secret"){field.disabled=!ready;field.placeholder=s.configured?"Salvata: scrivi per cambiarla":"Incolla la chiave"}else field.value=s.value??""}
+      if(s.type==="boolean")label.prepend(field," ");else label.append(field);
+      form.append(label);if(s.help)form.append(node("p",s.help,"muted"));fields.push([s,field]);
+    }
+    form.append(buttons,feedback);box.append(form);
+    form.addEventListener("submit",e=>{e.preventDefault();void manage(save,async()=>{
+      const settings={},keys=[];
+      for(const [s,field] of fields){
+        if(s.type==="secret"){if(field.value.trim())keys.push([s,field.value.trim()]);field.value=""}
+        else settings[s.key]=s.type==="boolean"?field.checked:field.value.trim()===""?null:s.type==="number"?Number(field.value):field.value.trim();
+      }
+      try{
+        for(const [s,credential] of keys)await call("v18_connections_save",{name:s.connection,expected_revision:s.revision,disable:false,credential,confirmed:true},50000);
+        await call("extension_settings",{id:p.id,settings});
+      }catch(e){feedback.textContent=e.message;feedback.classList.add("warn");return}
+      await loadV18Connections();notice("Impostazioni salvate.");
+    })});
+  }
+  const about=fold("Informazioni"),buttons=node("div",null,"actions");
+  for(const text of extensionFacts(x))about.append(node("p",text,"muted"));
+  about.append(node("p","Versione "+x.version+(x.author?", di "+x.author:"")+(x.origin==="community"?", dalla community.":", da un file.")+(x.last_run?" Ultima volta: "+fmt(x.last_run)+".":""),"muted"));
+  if(x.homepage){const a=node("a","Pagina del plugin");a.href=x.homepage;a.target="_blank";a.rel="noopener noreferrer";buttons.append(a)}
+  const off=action("Togli",async()=>{if(!window.confirm("Ghost toglierà "+p.name+" con le sue impostazioni e i suoi dati. Continuare?"))return;await call("extension_remove",{id:p.id,confirmed:true});await loadV18Connections();notice("Plugin tolto.")});
+  off.className="quiet";off.setAttribute("aria-label","Togli "+p.name);buttons.append(off);about.append(buttons);return parts;
+}
+function extensionFacts(x){
+  const out=[];
+  if(x.actions.length)out.push("Quando glielo chiedi: "+x.actions.map(a=>a.name+(a.changes?" (dopo il tuo «conferma»)":"")).join(", ")+".");
+  if(x.starts.length)out.push("Da solo: "+x.starts.join(", ")+".");
+  return out;
+}
+const extensionAsks=x=>x.asks.length?"Chiede: "+x.asks.map(a=>"«"+a+"»").join(", ")+".":"Non chiede nessun permesso.";
+async function installExtension(x,payload){
+  const r=await call("extension_install",{...payload,confirmed:true},60000);
+  if(r.refused)throw Error("Il plugin non è valido: "+r.refused);
+  await loadV18Connections();const mine=plugins.find(p=>p.id===x.id);
+  notice(mine?.state==="off"?x.name+" è installato, ma spento: accendilo dalla sua scheda.":x.name+" è installato.");
+}
+const communityBox=$("plugin-community");
+async function loadCommunity(){
+  const list=$("plugin-community-list");list.replaceChildren(node("p","Caricamento…","muted"));
+  try{
+    const found=(await call("extension_catalog",{},60000)).plugins;
+    list.replaceChildren(...found.map(x=>{
+      const line=node("div",null,"line"),text=node("span",x.name),same=x.installed===x.version;
+      for(const t of [x.about,...extensionFacts(x),extensionAsks(x),"Versione "+x.version+(x.author?", di "+x.author:"")])text.append(node("small",t));
+      const add=action(same?"Installato":x.installed?"Aggiorna":"Installa",async()=>{await installExtension(x,{community:x.id,at:x.at});await loadCommunity()});
+      add.disabled=same;add.setAttribute("aria-label",add.textContent+" "+x.name);line.append(text,add);return line;
+    }));
+    if(!found.length)list.append(node("p","Per ora non c’è nessun plugin.","muted"));
+  }catch(e){list.replaceChildren(node("p",e.message,"muted warn"))}
+}
+communityBox.addEventListener("toggle",()=>{if(communityBox.open)void loadCommunity()});
+$("plugin-files").onchange=async()=>{
+  const out=$("plugin-file-check"),files=[...$("plugin-files").files],pick=name=>files.find(f=>f.name===name);
+  const say=(text,bad)=>out.replaceChildren(node("p",text,bad?"muted warn":"muted"));
+  if(!files.length)return out.replaceChildren();
+  if(!pick("plugin.json")||!pick("index.js"))return say("Servono tutti e due i file: plugin.json e index.js.",true);
+  if(files.some(f=>f.size>100000))return say("I file sono troppo grandi: il codice può arrivare a 100 KB.",true);
+  try{
+    const manifest=await pick("plugin.json").text(),code=await pick("index.js").text(),x=await call("extension_check",{manifest});
+    if(x.refused)return say("Il plugin non è valido: "+x.refused,true);
+    const add=action("Installa "+x.name,async()=>{await installExtension(x,{manifest,code});$("plugin-files").value="";out.replaceChildren()}),buttons=node("div",null,"actions");
+    add.className="primary";buttons.append(add);
+    out.replaceChildren(node("p",x.about),...[...extensionFacts(x),extensionAsks(x)].map(t=>node("p",t,"muted")),buttons);
+  }catch(e){say(e.message,true)}
+};
 // Ghost for other programs: one key, shown once, and one address that receives what happens.
 let apiSecret="";
 function apiParts(api){
@@ -251,6 +370,31 @@ function apiParts(api){
   how.append(lines);return parts;
 }
 function apiExample(name,text){const box=node("div",null,"api-example");box.append(node("span",name),node("code",text));return box}
+// ChatGPT sends the owner here with its request: the yes is given in the card, inside the session.
+let chatgptRequest="";
+function chatgptParts(link){
+  const parts=[],buttons=node("div",null,"actions");
+  if(chatgptRequest){
+    const reply=allow=>async()=>{
+      const request=chatgptRequest;chatgptRequest="";
+      const to=new URL((await call("chatgpt_answer",{request,allow}).catch(async e=>{await loadV18Connections();throw e})).to);
+      if(to.origin!=="https://chatgpt.com")throw Error("Indirizzo di ChatGPT non valido");
+      window.location.assign(to.href);
+    };
+    const yes=action("Consenti",reply(true));yes.className="primary chatgpt-yes";buttons.append(yes,action("Rifiuta",reply(false)));
+    return [node("p","ChatGPT chiede di usare Ghost. Consenti solo se hai appena premuto Collega in ChatGPT."),buttons];
+  }
+  if(link.linked){
+    const off=action("Scollega",async()=>{if(!window.confirm("ChatGPT non potrà più usare Ghost. Scollegare?"))return;await call("chatgpt_forget",{confirmed:true});await loadV18Connections()});
+    buttons.append(off);return [node("p","Collegato dal "+fmt(link.since)+".","muted"),buttons];
+  }
+  if(!link.address)return parts;
+  const label=node("label","Indirizzo da incollare in ChatGPT"),field=node("input");field.readOnly=true;field.value=link.address;field.onfocus=()=>field.select();label.append(field);
+  buttons.append(action("Copia",async()=>{await navigator.clipboard.writeText(link.address);notice("Indirizzo copiato.")}));
+  const open=node("a","Apri ChatGPT");open.href="https://chatgpt.com/plugins";open.target="_blank";open.rel="noopener";buttons.className="connection-card-actions";buttons.append(open);
+  parts.push(label,node("p","In ChatGPT sul web apri Plugin, premi + e aggiungi un server MCP con questo indirizzo e accesso OAuth. Poi torni qui a dare il consenso.","muted"),buttons);
+  return parts;
+}
 // Google asks for its own consent after the client is saved.
 function renderGoogle(){
   const g=voiceSettings?.google_calendar;

@@ -16,8 +16,10 @@ fn count(a:&Value,k:&str,default:i64,max:i64)->Result<i64>{let v=a[k].as_i64().u
 fn now()->i64{chrono::Utc::now().timestamp_millis()}
 pub(crate) fn hash(v:&Value)->String{format!("{:x}",Sha256::digest(v.to_string().as_bytes()))}
 #[derive(QueryableByName)]struct Raw{#[diesel(sql_type=Text)]id:String,#[diesel(sql_type=Text)]sender:String,#[diesel(sql_type=Text)]text:String,#[diesel(sql_type=Text)]timestamp:String,#[diesel(sql_type=Integer)]own:i32,#[diesel(sql_type=Text)]media:String}
+/// Exactly the order of the index `messages_order`: any other tie-break reads and sorts the whole chat.
+const LATEST:&str="SELECT m.id,m.sender,m.text,m.timestamp,m.own,COALESCE(x.media_type,'') AS media FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.own DESC,m.rowid DESC LIMIT ?";
 fn snapshot(c:&mut SqliteConnection,chat:&str,limit:i32)->Result<Vec<Value>>{
-    let rows=sql_query("SELECT m.id,m.sender,m.text,m.timestamp,m.own,COALESCE(x.media_type,'') AS media FROM messages m LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE m.chat=? ORDER BY (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) DESC,m.own DESC,m.rowid DESC LIMIT ?")
+    let rows=sql_query(LATEST)
         .bind::<Text,_>(chat).bind::<Integer,_>(limit).load::<Raw>(c)?;
     Ok(rows.into_iter().map(|r|json!({"id":r.id,"chat_jid":chat,"sender":r.sender,"content":r.text,"timestamp_ms":r.timestamp,"is_from_me":r.own!=0,"media_type":r.media})).collect())
 }
@@ -61,21 +63,25 @@ fn exact_target(c:&mut SqliteConnection,j:&str,target:&str,fp:&str)->Result<Valu
 // Installation-wide default is applied only to already authorized direct-chat
 // automation. An explicit per-chat opt-out after migration is preserved.
 pub fn media_default()->bool{crate::config::allowed("V14_MEDIA_DEFAULT")}
-pub(crate) fn apply_media_default(c:&mut SqliteConnection,enabled:bool,t:i64)->Result<usize>{
+/// From only watching to proposing or answering, also when an old permission had been suspended.
+fn starts_answering(prior:&Value,p:&Value)->bool{matches!(p["mode"].as_str(),Some("automatic"|"draft"))&&crate::contact_profile::level(prior,false)=="osserva"}
+// Once more since December 2026: a chat brought back from a suspended level used to
+// keep the attachments off without a word.
+pub(crate) fn apply_media_default(c:&mut SqliteConnection,enabled:bool)->Result<usize>{
     if !enabled{return Ok(0)}
     c.transaction::<usize,anyhow::Error,_>(|c|{
-        if !sql_query("SELECT value AS payload FROM settings WHERE key='v14_media_default_applied'").load::<JsonRow>(c)?.is_empty(){return Ok(0)}
+        if !sql_query("SELECT value AS payload FROM settings WHERE key='media_default_reapplied'").load::<JsonRow>(c)?.is_empty(){return Ok(0)}
         #[derive(QueryableByName)]struct StoredPolicy{#[diesel(sql_type=Text)]chat:String,#[diesel(sql_type=Text)]payload:String}
         let rows=sql_query("SELECT chat,payload FROM conversation_policies").load::<StoredPolicy>(c)?;
         let mut changed=0;
         for r in rows{
             let mut p:Value=serde_json::from_str(&r.payload)?;
             if !crate::autopilot::private_chat(&r.chat)||p["confirmed_by_user"]!=true||p["legacy_review_required"]==true||!matches!(p["mode"].as_str(),Some("automatic"|"draft"))||p["media_enabled"]==true{continue}
-            p["media_enabled"]=json!(true);p["activated_ms"]=json!(t);
+            p["media_enabled"]=json!(true);
             sql_query("UPDATE conversation_policies SET payload=? WHERE chat=?").bind::<Text,_>(p.to_string()).bind::<Text,_>(&r.chat).execute(c)?;
             audit(c,"conversation_policy",&r.chat,"owner_media_default_applied")?;changed+=1;
         }
-        sql_query("INSERT INTO settings(key,value) VALUES('v14_media_default_applied','1')").execute(c)?;
+        sql_query("INSERT INTO settings(key,value) VALUES('media_default_reapplied','1')").execute(c)?;
         Ok(changed)
     })
 }
@@ -160,17 +166,13 @@ impl Store{
             #[diesel(sql_type=Text)]read_state:String,#[diesel(sql_type=Nullable<BigInt>)]evidence_ms:Option<i64>,
             #[diesel(sql_type=Integer)]needs_reply:i32
         }
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
-        let rows=sql_query("WITH jids AS (SELECT chat AS jid FROM messages GROUP BY chat), recent AS (SELECT j.jid,COALESCE(n.name,j.jid) AS name,m.id,m.text,CAST(m.timestamp AS INTEGER) AS ms,m.own,COALESCE(x.media_type,'') AS media,t.state AS task_state,t.note,CASE WHEN r.last_message_id=m.id AND r.range_ms>=CAST(m.timestamp AS INTEGER) AND r.evidence_ms>=CAST(m.timestamp AS INTEGER) THEN CASE WHEN r.read=1 THEN 'read' ELSE 'unread' END ELSE 'unknown' END AS read_state,r.evidence_ms,CASE WHEN m.own=0 AND COALESCE(t.state,'open') NOT IN ('done','skip','waiting') THEN 1 ELSE 0 END AS needs_reply FROM jids j JOIN messages m ON m.rowid=(SELECT z.rowid FROM messages z WHERE z.chat=j.jid ORDER BY (CASE WHEN CAST(z.timestamp AS INTEGER)<100000000000 THEN CAST(z.timestamp AS INTEGER)*1000 ELSE CAST(z.timestamp AS INTEGER) END) DESC,z.own DESC,z.rowid DESC LIMIT 1) LEFT JOIN chat_names n ON n.jid=j.jid LEFT JOIN message_meta x ON x.chat=j.jid AND x.id=m.id LEFT JOIN conversation_tasks t ON t.chat=j.jid AND t.message_id=m.id LEFT JOIN read_ranges r ON r.chat=j.jid) SELECT * FROM recent WHERE (?='all' OR (?='needs_reply' AND needs_reply=1) OR (?='unread' AND read_state='unread')) ORDER BY ms DESC,jid LIMIT ? OFFSET ?")
+        let mut c=self.read()?;
+        let rows=sql_query("WITH jids AS (SELECT chat AS jid FROM messages GROUP BY chat), recent AS (SELECT j.jid,COALESCE(n.name,j.jid) AS name,m.id,m.text,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms,m.own,COALESCE(x.media_type,'') AS media,t.state AS task_state,t.note,CASE WHEN r.last_message_id=m.id AND r.range_ms>=(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AND r.evidence_ms>=(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) THEN CASE WHEN r.read=1 THEN 'read' ELSE 'unread' END ELSE 'unknown' END AS read_state,r.evidence_ms,CASE WHEN m.own=0 AND COALESCE(t.state,'open') NOT IN ('done','skip','waiting') THEN 1 ELSE 0 END AS needs_reply FROM jids j JOIN messages m ON m.rowid=(SELECT z.rowid FROM messages z WHERE z.chat=j.jid ORDER BY (CASE WHEN CAST(z.timestamp AS INTEGER)<100000000000 THEN CAST(z.timestamp AS INTEGER)*1000 ELSE CAST(z.timestamp AS INTEGER) END) DESC,z.own DESC,z.rowid DESC LIMIT 1) LEFT JOIN chat_names n ON n.jid=j.jid LEFT JOIN message_meta x ON x.chat=j.jid AND x.id=m.id LEFT JOIN conversation_tasks t ON t.chat=j.jid AND t.message_id=m.id LEFT JOIN read_ranges r ON r.chat=j.jid) SELECT * FROM recent WHERE (?='all' OR (?='needs_reply' AND needs_reply=1) OR (?='unread' AND read_state='unread')) ORDER BY ms DESC,jid LIMIT ? OFFSET ?")
             .bind::<Text,_>(&filter).bind::<Text,_>(&filter).bind::<Text,_>(&filter).bind::<BigInt,_>((limit+1) as i64).bind::<BigInt,_>(page*limit as i64).load::<Entry>(&mut *c)?;
         let more=rows.len()>limit;
         let mut items=rows.into_iter().take(limit).map(|r|json!({"chat":{"jid":r.jid,"name":r.name,"last_message_id":r.id,"last_message":r.text,"last_media_type":r.media,"last_is_from_me":r.own!=0,"last_message_time":chrono::DateTime::from_timestamp_millis(r.ms).map(|t|t.to_rfc3339())},"needs_reply":r.needs_reply!=0,"unread_state":r.read_state,"evidence_ms":r.evidence_ms,"task":r.task_state.map(|t|json!({"message_id":r.id,"state":t,"note":r.note}))})).collect::<Vec<_>>();
         for item in &mut items{
             super::triage::annotate(item);
-            if crate::gemini_decisions::enabled(){
-                let chat=item["chat"]["jid"].as_str().unwrap_or("");let mid=item["chat"]["last_message_id"].as_str().unwrap_or("");
-                if let Ok(v)=crate::gemini_decisions::attention_in(&mut c,chat,mid){if v.is_object(){item["decision_attention"]=v;}}
-            }
         }
         Ok(json!({"items":items,"page":page,"has_more":more,"history_complete":false,"unread_coverage":"explicit_range_evidence_only","unknown_is_not_read":true}))
     }
@@ -182,7 +184,7 @@ impl Store{
             audit(c,"conversation_task",j,state)?;Ok(json!({"chat_jid":j,"message_id":id,"state":state,"note":note}))
         })
     }
-    pub(crate) fn policy(&self,j:&str)->Result<Value>{let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;policy(&mut c,j)}
+    pub(crate) fn policy(&self,j:&str)->Result<Value>{let mut c=self.read()?;policy(&mut c,j)}
     #[cfg(test)]
     fn change_policy(&self,j:&str,changes:&Value)->Result<Value>{self.change_policy_checked(j,changes,None)}
     pub(crate) fn change_policy_checked(&self,j:&str,changes:&Value,expected:Option<&str>)->Result<Value>{
@@ -203,7 +205,7 @@ impl Store{
                 "approved_reactions"=>ensure!(v.as_array().is_some_and(|a|a.len()<=12&&a.iter().all(|x|x.as_str().is_some_and(|s|!s.trim().is_empty()&&s.len()<=32&&!s.chars().any(|c|c.is_ascii_alphanumeric()||c.is_whitespace())))),"invalid reactions"),
                 "approved_replies"=>ensure!(v.as_array().is_some_and(|a|a.len()<=50&&a.iter().all(|x|x.as_str().is_some_and(|s|!s.trim().is_empty()&&s.len()<=1000))),"invalid approved replies"),
                 _=>bail!("unknown policy field")};p[k]=v.clone();}
-            if media_default()&&changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j)&&matches!(p["mode"].as_str(),Some("automatic"|"draft"))&&prior["mode"]=="on_request"&&!changes.contains_key("media_enabled"){p["media_enabled"]=json!(true);}
+            if media_default()&&changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j)&&!changes.contains_key("media_enabled")&&starts_answering(&prior,&p){p["media_enabled"]=json!(true);}
             if p["stickers_enabled"]==true&&prior["stickers_enabled"]!=true{ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j),"explicit sticker consent required");}
             if p["approved_sticker_ids"]!=prior["approved_sticker_ids"]&&p["approved_sticker_ids"].as_array().is_some_and(|a|!a.is_empty()){ensure!(changes.get("confirmed_by_user")==Some(&Value::Bool(true))&&crate::autopilot::private_chat(j),"explicit sticker consent required");}
             if p[crate::group::OPEN]==true&&prior[crate::group::OPEN]!=true{
@@ -482,16 +484,22 @@ pub async fn invoke(s:Arc<App>,n:&str,a:Value)->Result<Value>{
 use super::*;
 fn row(s:&Store,id:&str,ts:&str){s.ingest(Message{chat:"1@s.whatsapp.net".into(),id:id.into(),sender:"1@s.whatsapp.net".into(),timestamp:ts.into(),own:0,text:"Ciao".into()}).unwrap();}
 #[test]fn stale_and_duplicate_claims(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let j="1@s.whatsapp.net";row(&s,"a","10");let ctx=s.conversation(j,1).unwrap();let fp=ctx["context_fingerprint"].as_str().unwrap();let d=s.prepare(j,"a",fp,"ok","").unwrap();let id=d["draft_id"].as_str().unwrap();row(&s,"b","20");assert!(s.claim_draft(id).is_err());let ctx=s.conversation(j,20).unwrap();let fp=ctx["context_fingerprint"].as_str().unwrap();assert!(s.claim_reply(j,"b",fp,"fixture-request-0001","fingerprint1").is_ok());assert!(s.claim_reply(j,"b",fp,"fixture-request-0002","fingerprint2").is_err());assert!(s.dispatch("fixture-request-0002").unwrap().is_none());}
+#[test]fn the_latest_messages_are_read_without_sorting_the_chat(){
+    #[derive(QueryableByName)]struct Step{#[diesel(sql_type=Text)]detail:String}
+    let s=Store::open(std::path::Path::new(":memory:")).unwrap();let mut c=s.0.lock().unwrap();
+    let plan=sql_query(format!("EXPLAIN QUERY PLAN {LATEST}")).bind::<Text,_>("a").bind::<Integer,_>(20).load::<Step>(&mut *c).unwrap();
+    assert!(plan.iter().any(|p|p.detail.contains("messages_order"))&&!plan.iter().any(|p|p.detail.contains("TEMP B-TREE")));
+}
 #[test]fn inbox_requires_exact_read_range(){
-    let s=Store::open(std::path::Path::new(":memory:")).unwrap();let j="1@s.whatsapp.net";row(&s,"a","10");
+    let s=Store::open(std::path::Path::new(":memory:")).unwrap();let j="1@s.whatsapp.net";row(&s,"a","1796000000010");
     assert_eq!(s.inbox("unread".into(),20,0).unwrap()["items"].as_array().unwrap().len(),0);
-    s.read_evidence(j,false,20,"a",10).unwrap();
+    s.read_evidence(j,false,1796000000020,"a",1796000000010).unwrap();
     assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"unread");
     assert_eq!(s.inbox("unread".into(),20,0).unwrap()["items"].as_array().unwrap().len(),1);
-    row(&s,"b","10");assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"unknown");
+    row(&s,"b","1796000000010");assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"unknown");
     assert_eq!(s.inbox("unread".into(),20,0).unwrap()["items"].as_array().unwrap().len(),0);
-    s.read_evidence(j,true,30,"b",10).unwrap();assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"read");
-    s.read_evidence(j,false,25,"b",10).unwrap();assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"read");
+    s.read_evidence(j,true,1796000000030,"b",1796000000010).unwrap();assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"read");
+    s.read_evidence(j,false,1796000000025,"b",1796000000010).unwrap();assert_eq!(s.conversation(j,20).unwrap()["unread_state"],"read");
 }
 #[test]fn policy_requires_confirmation(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();assert!(s.change_policy("1@s.whatsapp.net",&json!({"mode":"automatic","scope":"greetings"})).is_err());assert!(s.change_policy("1@s.whatsapp.net",&json!({"mode":"automatic","scope":"greetings","confirmed_by_user":true})).is_ok());}
 }
@@ -501,18 +509,24 @@ fn row(s:&Store,id:&str,ts:&str){s.ingest(Message{chat:"1@s.whatsapp.net".into()
 #[cfg(test)]mod revision_tests{use super::*;#[test]fn no_op_and_revision_conflict_do_not_reactivate(){let st=Store::open(std::path::Path::new(":memory:")).unwrap();let j="111@lid";let p=st.change_policy(j,&json!({"paused":true})).unwrap();let rev=hash(&p);let unchanged=st.change_policy_checked(j,&json!({"paused":true}),Some(&rev)).unwrap();assert_eq!(p,unchanged);let next=st.change_policy_checked(j,&json!({"scope":"fixture"}),Some(&rev)).unwrap();assert_eq!(next["paused"],true);assert!(st.change_policy_checked(j,&json!({"paused":false}),Some(&rev)).is_err());assert_eq!(st.policy(j).unwrap(),next);}}
 
 #[cfg(test)]mod default_media_tests{use super::*;
+ #[test]fn a_suspended_chat_brought_back_reads_attachments_again(){
+    let on=json!({"mode":"automatic","confirmed_by_user":true,"paused":false});let mut prior=on.clone();
+    assert!(!starts_answering(&prior,&on),"a choice made while answering is kept");
+    for (k,v) in [("paused",json!(true)),("legacy_review_required",json!(true)),("expires_at",json!("2020-01-01T00:00:00Z")),("mode",json!("on_request"))]{prior=on.clone();prior[k]=v;assert!(starts_answering(&prior,&on),"{k}");}
+    assert!(!starts_answering(&prior,&prior));
+ }
  #[test]fn default_migration_preserves_scope_pause_and_legacy_review(){
     let st=Store::open(std::path::Path::new(":memory:")).unwrap();
     let chat="123@lid";let legacy="456@lid";let manual="789@lid";
-    st.change_policy_checked(chat,&json!({"mode":"automatic","scope":"fixture","confirmed_by_user":true,"paused":true,"media_enabled":false}),None).unwrap();
+    let since=st.change_policy_checked(chat,&json!({"mode":"automatic","scope":"fixture","confirmed_by_user":true,"paused":true,"media_enabled":false}),None).unwrap()["activated_ms"].clone();
     st.change_policy_checked(legacy,&json!({"mode":"draft","scope":"fixture","confirmed_by_user":true}),None).unwrap();
     st.change_policy_checked(manual,&json!({"mode":"on_request"}),None).unwrap();
     {let mut c=st.0.lock().unwrap();sql_query("UPDATE conversation_policies SET payload=json_set(payload,'$.legacy_review_required',json('true')) WHERE chat=?").bind::<Text,_>(legacy).execute(&mut *c).unwrap();
-    assert_eq!(apply_media_default(&mut c,true,12345).unwrap(),1);}
-    let p=st.policy(chat).unwrap();assert_eq!(p["media_enabled"],true);assert_eq!(p["paused"],true);assert_eq!(p["scope"],"fixture");assert_eq!(p["activated_ms"],12345);
+    assert_eq!(apply_media_default(&mut c,true).unwrap(),1);}
+    let p=st.policy(chat).unwrap();assert_eq!(p["media_enabled"],true);assert_eq!(p["paused"],true);assert_eq!(p["scope"],"fixture");assert_eq!(p["activated_ms"],since,"the owner's judgements keep counting");
     assert_ne!(st.policy(legacy).unwrap()["media_enabled"],true);assert_ne!(st.policy(manual).unwrap()["media_enabled"],true);
     st.change_policy_checked(chat,&json!({"media_enabled":false}),None).unwrap();
-    {let mut c=st.0.lock().unwrap();assert_eq!(apply_media_default(&mut c,true,23456).unwrap(),0);}
+    {let mut c=st.0.lock().unwrap();assert_eq!(apply_media_default(&mut c,true).unwrap(),0);}
     assert_eq!(st.policy(chat).unwrap()["media_enabled"],false);
  }
 }

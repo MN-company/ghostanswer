@@ -1,4 +1,4 @@
-//! Isolated v12 qualification daemon. No automatic messages or call answering.
+//! One process: the WhatsApp session, the archive, the HTTP surfaces and the background work.
 mod store;
 mod gemini;
 mod voice_delegate;
@@ -53,7 +53,6 @@ mod people;
 mod context_engine;
 mod reply_quality;
 mod style_training;
-mod history_scan;
 mod events;
 mod provider_http;
 mod provider_budget;
@@ -65,6 +64,8 @@ mod adaptive_feedback;
 mod corrections;
 mod chat;
 mod claude_tasks;
+mod actions;
+mod mcp_apps;
 mod memory_consolidation;
 mod memory_backfill;
 mod proactive;
@@ -75,11 +76,14 @@ mod group;
 mod phone_only;
 mod contact_profile;
 mod plugins;
+mod extensions;
+mod extension_sandbox;
 mod wording;
 mod api;
 mod self_context;
 mod credentials;
 mod auth_headers;
+mod chatgpt;
 use anyhow::{Context,Result};
 use axum::{Router,Json,body::Bytes,extract::{State,Path,Query,Request},http::{StatusCode,header},middleware::{self,Next},response::{IntoResponse,Response},routing::{get,post}};
 use fs2::FileExt;
@@ -242,11 +246,19 @@ impl EventHandler for Observer {
         }
     }
 }
-async fn auth(State(s):State<Arc<App>>,req:Request,next:Next)->Response {
+async fn auth(State(s):State<Arc<App>>,mut req:Request,next:Next)->Response {
     let candidate=crate::auth_headers::bearer(req.headers());
-    let expected=if matches!(req.uri().path(),"/mcp"|"/mcp/"|"/mcp/compact"|"/mcp/compact/"|"/mcp/adaptive"|"/mcp/adaptive/"|"/mcp/full"|"/mcp/full/"){&s.mcp_token}else{&s.token};
+    let mcp=matches!(req.uri().path(),"/mcp"|"/mcp/"|"/mcp/compact"|"/mcp/compact/"|"/mcp/adaptive"|"/mcp/adaptive/"|"/mcp/full"|"/mcp/full/");
+    let expected=if mcp{&s.mcp_token}else{&s.token};
     let valid=candidate.is_some_and(|v| bool::from(v.as_bytes().ct_eq(expected.as_bytes())));
-    if !valid {return StatusCode::UNAUTHORIZED.into_response();}
+    if !valid {
+        if !mcp||!candidate.is_some_and(|v|chatgpt::opens(&s.store,v)){
+            let mut r=StatusCode::UNAUTHORIZED.into_response();
+            if let Some(v)=chatgpt::challenge().filter(|_|mcp){r.headers_mut().insert(header::WWW_AUTHENTICATE,v);}
+            return r;
+        }
+        req.extensions_mut().insert(mcp::Guest);
+    }
     let mut res=next.run(req).await;
     res.headers_mut().insert(header::CACHE_CONTROL,header::HeaderValue::from_static("no-store"));
     res
@@ -622,7 +634,8 @@ fn main()->Result<()> {
     if std::env::args().nth(1).as_deref()==Some("media-qualification-test"){return media::qualification_test()}
     if std::env::args().nth(1).as_deref()==Some("extract-pdf-worker"){return documents::pdf_worker()}
     if std::env::args().nth(1).as_deref()==Some("extract-office-worker"){return documents::office_worker(&std::env::args().nth(2).context("document type required")?)}
-    if std::env::args().nth(1).as_deref()==Some("train-bea-personal"){anyhow::bail!("local model training retired by V17 release policy")}
+    if std::env::args().nth(1).as_deref()==Some("plugin-worker"){return extension_sandbox::worker()}
+    if std::env::args().nth(1).as_deref()==Some("plugin-qualification-test"){return extension_sandbox::qualification_test()}
     guardian::watchdog();
     let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let restart=runtime.block_on(run_once())?;
@@ -742,18 +755,18 @@ async fn run_once()->Result<bool> {
     let _autopilot=tokio::spawn(guardian::critical(state.clone(),"autopilot",autopilot::enabled()||learning::enabled(),autopilot::run(state.clone(),job_rx)));
     let _organizer=tokio::spawn(guardian::critical(state.clone(),"reminders",true,organizer::run(state.clone())));
     let _proactive=tokio::spawn(guardian::supervise_local(state.clone(),"proactive_shadow",proactive::run));
-    let _trial=tokio::spawn(brain::trial(state.clone()));
     let _memory_index=tokio::spawn(guardian::supervise_local(state.clone(),"semantic_index",semantic::index_worker));
     let _identity_index=tokio::spawn(people::identity_worker(state.clone()));
     let _style_training=tokio::spawn(guardian::supervise_local(state.clone(),"style_training",style_training::run));
     let _calendar_availability=tokio::spawn(guardian::supervise_local(state.clone(),"calendar_availability",calendar::availability_worker));
     let _api_events=tokio::spawn(guardian::supervise_local(state.clone(),"api_events",api::run));
+    let _extensions=tokio::spawn(guardian::supervise_local(state.clone(),"plugins",extensions::events));
     let _selfchat=tokio::spawn(guardian::critical(state.clone(),"owner_chat",true,organizer::run_self(state.clone(),self_rx)));
     let _phone_only=tokio::spawn(phone_only::run(state.clone(),hidden_rx));
     let _questions=tokio::spawn(guardian::critical(state.clone(),"group_questions",true,group::run(state.clone(),questions_rx)));
     struct AbortWorkers(Vec<tokio::task::AbortHandle>);impl Drop for AbortWorkers{fn drop(&mut self){for h in &self.0{h.abort();}}}
-    let _workers=AbortWorkers(vec![_api_events.abort_handle(),_history.abort_handle(),_guardian_monitor.abort_handle(),_proactive.abort_handle(),_trial.abort_handle(),_adaptive_feedback.abort_handle(),_memory_consolidation.abort_handle(),_memory_backfill.abort_handle(),_learning_queue.abort_handle(),_group_directory.abort_handle(),_backup.abort_handle(),_monitor.abort_handle(),_auto.abort_handle(),_autopilot.abort_handle(),_organizer.abort_handle(),_memory_index.abort_handle(),_identity_index.abort_handle(),_style_training.abort_handle(),_calendar_availability.abort_handle(),_bark.abort_handle(),_icloud_contacts.abort_handle(),_selfchat.abort_handle()]);
-    let app=Router::new().route("/mcp",post(mcp::handle)).route("/mcp/",post(mcp::handle)).route("/mcp/compact",post(mcp::handle)).route("/mcp/compact/",post(mcp::handle)).route("/mcp/adaptive",post(mcp::handle)).route("/mcp/adaptive/",post(mcp::handle)).route("/mcp/full",post(mcp::handle)).route("/mcp/full/",post(mcp::handle)).route("/v12/pair.svg",get(operator::qr_svg)).route("/v12/health",get(health)).route("/v12/pair",get(pairing)).route("/v12/messages",get(recent)).route("/v12/send",post(send)).route("/v12/offers",get(pending_offers)).route("/v12/calls",post(dial)).route("/v12/calls/{id}/accept",post(answer)).route("/v12/calls/{id}/end",post(end)).route("/v12/calls/{id}/audio",post(audio_in).get(audio_out)).layer(axum::extract::DefaultBodyLimit::max(7_000_000)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state.clone()).merge(operator::public_routes()).merge(dashboard::routes(state.clone())).merge(calendar::routes(state.clone())).merge(api::routes(state.clone())).merge(claude_tasks::routes(state.clone())).merge(Router::new().route("/readyz",get(|State(s):State<Arc<App>>|async move{if s.connected.load(Ordering::Acquire){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}})).with_state(state.clone()));
+    let _workers=AbortWorkers(vec![_api_events.abort_handle(),_history.abort_handle(),_guardian_monitor.abort_handle(),_proactive.abort_handle(),_adaptive_feedback.abort_handle(),_memory_consolidation.abort_handle(),_memory_backfill.abort_handle(),_learning_queue.abort_handle(),_group_directory.abort_handle(),_backup.abort_handle(),_monitor.abort_handle(),_auto.abort_handle(),_autopilot.abort_handle(),_organizer.abort_handle(),_memory_index.abort_handle(),_identity_index.abort_handle(),_style_training.abort_handle(),_calendar_availability.abort_handle(),_bark.abort_handle(),_icloud_contacts.abort_handle(),_selfchat.abort_handle(),_phone_only.abort_handle(),_questions.abort_handle()]);
+    let app=Router::new().route("/mcp",post(mcp::handle)).route("/mcp/",post(mcp::handle)).route("/mcp/compact",post(mcp::handle)).route("/mcp/compact/",post(mcp::handle)).route("/mcp/adaptive",post(mcp::handle)).route("/mcp/adaptive/",post(mcp::handle)).route("/mcp/full",post(mcp::handle)).route("/mcp/full/",post(mcp::handle)).route("/v12/pair.svg",get(operator::qr_svg)).route("/v12/health",get(health)).route("/v12/pair",get(pairing)).route("/v12/messages",get(recent)).route("/v12/send",post(send)).route("/v12/offers",get(pending_offers)).route("/v12/calls",post(dial)).route("/v12/calls/{id}/accept",post(answer)).route("/v12/calls/{id}/end",post(end)).route("/v12/calls/{id}/audio",post(audio_in).get(audio_out)).layer(axum::extract::DefaultBodyLimit::max(7_000_000)).layer(middleware::from_fn_with_state(state.clone(),auth)).with_state(state.clone()).merge(operator::public_routes()).merge(dashboard::routes(state.clone())).merge(calendar::routes(state.clone())).merge(api::routes(state.clone())).merge(claude_tasks::routes(state.clone())).merge(chatgpt::routes(state.clone())).merge(Router::new().route("/readyz",get(|State(s):State<Arc<App>>|async move{if s.connected.load(Ordering::Acquire){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}})).with_state(state.clone()));
     let mut handle=bot.spawn();
     println!("v13: HTTP serving on {bind}:{port}");
     let server=axum::serve(listener,app).into_future();

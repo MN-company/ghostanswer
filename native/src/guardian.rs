@@ -679,9 +679,13 @@ mod live_tests{
         (Arc::new(crate::App{root:root.clone(),guardian:Arc::new(Guardian::new(recovery)),calendar:crate::calendar::Calendar::new(root.clone(),store.clone()).unwrap(),token:"fixture".into(),mcp_token:"fixture".into(),client:bot.client(),connected:Arc::new(AtomicBool::new(true)),qr:Arc::new(Mutex::new(None)),store,offers:Arc::new(Mutex::new(std::collections::HashMap::new())),call:tokio::sync::Mutex::new(None),writes:false,ingest_errors:Arc::new(AtomicU64::new(0)),client_running:AtomicBool::new(true)}),root)
     }
     async fn asks_for_restart(s:&Arc<crate::App>)->bool{
+        // One whole round: a request, if there is one, comes before the round ends.
+        let ended=||s.guardian.workers.lock().unwrap()["runtime"].finished;
+        let before=ended();
         let watch=tokio::spawn(monitor(s.clone()));
-        let asked=tokio::time::timeout(Duration::from_secs(3),s.guardian.restart_requested()).await.is_ok();
-        watch.abort();asked
+        tokio::time::timeout(Duration::from_secs(20),async{while ended()==before{tokio::time::sleep(Duration::from_millis(5)).await}}).await.expect("no round");
+        watch.abort();
+        tokio::time::timeout(Duration::from_millis(50),s.guardian.restart_requested()).await.is_ok()
     }
     #[tokio::test(flavor="multi_thread")]async fn a_crash_in_a_vital_part_restarts_ghost(){
         let (s,root)=app(true).await;

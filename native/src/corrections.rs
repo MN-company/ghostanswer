@@ -238,8 +238,6 @@ fn pending(st: &Store) -> Result<Vec<Lesson>> {
     let mut c = st.read()?;
     Ok(sql_query(format!("SELECT {FIELDS} FROM corrections WHERE state='new' OR (kind='taught' AND state='learned' AND about='') ORDER BY at_ms DESC LIMIT 200")).load::<Lesson>(&mut *c)?)
 }
-/// Candidates still to be judged.
-pub fn waiting(st: &Store) -> Result<usize> { Ok(pending(st)?.len()) }
 /// The lines around a correction, up to the owner's words.
 fn around(st: &Store, x: &Lesson) -> Result<String> {
     let mut c = st.read()?;
@@ -263,7 +261,7 @@ pub async fn learn(s: &App, time: Duration) -> Result<usize> {
     let mut left = pending(&s.store)?;
     if left.is_empty() || !crate::config::ai() { return Ok(0) }
     let kind = json!({"type":"STRING"});
-    let mut config = crate::provider_http::generation_config(false);
+    let mut config = crate::provider_http::generation_config();
     config["responseMimeType"] = json!("application/json");
     config["responseSchema"] = json!({"type":"OBJECT","required":["correction","about","lesson","everywhere"],"properties":{"correction":{"type":"BOOLEAN"},"about":{"type":"STRING","enum":["decision","content","tone","length","none"]},"lesson":kind,"everywhere":{"type":"BOOLEAN"}}});
     while let Some(x) = left.first() {
@@ -443,16 +441,16 @@ pub fn decisions(st: &Store, a: &Value) -> Result<Value> {
     };
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let mut chats: HashMap<String, (String, bool, i64)> = HashMap::new();
+    let mut chats: HashMap<String, (String, &str)> = HashMap::new();
     let mut items = Vec::new();
     for r in rows {
         if !chats.contains_key(&r.chat) {
             let p = st.policy(&r.chat)?;
-            chats.insert(r.chat.clone(), (st.memory_contact_name(&r.chat)?, crate::autopilot::private_chat(&r.chat) && crate::adaptive_feedback::authorised(&p), p["activated_ms"].as_i64().unwrap_or(i64::MAX)));
+            chats.insert(r.chat.clone(), (st.memory_contact_name(&r.chat)?, if crate::adaptive_feedback::authorised(&p) { "" } else if p["learn_persona"] != true { "learning_off" } else { "suspended" }));
         }
-        let (name, on, from) = &chats[&r.chat];
+        let (name, closed) = &chats[&r.chat];
         let around = { let mut c = st.read()?; talk(&mut c, &r.chat, &r.mid, 3, 4)? };
-        items.push(json!({"jid":r.chat,"mid":r.mid,"name":name,"incoming":shown(&r.text),"media":r.media,"bea":shown(&r.reply),"state":r.state,"reason":r.reason,"at_ms":r.ms,"event_updated_ms":r.updated,"context":around,"reviewable":*on && r.ms > *from,
+        items.push(json!({"jid":r.chat,"mid":r.mid,"name":name,"incoming":shown(&r.text),"media":r.media,"bea":shown(&r.reply),"state":r.state,"reason":r.reason,"at_ms":r.ms,"event_updated_ms":r.updated,"context":around,"reviewable":closed.is_empty(),"closed":closed,
             "feedback":if r.label.is_empty() { Value::Null } else { json!(r.label) },"taught":if r.taught != 0 { json!({"answer":r.answer,"note":r.note,"everywhere":r.everywhere != 0}) } else { Value::Null }}));
     }
     Ok(json!({"items":items,"more":more}))
@@ -559,8 +557,14 @@ mod tests {
         assert!(e.contains("con Marta sii breve") && e.contains("dall'archivio"));
         // An answer alone counts now, and waits only for the model to find the rule.
         teach(&st, CHAT, "in1", at, "ti dico", "", true).unwrap();
-        assert!(evidence(&st, CHAT, "x", None).unwrap().contains("TU: ti dico") && waiting(&st).unwrap() == 1);
+        assert!(evidence(&st, CHAT, "x", None).unwrap().contains("TU: ti dico") && pending(&st).unwrap().len() == 1);
         assert_eq!(teach(&st, CHAT, "in1", at, " ", "", false).unwrap()["removed"], true);
+        // Settings saved later leave older messages open; a closed chat says why.
+        let shown = || { let d = decisions(&st, &json!({"jid":CHAT})).unwrap(); (d["items"][0]["reviewable"] == true, d["items"][0]["closed"].as_str().unwrap().to_owned()) };
+        for (change, want) in [(json!({"stickers_enabled":true,"confirmed_by_user":true}), (true, "")), (json!({"paused":true}), (false, "suspended")), (json!({"learn_persona":false}), (false, "learning_off")), (json!({"paused":false,"learn_persona":true,"confirmed_by_user":true}), (true, ""))] {
+            st.change_policy_checked(CHAT, &change, None).unwrap();
+            assert_eq!(shown(), (want.0, want.1.to_owned()), "{change}");
+        }
         let d = decisions(&st, &json!({"jid":CHAT})).unwrap();
         assert_eq!((&d["items"][0]["feedback"], &d["items"][0]["taught"]), (&json!("correct"), &Value::Null));
         assert!(decisions(&st, &json!({"before_ms":at})).unwrap()["items"].as_array().unwrap().is_empty());

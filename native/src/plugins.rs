@@ -27,7 +27,7 @@ const PLUGINS: &[Plugin] = &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "chats", label: "Nelle chat", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero o a lezione"), ("full", "Anche gli impegni")] },
         Permission { key: "calls", label: "Nelle telefonate", default: "busy", options: &[(NONE, "No"), ("busy", "Solo se sei libero"), ("full", "Anche gli impegni")] },
-        Permission { key: "write", label: "Aggiunge, sposta ed elimina impegni", default: NONE, options: &[(NONE, "No"), ("ask", "Dopo il tuo ok")] },
+        Permission { key: "write", label: "Aggiunge, sposta ed elimina impegni", default: "owner", options: &[(NONE, "No"), ("owner", "Quando me lo chiedi tu"), ("ask", "Anche su mia proposta, dopo il tuo ok")] },
     ] },
     Plugin { id: "gmail", name: "Gmail", about: "Ghost legge la posta. Non può inviare, cancellare o segnare come letto.", people: People::Chosen, permissions: &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
@@ -45,6 +45,10 @@ const PLUGINS: &[Plugin] = &[
         Permission { key: "owner", label: "Con te", default: "full", options: ON },
         Permission { key: "calls", label: "Nelle telefonate", default: "full", options: ON },
     ] },
+    Plugin { id: "apps", name: "Altre app", about: "Aggiungi un’app con il suo indirizzo MCP. Ghost la usa solo nella chat con te, quando glielo chiedi.", people: People::Nobody, permissions: &[
+        Permission { key: "read", label: "Legge", default: "full", options: ON },
+        Permission { key: "write", label: "Crea, modifica, invia ed elimina", default: "ask", options: &[(NONE, "No"), ("ask", "Dopo il tuo ok")] },
+    ] },
     // Nothing here holds without the key, and only the owner creates it.
     Plugin { id: "api", name: "API", about: "Collega Ghost a n8n, Zapier, Make o ai tuoi script. Scrivono solo a te e dove Ghost risponde da solo.", people: People::Nobody, permissions: &[
         Permission { key: "send", label: "Manda messaggi", default: "full", options: ON },
@@ -52,7 +56,12 @@ const PLUGINS: &[Plugin] = &[
         Permission { key: "memories", label: "Legge le memorie", default: "full", options: ON },
         Permission { key: "events", label: "Avvisa quando succede qualcosa", default: "full", options: ON },
     ] },
+    // Nothing here holds until the owner says yes to ChatGPT in the dashboard.
+    Plugin { id: "chatgpt", name: "ChatGPT", about: "Usi Ghost da ChatGPT sul web: legge le tue chat e fa quello che gli chiedi.", people: People::Nobody, permissions: &[
+        Permission { key: "act", label: "Manda messaggi e cambia impostazioni", default: "full", options: ON },
+    ] },
 ];
+pub(crate) fn built_in(id: &str) -> bool { plugin(id).is_some() }
 fn plugin(id: &str) -> Option<&'static Plugin> { PLUGINS.iter().find(|p| p.id == id) }
 /// The value as one of the options: the default when never set, a no when unreadable.
 fn chosen(p: &Permission, saved: &Value) -> &'static str {
@@ -90,6 +99,8 @@ pub fn setting(st: &Store, id: &str, key: &str) -> &'static str {
 }
 /// Events are added, moved or deleted one by one, each after the owner approved it.
 pub fn may_book(st: &Store) -> bool { setting(st, "calendar", "write") == "ask" }
+/// The owner asking in their own chat is the ok itself: only "No" stops it.
+pub fn owner_may_book(st: &Store) -> bool { setting(st, "calendar", "write") != NONE }
 
 fn state(connected: bool, attention: bool) -> &'static str { if attention { "attention" } else if connected { "on" } else { "missing" } }
 /// Everything the settings page needs, so that a new plugin needs no new page.
@@ -97,6 +108,7 @@ pub async fn status(s: &App) -> Result<Value> {
     let saved = s.store.dash_setting(SETTING)?;
     let (apple, google) = crate::calendar::accounts(&s.calendar).await;
     let (contacts, bark) = (crate::contacts_icloud::status(&s.store), crate::bark::status(&s.store));
+    let chatgpt = crate::chatgpt::status(&s.store).unwrap_or(Value::Null);
     let rows = PLUGINS.iter().map(|p| {
         let account = |id: &str, name: &str, connection: &str, state: &str| json!({"id":id,"name":name,"connection":connection,"state":state});
         let google_state = |on: &Value, failing: bool| state(*on == true, google["configured"] == true && *on != true || failing);
@@ -106,7 +118,7 @@ pub async fn status(s: &App) -> Result<Value> {
                 account("google", "Google", "GOOGLE_OAUTH", google_state(&google["connected"], false))],
             "gmail" => vec![account("google", "Google", "GOOGLE_OAUTH", google_state(&google["mail"], google["mail_failing"] == true))],
             "contacts" => vec![account("icloud", "iCloud", "ICLOUD_CONTACTS", state(contacts["configured"] == true, contacts["enabled"] == true && contacts["last_result"]["ok"] == false))],
-            "api" => vec![],
+            "api" | "apps" | "chatgpt" => vec![],
             "notifications" => vec![account("bark", "Bark", crate::credentials::BARK, state(bark["configured"] == true, false))],
             _ => vec![account("openrouter", "OpenRouter", "OPENROUTER_API_KEY", state(crate::config::ai(), false))],
         };
@@ -118,7 +130,13 @@ pub async fn status(s: &App) -> Result<Value> {
         };
         let permissions = p.permissions.iter().map(|x| json!({"key":x.key,"label":x.label,"value":value(x),
             "options":x.options.iter().map(|(v, l)| json!({"value":v,"label":l})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        let is = |w: &str| if p.id == "api" { w == state(crate::api::configured(&s.store), crate::api::failing(&s.store)) } else { accounts.iter().any(|a| a["state"] == w) };
+        let apps = if p.id == "apps" { crate::mcp_apps::listed(&s.store) } else { Value::Null };
+        let is = |w: &str| match p.id {
+            "api" => w == state(crate::api::configured(&s.store), crate::api::failing(&s.store)),
+            "apps" => w == state(apps.as_array().is_some_and(|l| !l.is_empty()), false),
+            "chatgpt" => w == state(chatgpt["linked"] == true, false),
+            _ => accounts.iter().any(|a| a["state"] == w),
+        };
         let shown = if !is("on") { if is("attention") { "attention" } else { "missing" } } else if permissions.iter().all(|x| x["value"] == NONE) { "off" } else { "on" };
         let people = if p.people == People::Nobody { Value::Null } else {
             let list = &saved[p.id]["people"];
@@ -127,9 +145,10 @@ pub async fn status(s: &App) -> Result<Value> {
             json!({"value":who,"names":names,"can_be_known":p.people == People::Known})
         };
         let api = if p.id == "api" { crate::api::status(&s.store).unwrap_or(Value::Null) } else { Value::Null };
-        json!({"api":api,"id":p.id,"name":p.name,"about":p.about,"state":shown,"accounts":accounts,"permissions":permissions,"people":people})
+        json!({"api":api,"apps":apps,"chatgpt":if p.id == "chatgpt" { chatgpt.clone() } else { Value::Null },"id":p.id,"name":p.name,"about":p.about,"state":shown,"accounts":accounts,"permissions":permissions,"people":people})
     }).collect::<Vec<_>>();
-    Ok(json!({"plugins":rows}))
+    // The ones the owner installed follow, drawn the same way.
+    Ok(json!({"plugins":rows.into_iter().chain(crate::extensions::status(&s.store)?).collect::<Vec<_>>()}))
 }
 /// The whole change is checked before any of it is saved.
 fn change(saved: &Value, a: &Value) -> Result<Value> {
@@ -160,6 +179,7 @@ fn change(saved: &Value, a: &Value) -> Result<Value> {
     Ok(out)
 }
 pub async fn save(s: Arc<App>, a: &Value) -> Result<Value> {
+    if a["id"].as_str().is_some_and(|id| crate::extensions::installed(&s.store, id)) { crate::extensions::save(&s.store, a)?; return status(&s).await }
     let next = change(&s.store.dash_setting(SETTING)?, a)?;
     let asked = |k: &str| a["permissions"][k].as_str().map(|v| v != NONE);
     match a["id"].as_str() {
@@ -190,7 +210,11 @@ mod tests {
         assert_eq!(allows(&st, "search", Place::CallIn, &[]), Access::Full);
         assert_eq!(allows(&st, "search", Place::Owner, &[]), Access::Full);
         assert_eq!(allows(&st, "search", Place::Chat, &ids("1@lid")), Access::None);
-        assert!(!may_book(&st));
+        assert!(!may_book(&st) && owner_may_book(&st));
+        st.dash_save(SETTING, &json!({"calendar":{"write":"none"}})).unwrap();
+        assert!(!owner_may_book(&st));
+        st.dash_save(SETTING, &json!({"calendar":{"write":"ask"}})).unwrap();
+        assert!(may_book(&st) && owner_may_book(&st));
     }
     #[test]
     fn a_caller_nobody_authorised_learns_nothing() {

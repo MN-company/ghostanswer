@@ -11,7 +11,8 @@ pub fn init(c:&mut diesel::SqliteConnection)->Result<()>{
     sql_query("CREATE TRIGGER IF NOT EXISTS v17_feedback_source_delete AFTER DELETE ON messages BEGIN DELETE FROM decision_owner_feedback WHERE chat=OLD.chat AND mid=OLD.id; END").execute(c)?;
     Ok(())
 }
-/// The owner lets Ghost learn from this chat right now.
+/// The owner lets Ghost learn from this chat right now. A judgement is the owner's own act on
+/// one message, so it does not depend on when the chat's settings were last saved.
 pub(crate) fn authorised(p:&Value)->bool{
     p["confirmed_by_user"]==true&&p["learn_persona"]==true&&p["paused"]==false&&p["legacy_review_required"]!=true
         &&(p["expires_at"].is_null()||p["expires_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|d|d.timestamp_millis()>chrono::Utc::now().timestamp_millis()))
@@ -21,8 +22,8 @@ pub(crate) fn target(c:&mut diesel::SqliteConnection,chat:&str,mid:&str,revision
     let p=crate::assistant::policy(c,chat)?;
     ensure!(authorised(&p),"feedback learning not authorized");
     #[derive(QueryableByName)]struct Found{#[diesel(sql_type=Text)]incoming:String,#[diesel(sql_type=BigInt)]ms:i64,#[diesel(sql_type=Text)]reply:String}
-    let found=sql_query("SELECT * FROM (SELECT m.text AS incoming,CASE WHEN e.reason IN ('sticker','reaction') THEN '' ELSE e.reply END AS reply,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms FROM auto_reply_events e JOIN messages m ON m.chat=e.chat AND m.id=e.message_id WHERE e.chat=? AND e.message_id=? AND e.updated_ms=? AND e.state IN ('accepted','draft_ready','needs_owner','skipped') AND m.own=0) WHERE ms>?")
-        .bind::<Text,_>(chat).bind::<Text,_>(mid).bind::<BigInt,_>(revision).bind::<BigInt,_>(p["activated_ms"].as_i64().unwrap_or(i64::MAX)).load::<Found>(c)?.pop();
+    let found=sql_query("SELECT m.text AS incoming,CASE WHEN e.reason IN ('sticker','reaction') THEN '' ELSE e.reply END AS reply,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS ms FROM auto_reply_events e JOIN messages m ON m.chat=e.chat AND m.id=e.message_id WHERE e.chat=? AND e.message_id=? AND e.updated_ms=? AND e.state IN ('accepted','draft_ready','needs_owner','skipped') AND m.own=0")
+        .bind::<Text,_>(chat).bind::<Text,_>(mid).bind::<BigInt,_>(revision).load::<Found>(c)?.pop();
     found.map(|f|(f.incoming,f.ms,f.reply)).ok_or_else(||anyhow::anyhow!("feedback target changed"))
 }
 pub fn save(st:&Store,chat:&str,mid:&str,revision:i64,label:&str)->Result<Value>{
@@ -50,14 +51,14 @@ pub(crate) fn decision_examples(st:&Store,chat:&str,policy:&Value,case_ms:Option
  if !crate::policy_window::allows(&policy["active_window"],now)||(!policy["expires_at"].is_null()&&!policy["expires_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|d|d.timestamp_millis()>now)){return Ok(vec![])}
  #[derive(QueryableByName)]struct Example{#[diesel(sql_type=Text)]content:String,#[diesel(sql_type=Text)]label:String,#[diesel(sql_type=Text)]state:String,#[diesel(sql_type=BigInt)]source_ms:i64}
  let mut c=st.read()?;
- let rows=sql_query("SELECT m.text AS content,f.label,e.state,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS source_ms FROM decision_owner_feedback f JOIN auto_reply_events e ON e.chat=f.chat AND e.message_id=f.mid AND e.updated_ms=f.event_updated_ms JOIN messages m ON m.chat=f.chat AND m.id=f.mid LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE f.chat=? AND m.own=0 AND COALESCE(x.media_type,'')='' AND length(CAST(m.text AS BLOB))<=4000 AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)>? AND f.label IN ('should_reply','should_skip','should_review','correct') ORDER BY f.updated_ms DESC LIMIT 12")
-  .bind::<Text,_>(chat).bind::<BigInt,_>(policy["activated_ms"].as_i64().unwrap_or(i64::MAX)).load::<Example>(&mut *c)?;
+ let rows=sql_query("SELECT m.text AS content,f.label,e.state,(CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END) AS source_ms FROM decision_owner_feedback f JOIN auto_reply_events e ON e.chat=f.chat AND e.message_id=f.mid AND e.updated_ms=f.event_updated_ms JOIN messages m ON m.chat=f.chat AND m.id=f.mid LEFT JOIN message_meta x ON x.chat=m.chat AND x.id=m.id WHERE f.chat=? AND m.own=0 AND COALESCE(x.media_type,'')='' AND length(CAST(m.text AS BLOB))<=4000 AND f.label IN ('should_reply','should_skip','should_review','correct') ORDER BY f.updated_ms DESC LIMIT 12")
+  .bind::<Text,_>(chat).load::<Example>(&mut *c)?;
  Ok(rows.into_iter().filter(|r|case_ms.is_none_or(|t|(r.source_ms-t).abs()>3*86_400_000)&&!r.content.trim().is_empty()&&!crate::memory_backfill::secret_hint(&r.content)&&crate::policy_window::allows(&policy["active_window"],r.source_ms)).map(|r|json!({"incoming_example":crate::context_engine::clip(&r.content,400),"owner_label":r.label,"previous_state":r.state})).collect())
 }
 pub fn label_counts(st:&Store)->Result<Value>{
     #[derive(QueryableByName)]struct Row{#[diesel(sql_type=Text)]label:String,#[diesel(sql_type=BigInt)]n:i64}
     let mut c=st.read()?;
-    let rows=sql_query("SELECT f.label,COUNT(*) AS n FROM decision_owner_feedback f JOIN auto_reply_events e ON e.chat=f.chat AND e.message_id=f.mid AND e.updated_ms=f.event_updated_ms JOIN messages m ON m.chat=f.chat AND m.id=f.mid JOIN conversation_policies p ON p.chat=f.chat WHERE json_extract(p.payload,'$.confirmed_by_user')=1 AND json_extract(p.payload,'$.learn_persona')=1 AND COALESCE(json_extract(p.payload,'$.paused'),1)=0 AND COALESCE(json_extract(p.payload,'$.legacy_review_required'),0)=0 AND (json_extract(p.payload,'$.expires_at') IS NULL OR julianday(json_extract(p.payload,'$.expires_at'))>julianday('now')) AND (CASE WHEN CAST(m.timestamp AS INTEGER)<100000000000 THEN CAST(m.timestamp AS INTEGER)*1000 ELSE CAST(m.timestamp AS INTEGER) END)>COALESCE(json_extract(p.payload,'$.activated_ms'),9223372036854775807) GROUP BY f.label").load::<Row>(&mut *c)?;
+    let rows=sql_query("SELECT f.label,COUNT(*) AS n FROM decision_owner_feedback f JOIN auto_reply_events e ON e.chat=f.chat AND e.message_id=f.mid AND e.updated_ms=f.event_updated_ms JOIN messages m ON m.chat=f.chat AND m.id=f.mid JOIN conversation_policies p ON p.chat=f.chat WHERE json_extract(p.payload,'$.confirmed_by_user')=1 AND json_extract(p.payload,'$.learn_persona')=1 AND COALESCE(json_extract(p.payload,'$.paused'),1)=0 AND COALESCE(json_extract(p.payload,'$.legacy_review_required'),0)=0 AND (json_extract(p.payload,'$.expires_at') IS NULL OR julianday(json_extract(p.payload,'$.expires_at'))>julianday('now')) GROUP BY f.label").load::<Row>(&mut *c)?;
     Ok(json!({"explicit_owner_labels":rows.iter().map(|r|r.n).sum::<i64>(),"counts":rows.into_iter().map(|r|(r.label,json!(r.n))).collect::<serde_json::Map<String,Value>>(),"training_activated":false}))
 }
 pub fn status()->Value{
@@ -128,7 +129,7 @@ pub(crate) fn owner_outcome_report(st:&Store)->Result<Value>{
  let mut matrix=[[0u64;3];3];let now=chrono::Utc::now().timestamp_millis();
  for r in rows{
   let p:Value=serde_json::from_str(&r.policy)?;
-  if !p["activated_ms"].as_i64().is_some_and(|t|r.at_ms>t)||r.at_ms>now||!crate::policy_window::allows(&p["active_window"],r.at_ms){continue}
+  if r.at_ms>now||!crate::policy_window::allows(&p["active_window"],r.at_ms){continue}
   if !p["expires_at"].is_null()&&!p["expires_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|d|d.timestamp_millis()>now){continue}
   if let Some(actual)=outcome_index(&r.state){if let Some(expected)=expected_index(&r.label,actual){matrix[expected][actual]+=1;}}
  }
@@ -151,6 +152,10 @@ pub(crate) fn owner_outcome_report(st:&Store)->Result<Value>{
    sql_query("INSERT INTO auto_reply_events(chat,message_id,state,reply,remote,reason,created_ms,updated_ms) VALUES(?,'a','skipped','','','no_response_needed',?,?)").bind::<Text,_>(chat).bind::<BigInt,_>(t).bind::<BigInt,_>(t).execute(&mut *c).unwrap();}
   save(&st,chat,"a",t,"should_reply").unwrap();assert_eq!(label_counts(&st).unwrap()["explicit_owner_labels"],1);
   assert_eq!(decision_examples(&st,chat,&p,None).unwrap().len(),1);
+  // Saving the chat's settings makes every message older than the settings: nothing is lost.
+  let p=st.change_policy_checked(chat,&json!({"stickers_enabled":true,"confirmed_by_user":true}),None).unwrap();assert!(p["activated_ms"].as_i64().unwrap()>=t);
+  assert_eq!((label_counts(&st).unwrap()["explicit_owner_labels"].as_i64(),decision_examples(&st,chat,&p,None).unwrap().len(),owner_outcome_report(&st).unwrap()["samples"].as_i64()),(Some(1),1,Some(1)));
+  save(&st,chat,"a",t,"should_review").unwrap();
   assert!(decision_examples(&st,chat,&p,Some(t)).unwrap().is_empty(),"a replay never reads its own verdict");
   {let mut c=st.0.lock().unwrap();sql_query("UPDATE messages SET text='revised' WHERE chat='123@lid' AND id='a'").execute(&mut *c).unwrap();}
   assert_eq!(label_counts(&st).unwrap()["explicit_owner_labels"],0);assert!(decision_examples(&st,chat,&p,None).unwrap().is_empty());

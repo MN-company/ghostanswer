@@ -47,7 +47,7 @@ fn context_score(st:&Store,ids:&[String],hint:Option<&str>)->Result<i64>{
     #[derive(QueryableByName)]struct Recent{#[diesel(sql_type=Text)]text:String}
     let mut c=st.read().map_err(|_|anyhow::anyhow!("contact store unavailable"))?;
     let mut found=BTreeSet::new();
-    for j in ids{let rows=sql_query("SELECT text FROM messages WHERE chat=? ORDER BY CAST(timestamp AS INTEGER) DESC LIMIT 25").bind::<Text,_>(j).load::<Recent>(&mut *c)?;
+    for j in ids{let rows=sql_query("SELECT text FROM messages WHERE chat=? ORDER BY (CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END) DESC LIMIT 25").bind::<Text,_>(j).load::<Recent>(&mut *c)?;
         for r in rows{let text=key(&r.text.chars().take(1000).collect::<String>());for w in &words{if text.split(|c:char|!c.is_alphanumeric()).any(|x|x==w.as_str()){found.insert(w.clone());}}}
     }Ok((found.len() as i64*5).min(20))
 }

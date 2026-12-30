@@ -82,7 +82,7 @@ impl Store{
     }
     pub fn history_status(&self)->Result<Value>{
         #[derive(QueryableByName)]struct Row{#[diesel(sql_type=BigInt)]processed:i64,#[diesel(sql_type=BigInt)]skipped:i64,#[diesel(sql_type=Text)]status:String,#[diesel(sql_type=BigInt)]created_ms:i64}
-        let mut c=self.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+        let mut c=self.read()?;
         let rows=sql_query("SELECT processed,skipped,status,created_ms FROM history_ingest ORDER BY seq DESC LIMIT 1").load::<Row>(&mut *c)?;
         Ok(rows.first().map(|r|json!({"processed":r.processed,"skipped":r.skipped,"status":r.status,"created_ms":r.created_ms,"history_complete":false})).unwrap_or_else(||json!({"status":"not_observed","history_complete":false})))
     }

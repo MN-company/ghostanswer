@@ -7,14 +7,6 @@ pub(crate) fn clip(text:&str,max:usize)->String{
     while !text.is_char_boundary(end){end-=1}
     text[..end].to_owned()
 }
-fn provider_text(text:&str,max:usize)->String{
-    if crate::memory_backfill::credential_hint(text){"[credential-like content omitted]".to_owned()}else{clip(text,max)}
-}
-fn message(v:&Value,max:usize)->Value{
-    let text=v["content"].as_str().unwrap_or("");
-    let content=provider_text(text,max);
-    json!({"id":v["id"],"is_from_me":v["is_from_me"],"timestamp_ms":v["timestamp_ms"],"media_type":v["media_type"],"content":content})
-}
 pub fn query(ctx:&Value)->String{
     let latest=ctx["messages"][0]["content"].as_str().unwrap_or("");
     if crate::memory_backfill::credential_hint(latest){return String::new()}
@@ -119,70 +111,6 @@ pub fn grants_current(st:&crate::store::Store,chat:&str,rows:&[Value])->bool{
         st.record(k,id).is_ok_and(|latest|shareable(&latest,chat)&&latest["data"]==r["data"]&&latest["updated_ms"]==r["updated_ms"])
     })
 }
-// Derive coarse writing characteristics locally from manual owner examples.
-fn style_profile(rows:&Value)->Value{
-    let samples=rows.as_array().into_iter().flatten().filter(|r|r["is_from_me"]==true&&r["media_type"]=="").filter_map(|r|r["content"].as_str()).filter(|t|!t.trim().is_empty()).take(8).collect::<Vec<_>>();
-    if samples.is_empty(){return json!({"samples":0,"confidence":"unknown"})}
-    let n=samples.len();
-    let mut lengths=samples.iter().map(|t|t.chars().count()).collect::<Vec<_>>();lengths.sort_unstable();
-    let ends_punctuation=samples.iter().filter(|t|t.trim_end().ends_with(['.','!','?'])).count();
-    let emoji=samples.iter().filter(|t|t.chars().any(|c|matches!(c,'\u{1f300}'..='\u{1faff}'|'\u{2600}'..='\u{27bf}'))).count();
-    let lowercase=samples.iter().filter(|t|t.chars().find(|c|c.is_alphabetic()).is_some_and(|c|c.is_lowercase())).count();
-    json!({"samples":n,"confidence":if n>=4{"moderate"}else{"low"},"median_chars":lengths[n/2],"ends_punctuation_count":ends_punctuation,"emoji_message_count":emoji,"lowercase_start_count":lowercase})
-}
-pub fn reply_evidence(ctx:&Value,preferences:&Value)->Value{
-    let mut budget=18000usize;
-    let mut messages=Vec::new();let mut seen=HashSet::new();
-    for row in ctx["messages"].as_array().into_iter().flatten().take(20){
-        if budget==0{break}
-        if let Some(id)=row["id"].as_str(){if !seen.insert(id.to_owned()){continue}}
-        let v=message(row,budget.min(4000));
-        budget=budget.saturating_sub(v["content"].as_str().unwrap_or("").len());
-        messages.push(v);
-    }
-    // Older evidence is selected locally; no embeddings or extra model calls.
-    let q=query(ctx).to_lowercase();
-    let words=q.split(|c:char|!c.is_alphanumeric()).filter(|w|w.chars().count()>=4).collect::<HashSet<_>>();
-    let mut older=ctx["messages"].as_array().into_iter().flatten().skip(20).take(40)
-        .filter(|r|r["media_type"]==""&&r["content"].as_str().is_some_and(|t|!t.trim().is_empty()))
-        .map(|r|{let text=r["content"].as_str().unwrap_or("").to_lowercase();let score=text.split(|c:char|!c.is_alphanumeric()).filter(|w|words.contains(*w)).collect::<HashSet<_>>().len();(score,r)}).filter(|(score,_)|*score>0).collect::<Vec<_>>();
-    older.sort_by_key(|(score,_)|std::cmp::Reverse(*score));
-    let mut history=Vec::new();let mut history_budget=4000usize;
-    for (_,row) in older.into_iter().take(8){
-        if history_budget==0{break}
-        if let Some(id)=row["id"].as_str(){if !seen.insert(id.to_owned()){continue}}
-        let v=message(row,history_budget.min(700));history_budget=history_budget.saturating_sub(v["content"].as_str().unwrap_or("").len());history.push(v);
-    }
-    let mut styles=Vec::new();
-    let mut style_ids=Vec::new();
-    for row in ctx["style_examples"].as_array().into_iter().flatten(){
-        if style_ids.len()>=4{break}
-        if row["is_from_me"]!=true||row["media_type"]!=""||row["content"].as_str().is_some_and(crate::memory_backfill::credential_hint){continue}
-        if let Some(id)=row["id"].as_str(){
-            style_ids.push(id.to_owned());
-            if !seen.insert(id.to_owned()){continue}
-        }
-        styles.push(message(row,400));
-    }
-    let rules=preferences["approved_style_observations"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s|!crate::memory_backfill::credential_hint(s)).take(4).map(|s|clip(s,400)).collect::<Vec<_>>();
-    json!({"messages":messages,"same_chat_history":history,"style_examples":styles,"owner_style_message_ids":style_ids,"style_profile":style_profile(&ctx["style_examples"]),"owner_style":{"expressive":preferences["expressive"],"style_example":provider_text(preferences["style_example"].as_str().unwrap_or(""),1000),"approved_style_observations":rules},"history_complete":false})
-}
-#[cfg(test)]mod tests{
-    use super::*;
-    #[test]fn bounded_evidence_preserves_latest_and_excludes_identity_metadata(){
-        let msg=json!({"id":"first","content":"è".repeat(9000),"is_from_me":false,"media_type":""});
-        let own=json!({"id":"owner","content":"fixture","is_from_me":true,"media_type":""});
-        let ctx=json!({"messages":[msg,own,own],"style_examples":[own],"person":{"private_identity":"never send"},"memory":{"private":"never send"}});
-        let v=reply_evidence(&ctx,&json!({"style_example":"x".repeat(2000),"secret":"never send"}));
-        assert_eq!(v["messages"][0]["id"],"first");
-        assert_eq!(v["messages"][0]["content"].as_str().unwrap().len(),4000);
-        assert_eq!(v["messages"].as_array().unwrap().len(),2);
-        assert_eq!(v["style_examples"].as_array().unwrap().len(),0);
-        assert_eq!(v["owner_style"]["style_example"].as_str().unwrap().len(),1000);
-        assert!(!v.to_string().contains("never send"));
-    }
-}
-
 #[cfg(test)]mod grant_tests{
  use super::*;
  #[test]fn verified_alias_does_not_grant_memory_disclosure(){
@@ -212,10 +140,6 @@ pub fn reply_evidence(ctx:&Value,preferences:&Value)->Value{
    for i in 2..60{rows.push(json!({"id":i.to_string(),"content":if i==50{"Appuntamento a Padova alle 8"}else if i<4{"ok"}else{"altro"},"is_from_me":false,"media_type":""}));}
    let ctx=json!({"messages":rows});
    assert!(query(&ctx).contains("Padova"));
-   let v=reply_evidence(&ctx,&json!({}));
-   assert_eq!(v["messages"].as_array().unwrap().len(),20);
-   assert_eq!(v["same_chat_history"][0]["id"],"50");
-   assert_eq!(v["same_chat_history"].as_array().unwrap().len(),1);
  }
 }
 
@@ -230,14 +154,6 @@ pub fn reply_evidence(ctx:&Value,preferences:&Value)->Value{
    let found=same_chat_recall(&s,chat,&ctx,"Appuntamento Padova").unwrap();
    assert_eq!(found.len(),1);assert_eq!(found[0]["id"],"old");
    assert!(same_chat_recall(&s,other,&ctx,"Padova").unwrap().is_empty());
- }
-}
-
-#[cfg(test)]mod style_profile_tests{use super::*;
- #[test]fn counts_only_provided_manual_examples(){
-   let rows=json!([{"is_from_me":true,"media_type":"","content":"ciao"},{"is_from_me":true,"media_type":"","content":"va bene!"},{"is_from_me":false,"media_type":"","content":"Not owner"}]);
-   let p=style_profile(&rows);assert_eq!(p["samples"],2);assert_eq!(p["lowercase_start_count"],2);assert_eq!(p["ends_punctuation_count"],1);
-   assert_eq!(style_profile(&json!([]))["confidence"],"unknown");
  }
 }
 
@@ -267,28 +183,6 @@ pub fn reply_evidence(ctx:&Value,preferences:&Value)->Value{
     }
 }
 
-// V17: stage-specific evidence. Keep source IDs and all recent conversation turns.
-pub(crate) fn decision_context(e:&Value)->Value{
- let mut v=e.clone();
- if let Some(o)=v.as_object_mut(){o.remove("historical_reply_examples");o.remove("style_examples");o.remove("owner_style_message_ids");}
- v
-}
-pub(crate) fn generation_context(mut e:Value)->Value{
- if let Some(o)=e.as_object_mut(){for k in ["approved_stickers","approved_reactions","owner_decision_feedback","bea_micro_advice","bea_context_advice","owner_style_message_ids"]{o.remove(k);}}
- e
-}
-pub(crate) fn review_context(e:&Value,x:&Value)->Value{
- let mut v=e.clone();
- if let Some(o)=v.as_object_mut(){for k in ["historical_reply_examples","style_examples","owner_style_message_ids","approved_stickers","approved_reactions","owner_decision_feedback","quality_feedback"]{o.remove(k);}}
- json!({"context":v,"candidate":x["reply"],"messages":x["messages"]})
-}
-#[cfg(test)]mod v17_context_tests{use super::*;#[test]fn stages_preserve_evidence_and_remove_unused_fields(){
- let e=json!({"messages":[{"content":"fixture"}],"recipient_approved_facts":[{"text":"fact"}],"verified_day_summary":{"verified":true},"historical_reply_examples":["style"],"approved_stickers":["s"],"owner_decision_feedback":["label"]});
- let route=decision_context(&e);assert!(route["historical_reply_examples"].is_null());assert_eq!(route["approved_stickers"],e["approved_stickers"]);
- let g=generation_context(e.clone());assert!(g["approved_stickers"].is_null());assert_eq!(g["messages"],e["messages"]);assert_eq!(g["recipient_approved_facts"],e["recipient_approved_facts"]);
- let r=review_context(&g,&json!({"reply":"a\nb","messages":["a","b"]}));assert_eq!(r["context"]["verified_day_summary"],e["verified_day_summary"]);assert_eq!(r["messages"],json!(["a","b"]));
-}}
-
 #[cfg(test)]mod v17_grant_matrix_tests{
  use super::*;
  #[test]fn exhaustive_exact_recipient_confirmation_and_validity_matrix(){
@@ -308,9 +202,9 @@ pub(crate) fn review_context(e:&Value,x:&Value)->Value{
 }
 
 #[cfg(test)]mod v17_provider_privacy_tests{use super::*;
- #[test]fn credentials_do_not_enter_retrieval_or_recent_context(){
+ #[test]fn credentials_do_not_enter_retrieval_or_facts(){
   let ctx=json!({"messages":[{"id":"a","content":"password fixture","is_from_me":false,"media_type":""},{"id":"b","content":"ci vediamo domani","is_from_me":true,"media_type":""}]});
-  assert!(query(&ctx).is_empty());let e=reply_evidence(&ctx,&json!({}));assert!(!e.to_string().contains("password fixture"));assert!(e.to_string().contains("ci vediamo domani"));
+  assert!(query(&ctx).is_empty());
   assert!(model_facts(&[json!({"data":{"text":"Bearer fixture"}})]).is_empty());
  }
 }

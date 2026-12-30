@@ -10,6 +10,8 @@
 {"with": {"id": "Meteo"}, "wrong": "id:"},
 {"with": {"id": "m"}, "wrong": "id:"},
 {"with": {"id": "gmail"}, "wrong": "itself"},
+{"with": {"id": "chatgpt"}, "wrong": "itself"},
+{"with": {"id": "apps"}, "wrong": "itself"},
 {"with": {"version": "1"}, "wrong": "version:"},
 {"with": {"name": ""}, "wrong": "name:"},
 {"with": {"name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}, "wrong": "name:"},

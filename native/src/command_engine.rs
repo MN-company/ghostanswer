@@ -9,7 +9,7 @@ const PREFIXES: [&str; 3] = [PREFIX, "Bea — ", "WaCopilot — "];
 pub(crate) const NAMES: [&str; 3] = ["ghost", "ghostanswer", "bea"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Word { Send, Delete, Add, Move, Pause, Resume }
+pub enum Word { Send, Delete, Add, Move, Confirm, Pause, Resume }
 
 /// The whole message is one of these words, with or without the name. They are
 /// matched exactly: confirming needs certainty, and pausing or resuming must work
@@ -22,6 +22,7 @@ pub fn word(text: &str) -> Option<Word> {
         "elimina" => Word::Delete,
         "aggiungi" | "aggiungilo" => Word::Add,
         "sposta" | "spostalo" => Word::Move,
+        "conferma" | "confermo" => Word::Confirm,
         "fermati" | "pausa" | "stop" | "mettiti in pausa" | "vai in pausa" | "sospenditi" => Word::Pause,
         "riprendi" | "riparti" | "riattivati" | "start" | "ricomincia" | "torna attivo" | "torna attiva" | "togli la pausa" => Word::Resume,
         _ => return None,
@@ -102,6 +103,7 @@ mod tests {
     fn exact_words_work_with_or_without_the_name() {
         for x in ["invia", " Invia. ", "Bea, invia", "@Bea invia!", "Ghost, invia", "@GhostAnswer invia!"] { assert_eq!(word(x), Some(Word::Send), "{x}"); }
         for x in ["aggiungi", "Bea, aggiungilo!", "Ghost, aggiungilo!"] { assert_eq!(word(x), Some(Word::Add), "{x}"); }
+        for x in ["conferma", "Ghost, confermo!"] { assert_eq!(word(x), Some(Word::Confirm), "{x}"); }
         for x in ["sposta", "Ghost, spostalo!"] { assert_eq!(word(x), Some(Word::Move), "{x}"); }
         assert_eq!(word("sposta il dentista a giovedì"), None);
         for x in ["fermati", "/stop", "Bea fermati", "@bea, mettiti in pausa", "Ghost fermati", "@ghost, mettiti in pausa"] { assert_eq!(word(x), Some(Word::Pause), "{x}"); }

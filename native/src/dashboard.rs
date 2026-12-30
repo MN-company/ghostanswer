@@ -131,6 +131,9 @@ impl Store{
         })
     }
 }
+/// Changes with the password: whatever is bound to it ends there.
+pub(crate) fn owner_epoch(st:&Store)->Result<Option<String>>{Ok(st.owner_account()?.map(|a|epoch(&a.session_key)))}
+#[cfg(test)]pub(crate) fn fixture_owner(st:&Store,password:&str){let old=st.owner_account().unwrap().map(|a|a.session_key);assert!(st.save_owner_account(&make_account(password).unwrap(),old.as_deref()).unwrap());}
 fn key(s:&App)->Result<String>{Ok(s.store.owner_account()?.map(|a|a.session_key).unwrap_or_else(||bootstrap_key(s)))}
 // One owner, one global authentication lane: cap expensive hashes and repeated guesses.
 static AUTH_LANE:tokio::sync::Mutex<Vec<std::time::Instant>>=tokio::sync::Mutex::const_new(Vec::new());
@@ -209,7 +212,7 @@ impl Store{
         let mut c=self.read()?;
         // Recent direct conversations are useful even when there is no automation rule.
         // Include all existing configured policies; reading a chat does not authorize replies.
-        let rows=sql_query("WITH recent AS (SELECT chat,MAX(CAST(timestamp AS INTEGER)) AS last_ms FROM messages WHERE chat LIKE '%@lid' OR chat LIKE '%@s.whatsapp.net' OR (chat LIKE '%@g.us' AND chat IN (SELECT jid FROM group_directory)) GROUP BY chat ORDER BY last_ms DESC LIMIT 150), ids AS (SELECT chat FROM recent UNION SELECT chat FROM conversation_policies) SELECT ids.chat AS jid,COALESCE(p.payload,'{}') AS payload,COALESCE(NULLIF(s.name,''),NULLIF(n.name,''),NULLIF(g.subject,''),ids.chat) AS name,e.state,e.updated_ms,COALESCE(r.last_ms,0) AS last_ms FROM ids LEFT JOIN recent r ON r.chat=ids.chat LEFT JOIN conversation_policies p ON p.chat=ids.chat LEFT JOIN chat_names n ON n.jid=ids.chat LEFT JOIN saved_contacts s ON s.jid=ids.chat LEFT JOIN group_directory g ON g.jid=ids.chat LEFT JOIN auto_reply_events e ON e.rowid=(SELECT x.rowid FROM auto_reply_events x WHERE x.chat=ids.chat ORDER BY x.updated_ms DESC LIMIT 1) ORDER BY CASE WHEN p.chat IS NOT NULL THEN 0 ELSE 1 END,COALESCE(r.last_ms,0) DESC LIMIT 300").load::<PolicyLatest>(&mut *c)?;
+        let rows=sql_query("WITH recent AS (SELECT chat,MAX((CASE WHEN CAST(timestamp AS INTEGER)<100000000000 THEN CAST(timestamp AS INTEGER)*1000 ELSE CAST(timestamp AS INTEGER) END)) AS last_ms FROM messages WHERE chat LIKE '%@lid' OR chat LIKE '%@s.whatsapp.net' OR (chat LIKE '%@g.us' AND chat IN (SELECT jid FROM group_directory)) GROUP BY chat ORDER BY last_ms DESC LIMIT 150), ids AS (SELECT chat FROM recent UNION SELECT chat FROM conversation_policies) SELECT ids.chat AS jid,COALESCE(p.payload,'{}') AS payload,COALESCE(NULLIF(s.name,''),NULLIF(n.name,''),NULLIF(g.subject,''),ids.chat) AS name,e.state,e.updated_ms,COALESCE(r.last_ms,0) AS last_ms FROM ids LEFT JOIN recent r ON r.chat=ids.chat LEFT JOIN conversation_policies p ON p.chat=ids.chat LEFT JOIN chat_names n ON n.jid=ids.chat LEFT JOIN saved_contacts s ON s.jid=ids.chat LEFT JOIN group_directory g ON g.jid=ids.chat LEFT JOIN auto_reply_events e ON e.rowid=(SELECT x.rowid FROM auto_reply_events x WHERE x.chat=ids.chat ORDER BY x.updated_ms DESC LIMIT 1) ORDER BY CASE WHEN p.chat IS NOT NULL THEN 0 ELSE 1 END,COALESCE(r.last_ms,0) DESC LIMIT 300").load::<PolicyLatest>(&mut *c)?;
         rows.into_iter().map(|r|{let p:Value=serde_json::from_str(&r.payload)?;let hold=if p["mode"]=="automatic"{super::live_queue::owner_hold_until(&mut *c,&r.jid,chrono::Utc::now().timestamp_millis())?}else{0};let latest=r.state.map(|state|json!({"state":match state.as_str(){"accepted"=>"sent","failed_no_retry"=>"exception","blocked_before_dispatch"=>"blocked",x=>x},"at":r.updated_ms.map(|v|v as f64/1000.0)}));Ok(json!({"jid":r.jid,"name":r.name,"level":super::contact_profile::level(&p,super::autopilot::group_chat(&r.jid)),"owner_active_until":hold as f64/1000.0,"latest":latest,"last_interaction":if r.last_ms>100_000_000_000{r.last_ms as f64/1000.0}else{r.last_ms as f64}}))}).collect()
     }
     fn dash_feed(&self,j:Option<&str>,issues_only:bool)->Result<Vec<Value>>{
@@ -251,7 +254,7 @@ async fn voice_settings(s:&Arc<App>)->Result<Value>{
 async fn dashboard_calls(s:&App,before:&Value)->Result<Vec<Value>>{
     let active=s.call.lock().await.as_ref().map(|c|c.id.clone());
     let rows=match before.as_f64(){Some(t)=>s.store.calls_before((t*1000.0).round() as i64,30)?,None=>s.store.calls(None,30)?};
-    let mut db=s.store.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;
+    let mut db=s.store.read()?;
     rows.into_iter().map(|c|{
         let name=sql_query("SELECT name AS value FROM chat_names WHERE jid=? LIMIT 1").bind::<Text,_>(&c.peer).load::<TextRow>(&mut *db)?.pop().map(|r|r.value);
         let live=c.ended_ms.is_none()&&active.as_deref()==Some(c.call_id.as_str());
@@ -274,7 +277,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let notifications=rpc(&s,"copilot_records",json!({"kind":"notification","limit":30})).await?;
             let notices=notifications["records"].as_array().into_iter().flatten().map(|r|{let mut d=r["data"].clone();d["id"]=r["record_id"].clone();d}).collect::<Vec<_>>();
             let backup=super::backup::status(&s.root)?;
-            let backup=if backup["verified_copy_present"]==true{json!({"ok":true,"at":backup["created_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).map(|v|v.timestamp())})}else{Value::Null};
+            let backup=if backup["verified_copy_present"]==true{json!({"ok":true,"at":backup["created_at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).map(|v|v.timestamp()),"history":crate::external_backup::history_status(&s.root,chrono::Utc::now())})}else{Value::Null};
             Ok(json!({"whatsapp":s.connected.load(Ordering::Acquire),"paused":s.store.pause()?||!s.writes||!super::autopilot::enabled(),"gemini":s.store.dash_setting("gemini_probe")?,"backup":backup,"contacts":s.store.dash_policies()?,"issues":feed,"notifications":notices,"backend":"native_rust","backend_release":concat!("v",env!("CARGO_PKG_VERSION"),"-native"),"autopilot":super::autopilot::status()}))
         }
         "today"=>{
@@ -283,7 +286,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let calls=dashboard_calls(&s,&Value::Null).await?;
             let icloud=rpc(&s,"icloud_calendar_status",json!({})).await?;
             let google=rpc(&s,"google_calendar_status",json!({})).await?;
-            let work=s.store.records("work",None,None,100)?.into_iter().filter(|r|matches!(r["data"]["state"].as_str(),Some("open"|"waiting"|"snoozed"|"proposed"))).take(20).collect::<Vec<_>>();
+            let work=s.store.records("work",None,None,1000)?.into_iter().filter(|r|matches!(r["data"]["state"].as_str(),Some("open"|"waiting"|"snoozed"|"proposed"))).take(20).collect::<Vec<_>>();
             let recent={
                 #[derive(QueryableByName)]struct Recent{
                     #[diesel(sql_type=Text)]chat:String,#[diesel(sql_type=Text)]mid:String,
@@ -297,8 +300,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
                     CASE WHEN e.state IN ('accepted','draft_ready','needs_owner','skipped') AND json_extract(p.payload,'$.confirmed_by_user')=1
                     AND json_extract(p.payload,'$.learn_persona')=1 AND COALESCE(json_extract(p.payload,'$.paused'),1)=0
                     AND COALESCE(json_extract(p.payload,'$.legacy_review_required'),0)=0
-                    AND EXISTS(SELECT 1 FROM messages m WHERE m.chat=e.chat AND m.id=e.message_id AND m.own=0
-                    AND CAST(m.timestamp AS INTEGER)>COALESCE(json_extract(p.payload,'$.activated_ms'),9223372036854775807)) THEN 1 ELSE 0 END AS reviewable
+                    AND EXISTS(SELECT 1 FROM messages m WHERE m.chat=e.chat AND m.id=e.message_id AND m.own=0) THEN 1 ELSE 0 END AS reviewable
                     FROM auto_reply_events e LEFT JOIN decision_owner_feedback f ON f.chat=e.chat AND f.mid=e.message_id AND f.event_updated_ms=e.updated_ms
                     LEFT JOIN conversation_policies p ON p.chat=e.chat
                     WHERE e.state IN ('accepted','draft_ready','failed_no_retry','unknown_no_retry','blocked_before_dispatch','needs_owner','expired')
@@ -306,14 +308,13 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
                     .load::<Recent>(&mut *c)?.into_iter().map(|r|json!({"jid":r.chat,"mid":r.mid,"state":r.state,"reason":r.reason,
                     "at":r.updated_ms as f64/1000.0,"event_updated_ms":r.updated_ms,"feedback":r.feedback,"reviewable":r.reviewable!=0&&super::autopilot::private_chat(&r.chat)})).collect::<Vec<_>>()
             };
-            let mut items=inbox["items"].as_array().cloned().unwrap_or_default();
-            items.sort_by_key(|r|match (r["decision_attention"]["priority"].as_str(),r["decision_attention"]["highlight"].as_bool()){(Some("high"),_)=>0,(_,Some(true))=>1,_=>2});
+            let items=inbox["items"].as_array().cloned().unwrap_or_default();
             let reply=items.iter().filter(|r|r["attention"]["kind"]=="reply").cloned().take(12).collect::<Vec<_>>();
             let review=items.iter().filter(|r|r["attention"]["kind"]=="review").cloned().take(12).collect::<Vec<_>>();
             let ack=items.iter().filter(|r|r["attention"]["kind"]=="acknowledgment").count();
             let today=chrono::Utc::now().with_timezone(&chrono_tz::Europe::Rome).date_naive();
             let calls=calls.into_iter().filter(|r|r["active"]==true||r["created"].as_f64().and_then(|v|chrono::DateTime::from_timestamp(v as i64,0)).is_some_and(|t|t.with_timezone(&chrono_tz::Europe::Rome).date_naive()==today)).take(12).collect::<Vec<_>>();
-            Ok(json!({"connected":s.connected.load(Ordering::Acquire),"inbox":inbox,"ready":s.store.waiting_replies()?,"attention":{"reply":reply,"review":review,"acknowledgments":ack,"bounded":true,"history_complete":false},"work":work,"organizer":super::organizer::status(&s.store),"guardian":s.guardian.status(),"decision_usage":super::gemini_decisions::usage(&s.store).unwrap_or(Value::Null),"provider_usage":s.store.provider_usage().unwrap_or(Value::Null),"system1":json!({"state":"retired","local_models_enabled":false,"routing_authority":false}),"adaptive_feedback":super::adaptive_feedback::status(),"autopilot_health":s.store.autopilot_health()?,"recent_decisions":recent,"actual_auto_replies":s.store.actual_auto_replies(30)?,"pending":pending,"calls":calls,"integrations":{"bark":super::bark::status(&s.store),"contacts":super::contacts_icloud::status(&s.store),"google":google,"icloud":icloud},"paused":s.store.pause()?||!s.writes}))
+            Ok(json!({"connected":s.connected.load(Ordering::Acquire),"inbox":inbox,"ready":s.store.waiting_replies()?,"attention":{"reply":reply,"review":review,"acknowledgments":ack,"bounded":true,"history_complete":false},"work":work,"organizer":super::organizer::status(&s.store),"guardian":s.guardian.status(),"provider_usage":s.store.provider_usage().unwrap_or(Value::Null),"autopilot_health":s.store.autopilot_health()?,"recent_decisions":recent,"actual_auto_replies":s.store.actual_auto_replies(30)?,"pending":pending,"calls":calls,"integrations":{"bark":super::bark::status(&s.store),"contacts":super::contacts_icloud::status(&s.store),"google":google,"icloud":icloud},"paused":s.store.pause()?||!s.writes}))
         }
         "organizer_configure"=>super::organizer::configure(&s.store,&a["settings"]),
         "organizer_work_save"=>super::organizer::save_work(&s.store,&a),
@@ -323,7 +324,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             let local=tokio::task::spawn_blocking(move||->Result<Value>{
                 let q=search;
                 #[derive(QueryableByName)]struct Hit{#[diesel(sql_type=Text)]call_id:String,#[diesel(sql_type=Text)]text:String,#[diesel(sql_type=BigInt)]at_ms:i64}
-                let transcript={let mut c=st.0.lock().map_err(|_|anyhow::anyhow!("store unavailable"))?;sql_query("SELECT call_id,text,at_ms FROM call_transcript WHERE instr(lower(text),lower(?))>0 ORDER BY at_ms DESC LIMIT 20").bind::<Text,_>(&q).load::<Hit>(&mut *c)?};
+                let transcript={let mut c=st.read()?;sql_query("SELECT call_id,text,at_ms FROM call_transcript WHERE instr(lower(text),lower(?))>0 ORDER BY at_ms DESC LIMIT 20").bind::<Text,_>(&q).load::<Hit>(&mut *c)?};
                 Ok(json!({"contacts":st.contacts(Some(&q),20)?,"messages":st.query_messages(serde_json::from_value(json!({"query":q,"limit":20}))?)?,"memory":st.records("memory",Some(&q),None,20)?,"transcripts":transcript.into_iter().map(|h|json!({"call_id":h.call_id,"text":h.text,"at_ms":h.at_ms})).collect::<Vec<_>>()}))
             }).await??;
             let mut local=local;if q.len()<=128{if let Ok(r)=rpc(&s,"resolve_contact",json!({"query":q,"limit":20})).await{local["contacts"]=r["contacts"].clone();local["contact_ambiguous"]=r["ambiguous"].clone();}}local["media"]=rpc(&s,"media_search",json!({"query":q,"limit":20})).await.unwrap_or_else(|_|json!({"unavailable":true}));Ok(local)
@@ -375,8 +376,7 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "v18_memory_schedule_save"=>{ensure!(a["confirmed"]==true,"explicit owner schedule required");crate::memory_backfill::save_batch_schedule(&s.store,&a["window"])},
         "v18_cost_status"=>s.store.v18_cost_status(),
         "v18_cost_configure"=>{ensure!(a["confirmed"]==true,"explicit owner monetary budget required");s.store.v18_cost_configure(a["total_micros"].as_i64().context("total required")?,a["expected_revision"].as_i64().context("revision required")?)},
-        "brain"=>Ok(super::brain::status(&s.store)),
-        "corrections"=>{let mut v=super::corrections::list(&s.store)?;v["trials"]=s.store.dash_setting("brain_trials")?;Ok(v)}
+        "corrections"=>super::corrections::list(&s.store),
         "decisions"=>super::corrections::decisions(&s.store,&a),
         "chats"=>tokio::task::spawn_blocking(move||super::chat::list(&s.store,&a)).await?,
         "chat"=>{let j=jid(&a)?;tokio::task::spawn_blocking(move||super::chat::open(&s,&j,&a)).await?}
@@ -384,7 +384,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "decision_context"=>super::corrections::context(&s.store,&a),
         "answer_teach"=>super::corrections::teach(&s.store,&jid(&a)?,a["mid"].as_str().context("message required")?,a["event_updated_ms"].as_i64().context("event revision required")?,a["answer"].as_str().unwrap_or(""),a["note"].as_str().unwrap_or(""),a["everywhere"]==true),
         "correction_forget"=>super::corrections::forget(&s.store,&jid(&a)?,a["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=300).context("correction required")?),
-        "brain_configure"=>super::brain::configure(&s.store,&a),
         "brain_cases"=>super::brain::cases(&s.store,&jid(&a)?,a["limit"].as_u64().unwrap_or(10) as usize),
         "brain_compare"=>{ensure!(a["confirmed"]==true,"explicit historical simulation required");super::brain::compare(&s,&jid(&a)?,a["mid"].as_str().context("message required")?).await},
         "person"=>{let j=jid(&a)?;s.store.person_card(&j)}
@@ -403,7 +402,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
             ensure!(args["can_request"]==true,"no local message anchor");
             let obj=args.as_object_mut().context("invalid history anchor")?;obj.remove("can_request");obj.remove("history_complete");obj.insert("request_id".into(),a["request_id"].clone());obj.insert("count".into(),json!(50));
             rpc(&s,"extended_request_history",args).await}
-        "recovery_draft"=>{let j=jid(&a)?;let mid=a["mid"].as_str().context("message required")?;let v=s.store.conversation(&j,20)?;ensure!(v["reply_to"]==mid,"message is no longer the active reply target");rpc(&s,"gemini_draft_reply",json!({"recipient":j})).await}
         "person_profile"=>{let j=jid(&a)?;ensure!(super::call_routing::direct_identity(&j),"direct contact required");let pair=super::native_ops::verified_identity(&s,&j).await;
             let ids=pair.as_ref().map(|(p,l)|vec![p.clone(),l.clone()]).unwrap_or_else(||vec![j.clone()]);
             let routes=super::routing_settings(&s.store)?;let rules=ids.iter().filter_map(|id|routes["rules"].get(id).cloned()).collect::<Vec<_>>();
@@ -462,7 +460,6 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "today_proposal_review"=>{let next=a["decision"].as_str().filter(|x|matches!(*x,"approved"|"rejected")).context("invalid review decision")?;rpc(&s,"action_resolve",json!({"call_id":a["call_id"],"action_id":a["action_id"],"expected_state":"pending","new_state":next})).await}
         "reconcile"=>{let j=jid(&a)?;let mid=a["mid"].as_str().context("message required")?;let events=s.store.reply_events(&j,100)?;let entry=events["events"].as_array().into_iter().flatten().find(|e|e["message_id"]==mid);let Some(entry)=entry else{return Ok(json!({"state":"unknown","reconciled":0}))};let remote=entry["remote_message_id"].as_str().unwrap_or("");let proved=!remote.is_empty()&&s.store.context(remote,Some(&j),0,0).is_ok_and(|r|r["message"]["is_from_me"]==true);Ok(json!({"state":if proved{"sent"}else{"unknown"},"reconciled":if proved{1}else{0},"delivery_verified":false}))},
         "backup"=>{let v=super::backup::online(s.root.clone()).await?;Ok(json!({"ok":v["verified_copy_present"],"databases":v["files"].as_array().map(Vec::len),"application_restore_tested":v["application_restore_tested"]}))}
-        "actual_auto_replies"=>s.store.actual_auto_replies(100),
         "gemini_model_settings"=>super::provider_http::model_settings(&s.store),
         "gemini_model_catalog"=>super::provider_http::refresh_model_catalog(&s.store).await,
         "gemini_model_save"=>super::provider_http::save_selection(&s.store,&a["changes"]).await,
@@ -489,6 +486,8 @@ async fn dispatch(s:Arc<App>,a:Value)->Result<Value>{
         "voice_google_disconnect"=>rpc(&s,"google_calendar_disconnect",json!({})).await,
         "plugins"=>crate::plugins::status(&s).await,
         "plugins_save"=>crate::plugins::save(s,&a).await,
+        "chatgpt_forget"=>crate::chatgpt::forget(&s.store,&a),
+        x if x.starts_with("extension_")=>crate::extensions::invoke(&s,x,&a).await,
         "api_status"=>crate::api::status(&s.store),
         "api_key_create"|"api_key_remove"|"api_events_save"|"api_events_test"=>crate::api::invoke(&s,action,&a).await,
         "bark_status"|"bark_save"|"bark_test"=>super::bark::invoke(&s,action,&a).await,
@@ -608,7 +607,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
         if action=="v18_connections_status"{return response(StatusCode::OK,crate::credentials::status())}
         if action!="v18_connections_save"{return response(StatusCode::BAD_REQUEST,json!({"error":"Operazione non valida"}))}
-        let Some(name)=a["name"].as_str().filter(|n|crate::credentials::allowed(n))else{return response(StatusCode::BAD_REQUEST,json!({"error":"Connessione non valida"}))};
+        let Some(name)=a["name"].as_str().filter(|n|!n.contains(':')&&crate::credentials::allowed(n)||crate::extensions::owns_secret(&s.store,n))else{return response(StatusCode::BAD_REQUEST,json!({"error":"Connessione non valida"}))};
         let Some(rev)=a["expected_revision"].as_i64().filter(|r|*r>=0)else{return response(StatusCode::BAD_REQUEST,json!({"error":"Ricarica la configurazione"}))};
         let Some(disable)=a["disable"].as_bool()else{return response(StatusCode::BAD_REQUEST,json!({"error":"Operazione non valida"}))};
         let value=a["credential"].as_str();
@@ -618,14 +617,16 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let Ok(_lane)=CONNECTION_WRITE_LANE.try_lock()else{return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Una connessione è già in aggiornamento"}))};
         if crate::credentials::revision(name)!=rev{return response(StatusCode::CONFLICT,json!({"error":"Configurazione cambiata. Ricarica le connessioni."}))}
         if !s.store.reserve_auth_attempt("connection",chrono::Utc::now().timestamp_millis()).unwrap_or(false){return response(StatusCode::TOO_MANY_REQUESTS,json!({"error":"Troppi aggiornamenti. Riprova tra un minuto."}))}
-        let encoded=if !disable&&crate::credentials::paired(name){match crate::credentials::encode_named(name,a["account"].as_str().unwrap_or(""),value.unwrap_or("")){Ok(v)=>Some(v),Err(_)=>return response(StatusCode::BAD_REQUEST,json!({"error":if name=="RESEND"{"Controlla l'email e la chiave: quella di Resend comincia con re_"}else if name==crate::guardian::claude::NAME{"Incolla l'indirizzo con trig_ e il token che comincia con sk-ant-"}else{"Account o password specifica non valida"}}))}}else{None};
+        let encoded=if !disable&&crate::credentials::paired(name){match crate::credentials::encode_named(name,a["account"].as_str().unwrap_or(""),value.unwrap_or("")){Ok(v)=>Some(v),Err(_)=>return response(StatusCode::BAD_REQUEST,json!({"error":if name=="RESEND"{"Controlla l'email e la chiave: quella di Resend comincia con re_"}else if name==crate::guardian::claude::NAME{"Incolla l'indirizzo con trig_ e il token che comincia con sk-ant-"}else if name==crate::external_backup::R2{"Controlla i tre valori: l'indirizzo S3 finisce con il nome del bucket"}else{"Account o password specifica non valida"}}))}}else{None};
         let verification=if disable{json!({"verified":false,"disabled":true})}else{
             let result=match name{
                 "RESEND"=>match recovery_mail::verify(a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await{Ok(v)=>Ok(v),Err(e)=>return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":e}))},
                 "ICLOUD_CALENDAR"=>crate::calendar::verify_credentials(&s.calendar,a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await,
                 "GOOGLE_OAUTH"=>crate::calendar::verify_google_config(),
                 crate::guardian::claude::NAME=>crate::guardian::claude::verify(a["account"].as_str().unwrap_or(""),value.unwrap_or("")).await,
+                crate::external_backup::R2=>crate::external_backup::verify_r2(a["account"].as_str().unwrap_or(""),value.unwrap_or("")).await,
                 "ICLOUD_CONTACTS"=>crate::contacts_icloud::verify_credentials(a["account"].as_str().unwrap_or("").trim(),value.unwrap_or("")).await,
+                n if n.starts_with(crate::extensions::SECRET)=>Ok(json!({"verified":false})),
                 _=>crate::credentials::verify(name,value.unwrap_or("")).await
             };
             match result{Ok(v)=>v,Err(_)=>return response(StatusCode::UNPROCESSABLE_ENTITY,json!({"error":"Credenziale non valida o servizio non raggiungibile. Configurazione precedente conservata."}))}
@@ -635,7 +636,7 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let owner=OwnerSession{origin,key:&k,token:old};
         let saved=if name=="GOOGLE_OAUTH"{crate::calendar::save_google_config(&s,secret,rev,&owner).await}else if name=="ICLOUD_CALENDAR"{crate::calendar::save_apple_config(&s,secret,rev,&owner).await}else{crate::credentials::save(&s.store,name,secret,rev,&owner)};
         return match saved{
-            Ok(mut v)=>{v["verification"]=verification;crate::events::publish("integrations");response(StatusCode::OK,v)},
+            Ok(mut v)=>{v["verification"]=verification;if name==crate::external_backup::R2{super::backup::copy_soon();}crate::events::publish("integrations");response(StatusCode::OK,v)},
             Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Salvataggio non riuscito. Ricarica le connessioni e verifica che la cifratura sia disponibile."}))
         }
     }
@@ -645,14 +646,26 @@ async fn endpoint(State(s):State<Arc<App>>,h:HeaderMap,Json(a):Json<Value>)->Res
         let result=if action=="v18_calendar_selection_list"{crate::calendar::dashboard_selection_list(&s.calendar).await}else{crate::calendar::dashboard_selection_save(&s.calendar,&a,&OwnerSession{origin,key:&k,token:old}).await};
         return match result{Ok(v)=>{if action=="v18_calendar_selection_save"{crate::events::publish("integrations");}response(StatusCode::OK,v)},Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Selezione non disponibile. Configura iCloud nella pagina Plugin, ricarica i calendari e riprova."}))}
     }
+    // An app added here receives requests with its own key: only the owner's session adds one.
+    if action=="apps_add"||action=="apps_remove"{
+        if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+        let owner=OwnerSession{origin,key:&k,token:old};
+        let result=if action=="apps_add"{crate::mcp_apps::add(&s.store,&a,&owner).await}else{crate::mcp_apps::remove(&s.store,&a,&owner).await};
+        return match result{Ok(v)=>{crate::events::publish("integrations");response(StatusCode::OK,v)},Err(e)=>{let (status,code,message,recovery)=super::intent::public_error(&e.to_string());response(status,json!({"error":message,"code":code,"recovery":recovery}))}}
+    }
     if action=="v20_operational_history"{
         if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
         let owner=OwnerSession{origin,key:&k,token:old};
         let result=(||->Result<Value>{let mut c=s.store.read()?;owner.require(&mut c)?;drop(c);crate::ops_log::history(&s.store,100)})();
         return match result{Ok(v)=>response(StatusCode::OK,v),Err(_)=>response(StatusCode::CONFLICT,json!({"error":"Registro non disponibile."}))}
     }
-    // Words sent as the owner's come from the owner's own session, never from a token.
-    if action=="chat_send"&&(!session||account.is_none()){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+    // Words sent as the owner's, and code that runs here, come from the owner's own session, never from a token.
+    if (action=="chat_send"||action.starts_with("extension_"))&&(!session||account.is_none()){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+    // The same holds for opening Ghost to ChatGPT.
+    if action=="chatgpt_answer"{
+        if !session||account.is_none(){return response(StatusCode::FORBIDDEN,json!({"error":"Serve una sessione personale autenticata"}))}
+        return match crate::chatgpt::answer(&s.store,&a){Ok(v)=>response(StatusCode::OK,v),Err(_)=>response(StatusCode::BAD_REQUEST,json!({"error":"Richiesta non valida: ricomincia da ChatGPT."}))}
+    }
     match dispatch(s,a).await{Ok(v)=>response(StatusCode::OK,v),Err(e)=>{let (status,code,message,recovery)=super::intent::public_error(&e.to_string());response(status,json!({"error":message,"code":code,"recovery":recovery,"execution_status":"check_operation_if_write"}))}}
 }
 mod stream;
@@ -664,7 +677,7 @@ async fn enrollment_status(State(s):State<Arc<App>>)->Response{
         Err(_)=>response(StatusCode::SERVICE_UNAVAILABLE,json!({"error":"Accesso temporaneamente non disponibile"}))
     }
 }
-pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint).get(enrollment_status)).route("/operator/events",axum::routing::get(stream::stream_events)).layer(axum::extract::DefaultBodyLimit::max(32768)).with_state(s)}
+pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint).get(enrollment_status)).route("/operator/events",axum::routing::get(stream::stream_events)).layer(axum::extract::DefaultBodyLimit::max(262_144)).with_state(s)}
 #[cfg(test)]mod tests{use super::*;#[test]fn sessions_are_revocable_and_bound_to_origin_and_key(){let s=Store::open(std::path::Path::new(":memory:")).unwrap();let key=&"fixture-key-".repeat(4);let token=s.dashboard_issue(ORIGINS[0],key,None).unwrap();assert!(s.dashboard_valid(ORIGINS[0],key,Some(&token)).unwrap());assert!(!s.dashboard_valid(ORIGINS[1],key,Some(&token)).unwrap());assert!(!s.dashboard_valid(ORIGINS[0],"rotated",Some(&token)).unwrap());s.dashboard_revoke(ORIGINS[0],Some(&token)).unwrap();assert!(!s.dashboard_valid(ORIGINS[0],key,Some(&token)).unwrap());}}
 
 #[cfg(test)]mod account_tests{use super::*;
@@ -813,7 +826,8 @@ pub fn routes(s:Arc<App>)->Router{Router::new().route("/operator",post(endpoint)
         let row=|v:&Value,id:&str|v["plugins"].as_array().unwrap().iter().find(|p|p["id"]==id).unwrap().clone();
         let value=|p:&Value,k:&str|p["permissions"].as_array().unwrap().iter().find(|x|x["key"]==k).unwrap()["value"].clone();
         let v=f.post(&mut jar,ORIGIN,"plugins",json!({}),own).await.1;
-        assert_eq!(v["plugins"].as_array().unwrap().len(),6);
+        assert_eq!(v["plugins"].as_array().unwrap().len(),8);
+        assert_eq!((value(&row(&v,"apps"),"read"),value(&row(&v,"apps"),"write"),row(&v,"apps")["apps"].clone()),(json!("full"),json!("ask"),json!([])));
         assert_eq!((value(&row(&v,"calendar"),"calls"),value(&row(&v,"gmail"),"calls"),row(&v,"gmail")["people"]["value"].clone()),(json!("busy"),json!("none"),json!([])));
         assert_eq!(row(&v,"gmail")["state"],"missing");
         let v=f.post(&mut jar,ORIGIN,"plugins_save",json!({"id":"gmail","permissions":{"calls":"full"},"people":["393330000000"]}),own).await.1;
